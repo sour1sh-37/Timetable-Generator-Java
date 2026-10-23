@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   SlidersHorizontal,
   Save,
@@ -49,60 +49,60 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
   hardConstraints: {
     H1: {
       id: 'H1',
-      name: 'Daily Teacher Workload Limit',
-      description: 'Caps faculty to at most 7 teaching periods in any single working day to prevent teacher burnout.',
+      name: 'Class Teacher First Period Allocation',
+      description: 'Prioritizes assigning class teachers to their designated class during the first morning instructional period (Period 1).',
       mandatory: false,
       enabled: true,
     },
     H2: {
       id: 'H2',
-      name: 'Maximum Consecutive Lectures',
-      description: 'Limits continuous back-to-back lectures without a break (default 2 for standard workload; heavy workloads allow up to 3).',
+      name: 'Teacher Continuous Lecture Limit',
+      description: 'Restricts consecutive teaching periods before a recess break to prevent teacher fatigue.',
       mandatory: false,
       enabled: true,
       maxContinuousLectures: 2,
     },
     H3: {
       id: 'H3',
-      name: 'Class Slot Capacity & Structural Integrity',
-      description: 'Ensures exactly one instructional activity per class in every active timetable slot. Mandatory structural invariant.',
+      name: 'Class Slot Capacity & Integrity',
+      description: 'Non-negotiable schedule integrity rule: exactly one subject and teacher must occupy each required instructional class period.',
       mandatory: true,
       enabled: true,
     },
     H4: {
       id: 'H4',
-      name: 'No Teacher Double-Booking / Room Conflicts',
-      description: 'Prevents any faculty member or specialized room from being scheduled in two classes simultaneously. Mandatory operational invariant.',
+      name: 'No Teacher Double-Booking',
+      description: 'Non-negotiable physical impossibility constraint: no teacher may be assigned to multiple classrooms simultaneously.',
       mandatory: true,
       enabled: true,
     },
     H5: {
       id: 'H5',
-      name: 'Computer Lab Facility Exclusivity',
-      description: 'Restricts simultaneous computer lab sessions across the entire school to prevent hardware room conflicts.',
+      name: 'Computer Lab Exclusivity',
+      description: 'Resource bottleneck rule: caps simultaneous computer sessions to the physical capacity of the school lab.',
       mandatory: false,
       enabled: true,
       maxConcurrentLabClasses: 1,
     },
     H6: {
       id: 'H6',
-      name: 'Physical Education Prohibited Period',
-      description: 'Prohibits Physical Education / Sports during specified early assembly or study periods (Period 1 by default).',
+      name: 'Physical Education Period Prohibition',
+      description: 'Protective scheduling rule: prevents strenuous outdoor physical education during the specified school period.',
       mandatory: false,
       enabled: true,
       prohibitedPeriod: 1,
     },
     H7: {
       id: 'H7',
-      name: 'Class Teacher Morning Lecture Placement',
-      description: 'Prefers scheduling the designated class teacher during the opening period (Period 1) or morning block of each day.',
+      name: 'Physical Education Post-Recess Prohibition',
+      description: 'Health & safety rule: strictly prohibits physical education immediately after the recess/lunch break.',
       mandatory: false,
       enabled: true,
     },
     H8: {
       id: 'H8',
-      name: 'Maximum Activity / Co-Curricular Periods',
-      description: 'Caps total non-academic activity periods (Drawing, Craft, PE, Library) to at most 2 per class per day.',
+      name: 'Maximum Daily Activity Periods',
+      description: 'Curriculum balance rule: limits total non-academic activity periods (P.E., Computer, Art, Craft, Music, Library) scheduled per class per day.',
       mandatory: false,
       enabled: true,
       maxActivityPeriodsPerDay: 2,
@@ -110,14 +110,14 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
     H9: {
       id: 'H9',
       name: 'Exact Curriculum Allotment Fulfillment',
-      description: 'Guarantees that every subject receives exactly its weekly required lecture quota across all divisions. Mandatory syllabus invariant.',
+      description: 'Non-negotiable syllabus requirement: every approved teaching allocation must be scheduled exactly to its approved weekly period count.',
       mandatory: true,
       enabled: true,
     },
     H10: {
       id: 'H10',
-      name: 'Saturday Half-Day Schedule Integrity',
-      description: 'Enforces Saturday half-day instructional caps and recess omissions matching the configured bell schedule.',
+      name: 'P.E. & Computer Recess Partition',
+      description: 'Fatigue management rule: partitions physical education and computer lab sessions across recess on days when both occur.',
       mandatory: false,
       enabled: true,
     },
@@ -125,48 +125,48 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
   softConstraints: {
     S1: {
       id: 'S1',
-      name: 'Workload Uniformity Across Week',
-      description: 'Evenly balances weekly teaching periods across days so faculty do not face extreme peaks and valleys.',
+      name: 'Even Weekly Subject Distribution',
+      description: 'Evenly spaces subject lectures across days of the week rather than bunching them consecutively.',
       enabled: true,
       weight: 100,
       defaultWeight: 100,
     },
     S2: {
       id: 'S2',
-      name: 'Minimize Faculty Idle Gaps',
-      description: 'Minimizes unpaid or unproductive idle waiting gaps between morning and afternoon lectures for faculty.',
+      name: 'Non-Consecutive Days for 2-Period Subjects',
+      description: 'Separates 2-period subjects by at least one intervening day for optimal pedagogical retention.',
       enabled: true,
       weight: 80,
       defaultWeight: 80,
     },
     S3: {
       id: 'S3',
-      name: 'Teacher Period Preference Alignment',
-      description: 'Encourages assigning faculty members to their preferred instructional periods when specified.',
+      name: 'Core Subjects Morning Placement',
+      description: 'Prefers placing core academic subjects (Maths, Science, English) in morning high-attention periods.',
       enabled: true,
       weight: 50,
       defaultWeight: 50,
     },
     S4: {
       id: 'S4',
-      name: 'Optimal Lab Session Placement',
-      description: 'Avoids scheduling lab practicals during the final period of the day or immediately prior to dismissal.',
+      name: 'Teacher Daily Workload Balance',
+      description: 'Minimizes variance in daily teaching periods per teacher across the working week.',
       enabled: true,
       weight: 40,
       defaultWeight: 40,
     },
     S5: {
       id: 'S5',
-      name: 'Balanced Distribution of Core Subjects',
-      description: 'Evenly distributes heavy subjects (Mathematics, Science) throughout the week rather than clustered consecutively.',
+      name: 'Preferred Teacher Time Window',
+      description: 'Minimizes idle waiting gaps and promotes compact instructional blocks in teacher timetables.',
       enabled: true,
       weight: 30,
       defaultWeight: 30,
     },
     S6: {
       id: 'S6',
-      name: 'Minimize Single-Period Work Days',
-      description: 'Penalizes scheduling faculty to report to school for only one isolated period on any given day.',
+      name: 'Activity Subject Afternoon Placement',
+      description: 'Prefers scheduling co-curricular arts, music, and craft activities during afternoon sessions.',
       enabled: true,
       weight: 20,
       defaultWeight: 20,
@@ -250,6 +250,40 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   const [overrideStartTime, setOverrideStartTime] = useState<string>('');
   const [overrideEndTime, setOverrideEndTime] = useState<string>('');
   const [overrideDuration, setOverrideDuration] = useState<number>(35);
+
+  const pendingSyncRef = useRef<Promise<void>>(Promise.resolve());
+  const nextSnapshotRef = useRef<ConstraintsSetupDto | null>(null);
+  const isSyncingRef = useRef<boolean>(false);
+
+  const queueConstraintSync = (updatedConstraints: ConstraintsSetupDto) => {
+    nextSnapshotRef.current = updatedConstraints;
+    if (isSyncingRef.current) return;
+
+    const runSync = async () => {
+      isSyncingRef.current = true;
+      while (nextSnapshotRef.current) {
+        const toSend = nextSnapshotRef.current;
+        nextSnapshotRef.current = null;
+        try {
+          await client.updateConstraints(toSend);
+        } catch (err) {
+          console.warn('Auto-sync of constraints failed:', err);
+        }
+      }
+      isSyncingRef.current = false;
+    };
+
+    pendingSyncRef.current = pendingSyncRef.current
+      .catch(() => undefined)
+      .then(runSync);
+  };
+
+  const flushConstraintSync = async () => {
+    await pendingSyncRef.current;
+    while (nextSnapshotRef.current || isSyncingRef.current) {
+      await pendingSyncRef.current;
+    }
+  };
 
   // Load Model from Server
   const loadSetupModel = useCallback(async () => {
@@ -360,6 +394,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setIsSaving(true);
     setFeedbackMsg(null);
     try {
+      await flushConstraintSync();
       const maxDaily = Math.max(...activeDays.map((d) => model.bellSchedule.dailyPeriods[d] || 8));
       const cleanDailyRecessAfterPeriod: Record<string, number> = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
       for (const d of activeDays) {
@@ -396,11 +431,24 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       setValidation(res.validation);
       setIsDirty(false);
       setFeedbackMsg({ text: 'Timetable structure & capacity configuration successfully saved and persisted!', type: 'success' });
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setFeedbackMsg({ text: 'Error saving configuration: ' + msg, type: 'error' });
+      return false;
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleProceedToGenerate = async () => {
+    await flushConstraintSync();
+    if (isDirty) {
+      const saved = await handleSaveModel();
+      if (!saved) return;
+    }
+    if (onNavigateToGenerate) {
+      onNavigateToGenerate();
     }
   };
 
@@ -460,7 +508,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   }, [model]);
 
   const handleToggleHardConstraint = (id: string) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.hardConstraints[id];
     if (!target || target.mandatory) return; // Immutable / Locked invariant
     const updatedConstraints: ConstraintsSetupDto = {
@@ -478,10 +526,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleHardParamChange = (id: string, paramKey: string, val: number) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.hardConstraints[id];
     if (!target) return;
     const updatedConstraints: ConstraintsSetupDto = {
@@ -499,10 +548,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleToggleSoftConstraint = (id: string) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
     if (!target) return;
     const updatedConstraints: ConstraintsSetupDto = {
@@ -520,10 +570,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleSoftWeightChange = (id: string, weight: number) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
     if (!target) return;
     const clampedWeight = Math.max(0, Math.min(500, Math.round(weight)));
@@ -543,6 +594,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleResetConstraints = () => {
@@ -1531,7 +1583,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               variant="secondary"
               size="sm"
               leftIcon={<CheckCircle2 size={13} />}
-              onClick={onNavigateToGenerate}
+              onClick={handleProceedToGenerate}
             >
               Generate Timetable
             </Button>

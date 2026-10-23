@@ -187,7 +187,7 @@ export interface ConstraintCheckItem {
   constraintId: string;
   name: string;
   type: 'HARD' | 'SOFT';
-  status: 'PASS' | 'FAIL';
+  status: 'PASS' | 'FAIL' | 'DISABLED';
   violationCount: number;
   penaltyScore: number;
   details: string;

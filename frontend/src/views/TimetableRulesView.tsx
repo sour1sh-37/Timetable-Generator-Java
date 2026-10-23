@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Clock,
   Shield,
@@ -55,6 +55,39 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const pendingSyncRef = useRef<Promise<void>>(Promise.resolve());
+  const nextSnapshotRef = useRef<ConstraintsSetupDto | null>(null);
+  const isSyncingRef = useRef<boolean>(false);
+
+  const queueConstraintSync = (updatedConstraints: ConstraintsSetupDto) => {
+    nextSnapshotRef.current = updatedConstraints;
+    if (isSyncingRef.current) return;
+
+    const runSync = async () => {
+      isSyncingRef.current = true;
+      while (nextSnapshotRef.current) {
+        const toSend = nextSnapshotRef.current;
+        nextSnapshotRef.current = null;
+        try {
+          await client.updateConstraints(toSend);
+        } catch (err) {
+          console.warn('Auto-sync of constraints failed:', err);
+        }
+      }
+      isSyncingRef.current = false;
+    };
+
+    pendingSyncRef.current = pendingSyncRef.current
+      .catch(() => undefined)
+      .then(runSync);
+  };
+
+  const flushConstraintSync = async () => {
+    await pendingSyncRef.current;
+    while (nextSnapshotRef.current || isSyncingRef.current) {
+      await pendingSyncRef.current;
+    }
+  };
 
   // Load Setup Model from backend
   const loadData = useCallback(async () => {
@@ -126,7 +159,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
 
   // Hard constraint toggle
   const handleToggleHardConstraint = (id: string) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.hardConstraints[id];
     if (!target || target.mandatory) return; // Locked mandatory invariant
     const updatedConstraints: ConstraintsSetupDto = {
@@ -144,11 +177,12 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   // Hard constraint parameter change
   const handleHardParamChange = (id: string, paramKey: string, val: number) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.hardConstraints[id];
     if (!target) return;
     const updatedConstraints: ConstraintsSetupDto = {
@@ -166,11 +200,12 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   // Soft constraint toggle
   const handleToggleSoftConstraint = (id: string) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
     if (!target) return;
     const updatedConstraints: ConstraintsSetupDto = {
@@ -188,11 +223,12 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   // Soft constraint weight change
   const handleSoftWeightChange = (id: string, weight: number) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
     if (!target) return;
     const clampedWeight = Math.max(0, Math.min(500, Math.round(weight)));
@@ -212,6 +248,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   // Reset constraints to defaults
@@ -333,12 +370,12 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   };
 
   // Save changes
-  const handleSaveModel = async () => {
-    if (!model) return;
+  const handleSaveModel = async (): Promise<boolean> => {
+    if (!model) return false;
     const activeDays = model.bellSchedule.days;
     if (activeDays.length === 0) {
       setFeedbackMsg({ text: 'Error: At least one working instructional day must be selected.', type: 'error' });
-      return;
+      return false;
     }
 
     // Pre-flight recess placement verification
@@ -355,14 +392,14 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
             text: `Invalid bell schedule for ${d}: Recess cannot be scheduled when daily periods is ${dPeriods}.`,
             type: 'error',
           });
-          return;
+          return false;
         }
         if (dRec < 1 || dRec >= dPeriods) {
           setFeedbackMsg({
             text: `Invalid recess placement for ${d}: Recess after period ${dRec} must be between 1 and ${dPeriods - 1} (daily periods: ${dPeriods}).`,
             type: 'error',
           });
-          return;
+          return false;
         }
       }
     }
@@ -370,6 +407,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
     setIsSaving(true);
     setFeedbackMsg(null);
     try {
+      await flushConstraintSync();
       const maxDaily = Math.max(...activeDays.map((d) => model.bellSchedule.dailyPeriods[d] || 8));
       const cleanDailyRecessAfterPeriod: Record<string, number> = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
       for (const d of activeDays) {
@@ -407,11 +445,24 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       });
       setIsDirty(false);
       setFeedbackMsg({ text: 'Timetable rules & optimization constraints successfully saved!', type: 'success' });
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setFeedbackMsg({ text: 'Error saving rules: ' + msg, type: 'error' });
+      return false;
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleProceedToGenerate = async () => {
+    await flushConstraintSync();
+    if (isDirty) {
+      const saved = await handleSaveModel();
+      if (!saved) return;
+    }
+    if (onNavigateToGenerate) {
+      onNavigateToGenerate();
     }
   };
 
@@ -513,7 +564,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
             <Button
               variant="secondary"
               size="md"
-              onClick={onNavigateToGenerate}
+              onClick={handleProceedToGenerate}
               rightIcon={<ArrowRight size={15} />}
             >
               Generate Timetable
@@ -1219,7 +1270,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
           </Button>
 
           {onNavigateToGenerate && (
-            <Button variant="secondary" size="sm" onClick={onNavigateToGenerate} rightIcon={<ArrowRight size={14} />}>
+            <Button variant="secondary" size="sm" onClick={handleProceedToGenerate} rightIcon={<ArrowRight size={14} />}>
               Proceed to Generate
             </Button>
           )}

@@ -150,16 +150,30 @@ public class InputValidator {
                 .mapToInt(TeachingAllocation::getPeriodCount)
                 .sum();
 
-        if (totalComputerPeriods <= totalWeeklySlots) {
+        boolean h5Enabled = config.isHardConstraintEnabled("H5");
+        int labMultiplier = Math.max(1, config.getH5MaxConcurrentLabClasses());
+        int totalLabCapacity = totalWeeklySlots * labMultiplier;
+
+        if (!h5Enabled) {
             checks.add(new ValidationCheckResult(
                     "H5_Computer_Lab_Feasibility",
                     "Computer Lab",
                     "Shared Resource",
                     "PASS",
-                    "<= " + totalWeeklySlots + " Slots",
+                    "DISABLED",
                     String.valueOf(totalComputerPeriods) + " Slots",
-                    String.format("Total Computer demand (%d slots) fits within single lab capacity (%d slots, %.1f%% utilization).",
-                            totalComputerPeriods, totalWeeklySlots, (totalComputerPeriods * 100.0 / totalWeeklySlots))
+                    "H5 Computer Lab exclusivity is disabled by administrator. Multiple concurrent computer classes are permitted."
+            ));
+        } else if (totalComputerPeriods <= totalLabCapacity) {
+            checks.add(new ValidationCheckResult(
+                    "H5_Computer_Lab_Feasibility",
+                    "Computer Lab",
+                    "Shared Resource",
+                    "PASS",
+                    "<= " + totalLabCapacity + " Slots",
+                    String.valueOf(totalComputerPeriods) + " Slots",
+                    String.format("Total Computer demand (%d slots) fits within lab capacity (%d slots across %d lab(s), %.1f%% utilization).",
+                            totalComputerPeriods, totalLabCapacity, labMultiplier, (totalComputerPeriods * 100.0 / totalLabCapacity))
             ));
         } else {
             checks.add(new ValidationCheckResult(
@@ -167,9 +181,10 @@ public class InputValidator {
                     "Computer Lab",
                     "Shared Resource",
                     "FAIL",
-                    "<= " + totalWeeklySlots + " Slots",
+                    "<= " + totalLabCapacity + " Slots",
                     String.valueOf(totalComputerPeriods) + " Slots",
-                    "Total Computer demand (" + totalComputerPeriods + ") exceeds single lab capacity (" + totalWeeklySlots + ")."
+                    String.format("Total Computer demand (%d slots) exceeds total lab capacity (%d slots across %d lab(s)).",
+                            totalComputerPeriods, totalLabCapacity, labMultiplier)
             ));
         }
 

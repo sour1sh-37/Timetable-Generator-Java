@@ -233,28 +233,40 @@ public class SchoolConfig {
             }
 
             // Hard constraints configuration
-            if (constraintsMap.get("hard_constraints") instanceof Map<?, ?> hcMap) {
+            Object rawHc = constraintsMap.get("hard_constraints");
+            if (rawHc == null) {
+                rawHc = constraintsMap.get("hardConstraints");
+            }
+            if (rawHc instanceof Map<?, ?> hcMap) {
                 for (Map.Entry<?, ?> e : hcMap.entrySet()) {
                     String id = e.getKey().toString().trim().toUpperCase();
                     if (e.getValue() instanceof Map<?, ?> entryMap) {
-                        if (entryMap.containsKey("enabled")) {
-                            boolean en = Boolean.parseBoolean(entryMap.get("enabled").toString());
+                        if (entryMap.containsKey("enabled") && entryMap.get("enabled") != null) {
+                            boolean en = Boolean.parseBoolean(String.valueOf(entryMap.get("enabled")));
                             if (!en && isHardConstraintMandatory(id)) {
                                 en = true; // mandatory rules stay true
                             }
                             cfg.hardConstraintsEnabled.put(id, en);
                         }
-                        if ("H2".equalsIgnoreCase(id) && entryMap.containsKey("max_continuous_lectures")) {
-                            cfg.setH2MaxContinuousLectures(((Number) entryMap.get("max_continuous_lectures")).intValue());
+                        if ("H2".equalsIgnoreCase(id)) {
+                            Object val = entryMap.get("max_continuous_lectures");
+                            if (val == null) val = entryMap.get("maxContinuousLectures");
+                            if (val instanceof Number n) cfg.setH2MaxContinuousLectures(n.intValue());
                         }
-                        if ("H5".equalsIgnoreCase(id) && entryMap.containsKey("max_concurrent_lab_classes")) {
-                            cfg.setH5MaxConcurrentLabClasses(((Number) entryMap.get("max_concurrent_lab_classes")).intValue());
+                        if ("H5".equalsIgnoreCase(id)) {
+                            Object val = entryMap.get("max_concurrent_lab_classes");
+                            if (val == null) val = entryMap.get("maxConcurrentLabClasses");
+                            if (val instanceof Number n) cfg.setH5MaxConcurrentLabClasses(n.intValue());
                         }
-                        if ("H6".equalsIgnoreCase(id) && entryMap.containsKey("prohibited_period")) {
-                            cfg.setH6ProhibitedPeriod(((Number) entryMap.get("prohibited_period")).intValue());
+                        if ("H6".equalsIgnoreCase(id)) {
+                            Object val = entryMap.get("prohibited_period");
+                            if (val == null) val = entryMap.get("prohibitedPeriod");
+                            if (val instanceof Number n) cfg.setH6ProhibitedPeriod(n.intValue());
                         }
-                        if ("H8".equalsIgnoreCase(id) && entryMap.containsKey("max_activity_periods_per_day")) {
-                            cfg.setH8MaxActivityPeriodsPerDay(((Number) entryMap.get("max_activity_periods_per_day")).intValue());
+                        if ("H8".equalsIgnoreCase(id)) {
+                            Object val = entryMap.get("max_activity_periods_per_day");
+                            if (val == null) val = entryMap.get("maxActivityPeriodsPerDay");
+                            if (val instanceof Number n) cfg.setH8MaxActivityPeriodsPerDay(n.intValue());
                         }
                     } else if (e.getValue() instanceof Boolean b) {
                         if (!b && isHardConstraintMandatory(id)) b = true;
@@ -264,15 +276,19 @@ public class SchoolConfig {
             }
 
             // Soft constraints configuration
-            if (constraintsMap.get("soft_constraints") instanceof Map<?, ?> scMap) {
+            Object rawSc = constraintsMap.get("soft_constraints");
+            if (rawSc == null) {
+                rawSc = constraintsMap.get("softConstraints");
+            }
+            if (rawSc instanceof Map<?, ?> scMap) {
                 for (Map.Entry<?, ?> e : scMap.entrySet()) {
                     String id = e.getKey().toString().trim().toUpperCase();
                     if (e.getValue() instanceof Map<?, ?> entryMap) {
-                        if (entryMap.containsKey("enabled")) {
-                            cfg.softConstraintsEnabled.put(id, Boolean.parseBoolean(entryMap.get("enabled").toString()));
+                        if (entryMap.containsKey("enabled") && entryMap.get("enabled") != null) {
+                            cfg.softConstraintsEnabled.put(id, Boolean.parseBoolean(String.valueOf(entryMap.get("enabled"))));
                         }
-                        if (entryMap.containsKey("weight")) {
-                            cfg.softConstraintWeights.put(id, ((Number) entryMap.get("weight")).intValue());
+                        if (entryMap.containsKey("weight") && entryMap.get("weight") instanceof Number n) {
+                            cfg.softConstraintWeights.put(id, n.intValue());
                         }
                     } else if (e.getValue() instanceof Boolean b) {
                         cfg.softConstraintsEnabled.put(id, b);

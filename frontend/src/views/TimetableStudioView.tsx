@@ -964,7 +964,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                       </Badge>
                     </td>
                     <td>
-                      <Badge variant={chk.status === 'PASS' ? 'jade' : 'crimson'} size="sm">
+                      <Badge variant={chk.status === 'PASS' ? 'jade' : chk.status === 'DISABLED' ? 'neutral' : 'crimson'} size="sm">
                         {chk.status}
                       </Badge>
                     </td>
