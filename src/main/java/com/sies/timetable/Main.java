@@ -31,6 +31,7 @@ public class Main {
                 isServerMode = true;
                 serverPort = Integer.parseInt(arg.substring("--server=".length()));
             } else if ("--port".equalsIgnoreCase(arg) && i + 1 < args.length && args[i + 1].matches("\\d+")) {
+                isServerMode = true;
                 serverPort = Integer.parseInt(args[++i]);
             } else if ("--cli".equalsIgnoreCase(arg) || "--headless".equalsIgnoreCase(arg) || "--batch".equalsIgnoreCase(arg)) {
                 isCliMode = true;
