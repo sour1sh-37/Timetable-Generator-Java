@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.sies.timetable.config.SchoolConfig;
 import com.sies.timetable.model.*;
 import com.sies.timetable.reconciliation.AllocationReconciler;
+import com.sies.timetable.service.ScheduleAnalyticsService;
 import com.sies.timetable.service.ScheduleEditorService;
 import com.sies.timetable.service.SolverDiagnosticsService;
 import com.sies.timetable.service.TimetableService;
@@ -180,6 +181,11 @@ public class TimetableHttpServer {
         server.createContext("/api/schedule/class", new ScheduleClassHandler());
         server.createContext("/api/schedule/teacher", new ScheduleTeacherHandler());
         server.createContext("/api/schedule/validation", new ScheduleValidationHandler());
+        server.createContext("/api/analytics/summary", new AnalyticsSummaryHandler());
+        server.createContext("/api/analytics/classes", new AnalyticsClassesHandler());
+        server.createContext("/api/analytics/teachers", new AnalyticsTeachersHandler());
+        server.createContext("/api/analytics/subjects", new AnalyticsSubjectsHandler());
+        server.createContext("/api/analytics/workload", new AnalyticsWorkloadHandler());
         server.createContext("/api/export/download", new ExportDownloadHandler());
         server.createContext("/api/export/open-folder", new ExportOpenFolderHandler());
         server.createContext("/api/export/sync", new ExportSyncHandler());
@@ -955,6 +961,204 @@ public class TimetableHttpServer {
             response.put("validation", validationDto);
 
             sendJsonResponse(exchange, 200, response);
+        }
+    }
+
+    private String extractQueryParam(HttpExchange exchange, String key) {
+        String rawQuery = exchange.getRequestURI().getRawQuery();
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return null;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                if (key.equals(k)) {
+                    String val = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8).trim();
+                    return val.isEmpty() ? null : val;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void sendAnalyticsNotFound(HttpExchange exchange, String message) throws IOException {
+        sendJsonResponse(exchange, 404, Map.of(
+                "status", "NOT_FOUND",
+                "available", false,
+                "error", message
+        ));
+    }
+
+    private class AnalyticsSummaryHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+            try {
+                ScheduleAnalyticsService.AnalyticsBundle bundle = editorService.getOrComputeAnalytics();
+                if (bundle == null) {
+                    sendJsonResponse(exchange, 200, Map.of(
+                            "status", "SUCCESS",
+                            "available", false,
+                            "message", "No generated timetable is currently in memory."
+                    ));
+                    return;
+                }
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("available", true);
+                response.put("revision", bundle.revision());
+                response.put("isStale", bundle.isStale());
+                response.put("computationDurationMs", bundle.computationDurationMs());
+                response.put("summary", bundle.overview());
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/analytics/summary", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class AnalyticsClassesHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+            try {
+                ScheduleAnalyticsService.AnalyticsBundle bundle = editorService.getOrComputeAnalytics();
+                if (bundle == null) {
+                    sendAnalyticsNotFound(exchange, "No generated timetable is available. Generate a timetable first.");
+                    return;
+                }
+                String filterId = extractQueryParam(exchange, "id");
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("available", true);
+                response.put("revision", bundle.revision());
+                if (filterId != null) {
+                    ScheduleAnalyticsService.ClassAnalyticsItem match = bundle.classes().stream()
+                            .filter(c -> c.classId().equalsIgnoreCase(filterId)
+                                    || c.standardDivisionName().equalsIgnoreCase(filterId)
+                                    || c.displayName().equalsIgnoreCase(filterId))
+                            .findFirst()
+                            .orElse(null);
+                    if (match == null) {
+                        sendAnalyticsNotFound(exchange, "Class analytics not found for id: " + filterId);
+                        return;
+                    }
+                    response.put("classAnalytics", match);
+                    response.put("classes", List.of(match));
+                } else {
+                    response.put("classes", bundle.classes());
+                }
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/analytics/classes", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class AnalyticsTeachersHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+            try {
+                ScheduleAnalyticsService.AnalyticsBundle bundle = editorService.getOrComputeAnalytics();
+                if (bundle == null) {
+                    sendAnalyticsNotFound(exchange, "No generated timetable is available. Generate a timetable first.");
+                    return;
+                }
+                String filterCode = extractQueryParam(exchange, "code");
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("available", true);
+                response.put("revision", bundle.revision());
+                if (filterCode != null) {
+                    ScheduleAnalyticsService.TeacherAnalyticsItem match = bundle.teachers().stream()
+                            .filter(t -> t.teacherCode().equalsIgnoreCase(filterCode)
+                                    || t.teacherName().equalsIgnoreCase(filterCode))
+                            .findFirst()
+                            .orElse(null);
+                    if (match == null) {
+                        sendAnalyticsNotFound(exchange, "Teacher analytics not found for code: " + filterCode);
+                        return;
+                    }
+                    response.put("teacherAnalytics", match);
+                    response.put("teachers", List.of(match));
+                } else {
+                    response.put("teachers", bundle.teachers());
+                }
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/analytics/teachers", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class AnalyticsSubjectsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+            try {
+                ScheduleAnalyticsService.AnalyticsBundle bundle = editorService.getOrComputeAnalytics();
+                if (bundle == null) {
+                    sendAnalyticsNotFound(exchange, "No generated timetable is available. Generate a timetable first.");
+                    return;
+                }
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("available", true);
+                response.put("revision", bundle.revision());
+                response.put("subjects", bundle.subjects());
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/analytics/subjects", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class AnalyticsWorkloadHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+            try {
+                ScheduleAnalyticsService.AnalyticsBundle bundle = editorService.getOrComputeAnalytics();
+                if (bundle == null) {
+                    sendAnalyticsNotFound(exchange, "No generated timetable is available. Generate a timetable first.");
+                    return;
+                }
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("available", true);
+                response.put("revision", bundle.revision());
+                response.put("workload", bundle.workload());
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/analytics/workload", e);
+                sendInternalError(exchange, e.getMessage());
+            }
         }
     }
 

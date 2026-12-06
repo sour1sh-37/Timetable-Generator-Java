@@ -213,6 +213,7 @@ public class ScheduleEditorService {
 
     private volatile TimetableService.GenerationResult latestResult = null;
     private volatile SolverDiagnosticsService.SolverDiagnosticsReport latestDiagnostics = null;
+    private volatile ScheduleAnalyticsService.AnalyticsBundle cachedAnalytics = null;
     private volatile boolean scheduleStale = false;
     private volatile boolean generationInProgress = false;
     private volatile long currentRevision = 0L;
@@ -237,6 +238,7 @@ public class ScheduleEditorService {
         synchronized (scheduleLock) {
             this.latestResult = result;
             this.latestDiagnostics = result != null ? result.diagnosticsReport() : null;
+            this.cachedAnalytics = null;
             this.scheduleStale = false;
             this.generationInProgress = false;
             this.currentRevision++;
@@ -261,6 +263,7 @@ public class ScheduleEditorService {
         synchronized (scheduleLock) {
             this.latestResult = result;
             this.latestDiagnostics = result != null ? result.diagnosticsReport() : null;
+            this.cachedAnalytics = null;
             this.scheduleStale = false;
             this.currentRevision++;
             this.exportedRevision = (result != null && result.isSuccess()) ? this.currentRevision : 0L;
@@ -281,7 +284,35 @@ public class ScheduleEditorService {
     public void markScheduleStale() {
         synchronized (scheduleLock) {
             this.scheduleStale = true;
+            this.cachedAnalytics = null;
         }
+    }
+
+    public ScheduleAnalyticsService.AnalyticsBundle getOrComputeAnalytics() {
+        TimetableService.GenerationResult snapshot;
+        long rev;
+        boolean stale;
+        synchronized (scheduleLock) {
+            if (latestResult == null || !latestResult.isSuccess() || latestResult.schedule() == null) {
+                return null;
+            }
+            if (cachedAnalytics != null && cachedAnalytics.revision() == currentRevision && cachedAnalytics.isStale() == scheduleStale) {
+                return cachedAnalytics;
+            }
+            snapshot = latestResult;
+            rev = currentRevision;
+            stale = scheduleStale;
+        }
+
+        ScheduleAnalyticsService.AnalyticsBundle computed = ScheduleAnalyticsService.analyze(rev, stale, snapshot);
+        if (computed != null) {
+            synchronized (scheduleLock) {
+                if (this.currentRevision == rev && this.scheduleStale == stale && this.latestResult == snapshot) {
+                    this.cachedAnalytics = computed;
+                }
+            }
+        }
+        return computed;
     }
 
     public boolean isScheduleStale() {
@@ -430,6 +461,7 @@ public class ScheduleEditorService {
                     latestResult.diagnosticsReport()
             );
             this.latestResult = updatedResult;
+            this.cachedAnalytics = null;
             this.currentRevision++;
             newRevision = this.currentRevision;
         }
