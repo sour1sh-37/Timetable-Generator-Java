@@ -21,12 +21,14 @@ import {
   Check,
   X,
   Info,
+  BarChart3,
 } from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import { Card } from '../components/common/Card';
 import { LoadingSpinner, LoadingSkeleton } from '../components/common/LoadingSpinner';
 import { EmptyState } from '../components/common/EmptyState';
+import { SchedulingInsightsPanel } from '../components/insights/SchedulingInsightsPanel';
 import { ApiError, TimetableApiClient } from '../api/client';
 import type {
   ScheduleSummaryResponse,
@@ -98,7 +100,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     classIds: string[];
     slots: HighlightedSlotTarget[];
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<'grid' | 'diagnostics'>('grid');
+  const [activeTab, setActiveTab] = useState<'grid' | 'diagnostics' | 'insights'>('grid');
   const [folderOpenNotice, setFolderOpenNotice] = useState<string | null>(null);
   const [exportingType, setExportingType] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -818,6 +820,12 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 onClick={() => setActiveTab('diagnostics')}
               >
                 Rule Verification
+              </button>
+              <button
+                className={`view-mode-btn ${activeTab === 'insights' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('insights')}
+              >
+                <BarChart3 size={14} /> Scheduling Insights
               </button>
             </div>
           )}
@@ -1757,6 +1765,28 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </Card>
           )}
         </div>
+      )}
+
+      {/* 5B. Scheduling Intelligence & Analytics Insights View */}
+      {summary?.available && activeTab === 'insights' && (
+        <SchedulingInsightsPanel
+          client={client}
+          revision={summary.revision ?? 1}
+          summary={summary}
+          selectedClassId={selectedClass}
+          selectedTeacherCode={selectedTeacher}
+          onInspectClass={(classId) => {
+            const resolved = resolveClassIdFromList(classId, summary.classes || []);
+            setSelectedClass(resolved || classId);
+            setViewMode('class');
+            setActiveTab('grid');
+          }}
+          onInspectTeacher={(teacherCode) => {
+            setSelectedTeacher(teacherCode);
+            setViewMode('teacher');
+            setActiveTab('grid');
+          }}
+        />
       )}
 
       {/* 6. Production Exporters Action Panel */}

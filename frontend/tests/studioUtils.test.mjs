@@ -7,6 +7,9 @@ import {
   parseViolationTargets,
   isCellHighlighted,
   computeDayBellTimeline,
+  sortTeacherAnalytics,
+  filterSubjectAnalytics,
+  formatObjectiveStatusLabel,
 } from '../src/utils/studioUtils.ts';
 
 function makeCell(mainText, { isRecess = false, isFree = false, subText = '', fullText } = {}) {
@@ -170,4 +173,29 @@ test('computeDayBellTimeline produces authoritative weekday recess and Saturday 
   assert.equal(sat[3].timeRange, '09:50 - 10:25');
   assert.equal(sat[4].label, 'Period 5');
   assert.equal(sat[4].timeRange, '10:25 - 11:00');
+});
+
+test('sortTeacherAnalytics, filterSubjectAnalytics, and formatObjectiveStatusLabel work accurately', () => {
+  const teachers = [
+    { teacherCode: 'TB', teacherName: 'Beta', scheduledWeeklyPeriods: 18, internalIdleGaps: 4, s4Penalty: 40, subjectsTaught: ['MATHS'] },
+    { teacherCode: 'TA', teacherName: 'Alpha', scheduledWeeklyPeriods: 26, internalIdleGaps: 1, s4Penalty: 80, subjectsTaught: ['ENGLISH'] },
+    { teacherCode: 'TC', teacherName: 'Reserve', scheduledWeeklyPeriods: 0, internalIdleGaps: 0, s4Penalty: 0, subjectsTaught: [] },
+  ];
+
+  assert.deepEqual(sortTeacherAnalytics(teachers, 'load').map((t) => t.teacherCode), ['TA', 'TB', 'TC']);
+  assert.deepEqual(sortTeacherAnalytics(teachers, 'gaps').map((t) => t.teacherCode), ['TB', 'TA', 'TC']);
+  assert.deepEqual(sortTeacherAnalytics(teachers, 'penalty').map((t) => t.teacherCode), ['TA', 'TB', 'TC']);
+  assert.deepEqual(sortTeacherAnalytics(teachers, 'code', 'eng').map((t) => t.teacherCode), ['TA']);
+
+  const subjects = [
+    { subjectName: 'MATHS', category: 'CORE_ACADEMIC', totalScheduledPeriods: 120 },
+    { subjectName: 'P.E', category: 'ACTIVITY', totalScheduledPeriods: 48 },
+    { subjectName: 'COMPUTER', category: 'LAB', totalScheduledPeriods: 52 },
+  ];
+  assert.deepEqual(filterSubjectAnalytics(subjects, 'ACTIVITY').map((s) => s.subjectName), ['P.E']);
+  assert.deepEqual(filterSubjectAnalytics(subjects, 'ALL', 'com').map((s) => s.subjectName), ['COMPUTER']);
+
+  assert.equal(formatObjectiveStatusLabel('NOT_IMPLEMENTED', 'NOT_EVALUATED').label, 'NOT EVALUATED');
+  assert.equal(formatObjectiveStatusLabel('DISABLED', 'DISABLED').label, 'DISABLED');
+  assert.equal(formatObjectiveStatusLabel('IMPLEMENTED_AND_EVALUATED', 'OPTIMIZED').label, 'IMPLEMENTED');
 });

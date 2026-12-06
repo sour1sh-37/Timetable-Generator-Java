@@ -684,3 +684,245 @@ export interface ExportStatusResponse {
   exportStatus: ExportStatus;
 }
 
+// =========================================================================
+// Phase 2.3 / 2.4 Scheduling Analytics Types
+// =========================================================================
+
+export interface ObjectiveBreakdownItem {
+  id: string;
+  name: string;
+  implementationStatus: string;
+  activeInSolver: boolean;
+  status: string;
+  violationCount: number;
+  penaltyScore: number;
+  details: string;
+  definitionNote?: string | null;
+}
+
+export interface AnalyticsObservation {
+  category: string;
+  severity: 'INFO' | 'ADVISORY' | 'WARNING' | string;
+  title: string;
+  description: string;
+  targetType: string;
+  targetId: string;
+}
+
+export interface SubjectShareItem {
+  subjectName: string;
+  category: string;
+  isLab: boolean;
+  isComputer: boolean;
+  requiredPeriods: number;
+  scheduledPeriods: number;
+  teacherCode: string;
+  teacherName: string;
+  distinctDaysCount: number;
+  dailyCounts: Record<string, number>;
+}
+
+export interface ClassAnalyticsItem {
+  classId: string;
+  standardDivisionName: string;
+  displayName: string;
+  standard: number;
+  classTeacherCode: string | null;
+  classTeacherName: string;
+  totalAvailableSlots: number;
+  scheduledSlots: number;
+  freePeriods: number;
+  occupancyPercent: number;
+  corePeriods: number;
+  activityPeriods: number;
+  labPeriods: number;
+  specialPeriods: number;
+  computerLabSessions: number;
+  uniqueSubjectsCount: number;
+  dailyScheduledCounts: Record<string, number>;
+  dailyDistinctSubjectCounts: Record<string, number>;
+  maxSameSubjectConsecutivePeriods: number;
+  maxSameSubjectPeriodsInSingleDay: number;
+  sameDayRepeatedSubjectInstances: number;
+  maxAcademicStreakWithoutActivity: number;
+  s1PenaltyUnits: number;
+  s2PenaltyUnits: number;
+  subjectBreakdown: SubjectShareItem[];
+  insights: AnalyticsObservation[];
+}
+
+export interface TeacherAnalyticsItem {
+  teacherCode: string;
+  teacherName: string;
+  isFreeTeacher: boolean;
+  classTeacherOf: string | null;
+  allottedWeeklyPeriods: number;
+  scheduledWeeklyPeriods: number;
+  totalAvailableSlotsPerWeek: number;
+  weeklyUtilizationPercent: number;
+  averageDailyLoad: number;
+  minDailyLoad: number;
+  maxDailyLoad: number;
+  dailyLoadSpread: number;
+  s4Deviations: number;
+  s4Penalty: number;
+  dailyLoads: Record<string, number>;
+  internalIdleGaps: number;
+  edgeFreePeriods: number;
+  totalFreePeriods: number;
+  maxConsecutivePeriodsObserved: number;
+  twoPeriodConsecutiveSessionCount: number;
+  distinctClassesCount: number;
+  assignedClasses: string[];
+  subjectsTaught: string[];
+  freePeriodsByDay: Record<string, number[]>;
+  s1AttributedPenalty: number;
+  s2AttributedPenalty: number;
+  insights: AnalyticsObservation[];
+}
+
+export interface SubjectAnalyticsItem {
+  subjectName: string;
+  category: string;
+  isLab: boolean;
+  isComputer: boolean;
+  isPhysicalEducation: boolean;
+  classesTaughtCount: number;
+  teachersAssignedCount: number;
+  totalRequiredPeriods: number;
+  totalScheduledPeriods: number;
+  preRecessCount: number;
+  postRecessCount: number;
+  noRecessDayCount: number;
+  preRecessSharePercent: number;
+  dayDistribution: Record<string, number>;
+  periodDistribution: Record<string, number>;
+  clusteredSameDayOccurrences: number;
+  twoPeriodConsecutiveDayCount: number;
+}
+
+export interface LoadBucketItem {
+  label: string;
+  minPeriods: number;
+  maxPeriods: number;
+  teacherCount: number;
+  teacherCodes: string[];
+}
+
+export interface TeacherWorkloadRankItem {
+  teacherCode: string;
+  teacherName: string;
+  scheduledPeriods: number;
+  internalIdleGaps: number;
+  maxDailyLoad: number;
+  s4Penalty: number;
+  isFreeTeacher: boolean;
+}
+
+export interface SlotAvailabilitySummary {
+  day: string;
+  period: number;
+  assignedCount: number;
+  freeTeachersCount: number;
+  freeTeacherCodes: string[];
+  reserveTeacherCodes: string[];
+}
+
+export interface WorkloadDistributionMetrics {
+  totalTeachers: number;
+  activeTeacherCount: number;
+  reserveTeacherCount: number;
+  averageActiveLoad: number;
+  minActiveLoad: number;
+  maxActiveLoad: number;
+  activeLoadStdDev: number;
+  totalInternalIdleGaps: number;
+  totalEdgeFreePeriods: number;
+  peakConcurrentLabUsage: number;
+  peakConcurrentPeUsage: number;
+  weeklyLoadHistogram: LoadBucketItem[];
+  topLoadedTeachers: TeacherWorkloadRankItem[];
+  mostIdleGapTeachers: TeacherWorkloadRankItem[];
+  slotAvailability: SlotAvailabilitySummary[];
+}
+
+export interface SchoolOverviewMetrics {
+  revision: number;
+  isStale: boolean;
+  allHardConstraintsPassed: boolean;
+  totalHardViolations: number;
+  totalSoftPenalty: number;
+  qualityIndex: number;
+  outcomeClassification: string | null;
+  totalClasses: number;
+  totalTeachers: number;
+  activeTeachers: number;
+  reserveTeachers: number;
+  totalSubjects: number;
+  activeDaysCount: number;
+  weeklyConfiguredSlotsPerClass: number;
+  totalAvailableClassSlots: number;
+  totalScheduledSlots: number;
+  totalClassFreePeriods: number;
+  overallClassOccupancyPercent: number;
+  unscheduledAllocationCount: number;
+  totalUnscheduledPeriods: number;
+  averageTeacherWeeklyLoad: number;
+  minTeacherWeeklyLoad: number;
+  maxTeacherWeeklyLoad: number;
+  teacherLoadStdDev: number;
+  totalTeacherInternalIdleGaps: number;
+  totalTeacherEdgeFreePeriods: number;
+  maxTeacherConsecutiveRunObserved: number;
+  totalS1ConcentratedDays: number;
+  totalS2ConsecutiveTwoPeriodOccurrences: number;
+  totalS4ImbalancedTeacherDays: number;
+  objectiveBreakdown: ObjectiveBreakdownItem[];
+  observations: AnalyticsObservation[];
+}
+
+export interface AnalyticsSummaryResponse {
+  status: 'SUCCESS' | 'ERROR';
+  available: boolean;
+  revision?: number;
+  isStale?: boolean;
+  computationDurationMs?: number;
+  message?: string;
+  summary?: SchoolOverviewMetrics;
+}
+
+export interface AnalyticsClassesResponse {
+  status: 'SUCCESS' | 'ERROR' | 'NOT_FOUND';
+  available: boolean;
+  revision?: number;
+  classAnalytics?: ClassAnalyticsItem;
+  classes?: ClassAnalyticsItem[];
+  error?: string;
+}
+
+export interface AnalyticsTeachersResponse {
+  status: 'SUCCESS' | 'ERROR' | 'NOT_FOUND';
+  available: boolean;
+  revision?: number;
+  teacherAnalytics?: TeacherAnalyticsItem;
+  teachers?: TeacherAnalyticsItem[];
+  error?: string;
+}
+
+export interface AnalyticsSubjectsResponse {
+  status: 'SUCCESS' | 'ERROR' | 'NOT_FOUND';
+  available: boolean;
+  revision?: number;
+  subjects?: SubjectAnalyticsItem[];
+  error?: string;
+}
+
+export interface AnalyticsWorkloadResponse {
+  status: 'SUCCESS' | 'ERROR' | 'NOT_FOUND';
+  available: boolean;
+  revision?: number;
+  workload?: WorkloadDistributionMetrics;
+  error?: string;
+}
+
+

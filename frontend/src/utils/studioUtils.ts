@@ -1,5 +1,7 @@
 import type {
   BellScheduleSetup,
+  SubjectAnalyticsItem,
+  TeacherAnalyticsItem,
   TeacherSummaryItem,
   TimetableCell,
   ViolationDetailItem,
@@ -443,3 +445,63 @@ export function computeDayBellTimeline(bell: BellScheduleSetup, day: string): Be
 
   return slots;
 }
+
+export type TeacherSortKey = 'load' | 'gaps' | 'penalty' | 'code';
+
+export function sortTeacherAnalytics(
+  teachers: TeacherAnalyticsItem[],
+  sortBy: TeacherSortKey,
+  searchQuery = ''
+): TeacherAnalyticsItem[] {
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = q
+    ? teachers.filter(
+        (t) =>
+          t.teacherCode.toLowerCase().includes(q) ||
+          t.teacherName.toLowerCase().includes(q) ||
+          t.subjectsTaught.some((s) => s.toLowerCase().includes(q))
+      )
+    : [...teachers];
+
+  return filtered.sort((a, b) => {
+    if (sortBy === 'load') {
+      return b.scheduledWeeklyPeriods - a.scheduledWeeklyPeriods || a.teacherCode.localeCompare(b.teacherCode);
+    }
+    if (sortBy === 'gaps') {
+      return b.internalIdleGaps - a.internalIdleGaps || b.scheduledWeeklyPeriods - a.scheduledWeeklyPeriods;
+    }
+    if (sortBy === 'penalty') {
+      return b.s4Penalty - a.s4Penalty || b.internalIdleGaps - a.internalIdleGaps || a.teacherCode.localeCompare(b.teacherCode);
+    }
+    return a.teacherCode.localeCompare(b.teacherCode);
+  });
+}
+
+export function filterSubjectAnalytics(
+  subjects: SubjectAnalyticsItem[],
+  categoryFilter = 'ALL',
+  searchQuery = ''
+): SubjectAnalyticsItem[] {
+  const q = searchQuery.trim().toLowerCase();
+  return subjects
+    .filter((s) => (categoryFilter === 'ALL' ? true : s.category === categoryFilter))
+    .filter((s) => (!q ? true : s.subjectName.toLowerCase().includes(q)))
+    .sort((a, b) => b.totalScheduledPeriods - a.totalScheduledPeriods || a.subjectName.localeCompare(b.subjectName));
+}
+
+export function formatObjectiveStatusLabel(implementationStatus?: string, status?: string): {
+  label: string;
+  variant: 'jade' | 'gold' | 'neutral' | 'crimson';
+} {
+  if (implementationStatus === 'NOT_IMPLEMENTED' || status === 'NOT_EVALUATED') {
+    return { label: 'NOT EVALUATED', variant: 'gold' };
+  }
+  if (implementationStatus === 'DISABLED' || status === 'DISABLED') {
+    return { label: 'DISABLED', variant: 'neutral' };
+  }
+  if (status === 'OPTIMIZED' || status === 'PASS' || implementationStatus === 'IMPLEMENTED_AND_EVALUATED') {
+    return { label: 'IMPLEMENTED', variant: 'jade' };
+  }
+  return { label: status || 'UNKNOWN', variant: 'neutral' };
+}
+

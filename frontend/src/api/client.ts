@@ -24,6 +24,11 @@ import type {
   BackendLifecycleState,
   ConstraintsResponse,
   ConstraintsSetupDto,
+  AnalyticsSummaryResponse,
+  AnalyticsClassesResponse,
+  AnalyticsTeachersResponse,
+  AnalyticsSubjectsResponse,
+  AnalyticsWorkloadResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -414,6 +419,32 @@ export class TimetableApiClient {
       },
       60000
     );
+  }
+
+  async getAnalyticsSummary(): Promise<AnalyticsSummaryResponse> {
+    return this.request<AnalyticsSummaryResponse>('/api/analytics/summary', { method: 'GET' });
+  }
+
+  async getAnalyticsClasses(classId?: string): Promise<AnalyticsClassesResponse> {
+    const url = classId
+      ? `/api/analytics/classes?id=${encodeURIComponent(classId)}`
+      : '/api/analytics/classes';
+    return this.request<AnalyticsClassesResponse>(url, { method: 'GET' });
+  }
+
+  async getAnalyticsTeachers(teacherCode?: string): Promise<AnalyticsTeachersResponse> {
+    const url = teacherCode
+      ? `/api/analytics/teachers?code=${encodeURIComponent(teacherCode)}`
+      : '/api/analytics/teachers';
+    return this.request<AnalyticsTeachersResponse>(url, { method: 'GET' });
+  }
+
+  async getAnalyticsSubjects(): Promise<AnalyticsSubjectsResponse> {
+    return this.request<AnalyticsSubjectsResponse>('/api/analytics/subjects', { method: 'GET' });
+  }
+
+  async getAnalyticsWorkload(): Promise<AnalyticsWorkloadResponse> {
+    return this.request<AnalyticsWorkloadResponse>('/api/analytics/workload', { method: 'GET' });
   }
 }
 
