@@ -23,6 +23,7 @@ import type {
   ConstraintsSetupDto,
 } from '../api/types';
 import { DEFAULT_CONSTRAINTS } from './SchoolSetupView';
+import { computeDayBellTimeline } from '../utils/studioUtils';
 import './rules.css';
 
 export type RulesSubTab = 'bell' | 'hard' | 'soft';
@@ -51,6 +52,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   };
 
   const [model, setModel] = useState<SetupModelDto | null>(null);
+  const [previewDay, setPreviewDay] = useState<'MONDAY' | 'SATURDAY'>('MONDAY');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDirty, setIsDirty] = useState<boolean>(false);
@@ -466,55 +468,19 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
     }
   };
 
-  // Preview timeline helper for Monday or Saturday
+  // Authoritative timeline preview matching SchoolConfig.computePeriodTimings(day)
   const timelinePreview = useMemo(() => {
     if (!model) return [];
-    const targetDay = 'MONDAY';
-    const periodCount = model.bellSchedule.dailyPeriods[targetDay] ?? 8;
-    const startTimeStr = model.bellSchedule.schoolStartTime || '07:10';
-    const [startH, startM] = startTimeStr.split(':').map(Number);
-    let curMinutes = (startH || 7) * 60 + (startM || 10);
-
-    const recessEnabled = model.bellSchedule.dailyRecessEnabled
-      ? model.bellSchedule.dailyRecessEnabled[targetDay] !== false
-      : true;
-    const recessAfter = model.bellSchedule.dailyRecessAfterPeriod?.[targetDay] ?? model.bellSchedule.recessAfterPeriod ?? 4;
-    const recessDur = model.bellSchedule.recessDuration || 20;
-    const defaultDur = model.bellSchedule.defaultPeriodDuration || 35;
-    const p1Override = model.bellSchedule.periodDurationOverrides?.['1'] ?? (defaultDur === 35 ? 40 : defaultDur);
-
-    const slots = [];
-    for (let p = 1; p <= periodCount; p++) {
-      const dur = p === 1 ? p1Override : defaultDur;
-      const endMinutes = curMinutes + dur;
-      const formatTime = (mins: number) => {
-        const h = Math.floor(mins / 60) % 24;
-        const m = mins % 60;
-        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      };
-      slots.push({
-        type: 'period',
-        num: p,
-        label: `Period ${p}`,
-        time: `${formatTime(curMinutes)} – ${formatTime(endMinutes)}`,
-        dur: `${dur}m`,
-      });
-      curMinutes = endMinutes;
-
-      if (recessEnabled && p === recessAfter) {
-        const recEnd = curMinutes + recessDur;
-        slots.push({
-          type: 'recess',
-          num: 0,
-          label: 'Recess',
-          time: `${formatTime(curMinutes)} – ${formatTime(recEnd)}`,
-          dur: `${recessDur}m`,
-        });
-        curMinutes = recEnd;
-      }
-    }
-    return slots;
-  }, [model, activeTab]);
+    const targetDay =
+      previewDay === 'SATURDAY' && model.bellSchedule.days.includes('SATURDAY') ? 'SATURDAY' : 'MONDAY';
+    return computeDayBellTimeline(model.bellSchedule, targetDay).map((slot) => ({
+      type: slot.type,
+      num: slot.periodNumber ?? 0,
+      label: slot.label,
+      time: slot.timeRange.replace(' - ', ' – '),
+      dur: `${slot.durationMinutes}m`,
+    }));
+  }, [model, previewDay]);
 
   if (isLoading || !model) {
     return (
@@ -936,14 +902,34 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
 
             {/* Interactive Timeline Preview */}
             <div style={{ marginTop: '0.75rem' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-secondary)', display: 'block', marginBottom: '0.5rem' }}>
-                Timeline Preview (Monday Schedule):
-              </span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                  Timeline Preview ({previewDay === 'SATURDAY' ? 'Saturday Schedule' : 'Weekday (Mon–Fri) Schedule'}):
+                </span>
+                <div style={{ display: 'flex', gap: '0.35rem' }}>
+                  <Button
+                    variant={previewDay === 'MONDAY' ? 'primary' : 'outline'}
+                    size="sm"
+                    onClick={() => setPreviewDay('MONDAY')}
+                  >
+                    Weekday (Mon–Fri)
+                  </Button>
+                  {model.bellSchedule.days.includes('SATURDAY') && (
+                    <Button
+                      variant={previewDay === 'SATURDAY' ? 'primary' : 'outline'}
+                      size="sm"
+                      onClick={() => setPreviewDay('SATURDAY')}
+                    >
+                      Saturday
+                    </Button>
+                  )}
+                </div>
+              </div>
               <div className="timeline-strip">
                 {timelinePreview.map((slot, i) => (
                   <div
                     key={i}
-                    className={`timeline-slot ${slot.type === 'recess' ? 'is-recess' : ''}`}
+                    className={`timeline-slot ${slot.type !== 'period' ? 'is-recess' : ''}`}
                   >
                     <span className="timeline-slot__num">{slot.label}</span>
                     <span className="timeline-slot__time">{slot.time}</span>

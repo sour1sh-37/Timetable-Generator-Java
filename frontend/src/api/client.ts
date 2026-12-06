@@ -14,11 +14,28 @@ import type {
   ScheduleEditRequest,
   ScheduleEditValidateResponse,
   ScheduleEditApplyResponse,
+  DestinationsRequest,
+  DestinationsResponse,
+  SuggestionsRequest,
+  SuggestionsResponse,
+  ExportStatusResponse,
   BackendStatusDto,
   BackendLifecycleState,
   ConstraintsResponse,
   ConstraintsSetupDto,
 } from './types';
+
+export class ApiError extends Error {
+  readonly statusCode: number;
+  readonly payload?: unknown;
+
+  constructor(message: string, statusCode: number, payload?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.statusCode = statusCode;
+    this.payload = payload;
+  }
+}
 
 export type { BackendLifecycleState, BackendStatusDto };
 
@@ -55,10 +72,10 @@ export class TimetableApiClient {
     return isTauriEnvironment();
   }
 
-  private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  private async request<T>(endpoint: string, options?: RequestInit, timeoutMs = 10000): Promise<T> {
     const url = `${this.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
@@ -73,21 +90,23 @@ export class TimetableApiClient {
 
       if (!response.ok) {
         let errMessage = `HTTP ${response.status} ${response.statusText}`;
+        let errPayload: unknown;
         try {
           const errData = await response.json();
+          errPayload = errData;
           if (errData?.error) errMessage = errData.error;
           else if (errData?.message) errMessage = errData.message;
         } catch {
           // ignore json parse error on non-json error responses
         }
-        throw new Error(errMessage);
+        throw new ApiError(errMessage, response.status, errPayload);
       }
 
       return (await response.json()) as T;
     } catch (err: unknown) {
       if (err instanceof Error) {
         if (err.name === 'AbortError') {
-          throw new Error(`Request to ${url} timed out after 10 seconds.`);
+          throw new Error(`Request to ${url} timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
         }
         throw err;
       }
@@ -286,6 +305,54 @@ export class TimetableApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
+  }
+
+  async evaluateEditDestinations(
+    payload: DestinationsRequest,
+    signal?: AbortSignal
+  ): Promise<DestinationsResponse> {
+    return this.request<DestinationsResponse>(
+      '/api/schedule/edit/destinations',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      15000
+    );
+  }
+
+  async getEditSuggestions(
+    payload: SuggestionsRequest,
+    signal?: AbortSignal
+  ): Promise<SuggestionsResponse> {
+    return this.request<SuggestionsResponse>(
+      '/api/schedule/edit/suggestions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      15000
+    );
+  }
+
+  async getExportStatus(): Promise<ExportStatusResponse> {
+    return this.request<ExportStatusResponse>('/api/export/status', { method: 'GET' });
+  }
+
+  async syncExports(): Promise<ExportStatusResponse> {
+    return this.request<ExportStatusResponse>(
+      '/api/export/sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+      60000
+    );
   }
 }
 

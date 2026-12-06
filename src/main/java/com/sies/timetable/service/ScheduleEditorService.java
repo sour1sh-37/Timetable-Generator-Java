@@ -1,0 +1,1359 @@
+package com.sies.timetable.service;
+
+import com.sies.timetable.config.SchoolConfig;
+import com.sies.timetable.model.*;
+import com.sies.timetable.reconciliation.AllocationReconciler;
+import com.sies.timetable.validator.ScheduleValidator;
+
+import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Service layer coordinating interactive timetable editing, concurrency locking,
+ * decoupled background export synchronization, conflict-aware destination classification,
+ * ranked smart replacement suggestions, and immutable before-and-after edit previews.
+ */
+public class ScheduleEditorService {
+
+    public static class ConcurrentEditException extends IllegalStateException {
+        public ConcurrentEditException(String message) {
+            super(message);
+        }
+    }
+
+    public record SlotCoordinate(String day, int period, String timing) {}
+
+    public record AssignmentSummary(
+            String classId,
+            String classDisplayName,
+            String subject,
+            String subjectCategory,
+            String teacherCode,
+            String teacherName,
+            Integer allocationId,
+            boolean isFree
+    ) {}
+
+    public record AffectedEntry(
+            String classId,
+            String day,
+            int period,
+            String timing,
+            AssignmentSummary before,
+            AssignmentSummary after
+    ) {}
+
+    public record TeacherImpact(
+            String teacherCode,
+            String teacherName,
+            Map<String, Integer> dailyLoadsBefore,
+            Map<String, Integer> dailyLoadsAfter
+    ) {}
+
+    public record SoftObjectiveImpact(
+            String constraintId,
+            String name,
+            boolean evaluated,
+            int penaltyBefore,
+            int penaltyAfter,
+            int penaltyDelta,
+            String note
+    ) {}
+
+    public record EditPreview(
+            String classId,
+            String classDisplayName,
+            String operation,
+            long baseRevision,
+            SlotCoordinate sourceLocation,
+            SlotCoordinate targetLocation,
+            AssignmentSummary originalSourceAssignment,
+            AssignmentSummary proposedSourceAssignment,
+            AssignmentSummary originalTargetAssignment,
+            AssignmentSummary proposedTargetAssignment,
+            List<AffectedEntry> affectedEntries,
+            List<TeacherImpact> affectedTeachers,
+            double qualityBefore,
+            double qualityAfter,
+            double qualityDelta,
+            int softPenaltyBefore,
+            int softPenaltyAfter,
+            int softPenaltyDelta,
+            int hardViolationsBefore,
+            int hardViolationsAfter,
+            List<SoftObjectiveImpact> softObjectiveImpacts,
+            List<String> newWarnings,
+            List<String> resolvedWarnings,
+            List<String> relevantExistingWarnings,
+            int otherExistingWarningsCount
+    ) {}
+
+    public record EditValidationOutcome(
+            boolean isValid,
+            int hardViolations,
+            List<String> errors,
+            List<String> warnings,
+            double qualityScore,
+            EditPreview preview
+    ) {}
+
+    public record EditApplyOutcome(
+            boolean accepted,
+            String message,
+            long revision,
+            double qualityScore,
+            boolean exportsSynced,
+            boolean exportsPending,
+            List<String> violations,
+            EditPreview preview
+    ) {}
+
+    public record DestinationEvaluation(
+            String day,
+            int period,
+            String timing,
+            String classification, // SOURCE, VALID, VALID_WITH_WARNING, VALID_WITH_PENALTY, INVALID
+            boolean isValid,
+            boolean hasSoftPenalty,
+            boolean hasWarnings,
+            int hardViolations,
+            int softPenaltyBefore,
+            int softPenaltyAfter,
+            int softPenaltyDelta,
+            double qualityScore,
+            double qualityDelta,
+            AssignmentSummary currentAssignment,
+            List<String> errors,
+            List<String> warnings,
+            List<String> newWarnings,
+            String summaryReason
+    ) {}
+
+    public record DestinationsOutcome(
+            String classId,
+            String classDisplayName,
+            SlotCoordinate sourceLocation,
+            AssignmentSummary sourceAssignment,
+            long revision,
+            List<DestinationEvaluation> destinations
+    ) {}
+
+    public record ReplacementSuggestion(
+            int rank,
+            String operation, // SWAP or MOVE
+            SlotCoordinate sourceLocation,
+            SlotCoordinate targetLocation,
+            AssignmentSummary proposedAssignmentAtSource,
+            AssignmentSummary movedSourceToTarget,
+            boolean matchesContext,
+            boolean isValid,
+            int hardViolations,
+            int softPenaltyBefore,
+            int softPenaltyAfter,
+            int softPenaltyDelta,
+            double qualityBefore,
+            double qualityAfter,
+            double qualityDelta,
+            List<String> warnings,
+            List<String> newWarnings,
+            List<String> resolvedWarnings,
+            List<String> reasons,
+            EditPreview preview
+    ) {}
+
+    public record SuggestionsOutcome(
+            String classId,
+            String classDisplayName,
+            SlotCoordinate sourceLocation,
+            AssignmentSummary sourceAssignment,
+            long revision,
+            int totalEvaluatedCount,
+            int totalValidCount,
+            Map<String, Integer> rejectedCountsByRule,
+            List<String> contextNotes,
+            List<ReplacementSuggestion> suggestions
+    ) {}
+
+    public record ExportStatus(
+            boolean available,
+            boolean exportsSynced,
+            boolean syncing,
+            long currentRevision,
+            long exportedRevision,
+            String lastError
+    ) {}
+
+    private record SwapEvaluation(
+            SchoolClass targetClass,
+            Day d1,
+            Period p1,
+            Day d2,
+            Period p2,
+            ScheduleAssignment sa1,
+            ScheduleAssignment sa2,
+            Schedule baselineSchedule,
+            ScheduleValidator.ScheduleValidationResult baselineValidation,
+            Schedule candidateSchedule,
+            ScheduleValidator.ScheduleValidationResult candidateValidation,
+            AllocationReconciler.ReconciliationResult recResult,
+            SchoolConfig config,
+            long baseRevision
+    ) {}
+
+    private final Object scheduleLock = new Object();
+    private final Object exportLock = new Object();
+    private final ExecutorService exportExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "timetable-export-sync");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private volatile TimetableService.GenerationResult latestResult = null;
+    private volatile boolean scheduleStale = false;
+    private volatile boolean generationInProgress = false;
+    private volatile long currentRevision = 0L;
+    private volatile long exportedRevision = 0L;
+    private final AtomicBoolean exportSyncRunning = new AtomicBoolean(false);
+    private volatile String lastExportError = null;
+
+    public void setGenerationInProgress(boolean inProgress) {
+        synchronized (scheduleLock) {
+            this.generationInProgress = inProgress;
+        }
+    }
+
+    public boolean isGenerationInProgress() {
+        return generationInProgress;
+    }
+
+    public void commitGeneratedResult(TimetableService.GenerationResult result) {
+        synchronized (scheduleLock) {
+            this.latestResult = result;
+            this.scheduleStale = false;
+            this.generationInProgress = false;
+            this.currentRevision++;
+            this.exportedRevision = (result != null && result.isSuccess()) ? this.currentRevision : 0L;
+            this.lastExportError = null;
+        }
+    }
+
+    public void setLatestResult(TimetableService.GenerationResult result) {
+        synchronized (scheduleLock) {
+            this.latestResult = result;
+            this.scheduleStale = false;
+            this.currentRevision++;
+            this.exportedRevision = (result != null && result.isSuccess()) ? this.currentRevision : 0L;
+            this.lastExportError = null;
+        }
+    }
+
+    public void setLatestResultForTesting(TimetableService.GenerationResult result) {
+        setLatestResult(result);
+    }
+
+    public TimetableService.GenerationResult getLatestResult() {
+        synchronized (scheduleLock) {
+            return this.latestResult;
+        }
+    }
+
+    public void markScheduleStale() {
+        synchronized (scheduleLock) {
+            this.scheduleStale = true;
+        }
+    }
+
+    public boolean isScheduleStale() {
+        return this.scheduleStale;
+    }
+
+    public long getCurrentRevision() {
+        return this.currentRevision;
+    }
+
+    public ExportStatus getExportStatus() {
+        synchronized (scheduleLock) {
+            boolean avail = latestResult != null && latestResult.isSuccess() && latestResult.schedule() != null;
+            boolean synced = avail && exportedRevision >= currentRevision;
+            return new ExportStatus(avail, synced, exportSyncRunning.get(), currentRevision, exportedRevision, lastExportError);
+        }
+    }
+
+    public ExportStatus syncExportsNow() throws Exception {
+        ensureExportsSynced();
+        return getExportStatus();
+    }
+
+    public void triggerAsyncExportSync() {
+        if (exportExecutor.isShutdown()) {
+            return;
+        }
+        exportExecutor.submit(() -> {
+            try {
+                ensureExportsSynced();
+            } catch (Exception e) {
+                lastExportError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            }
+        });
+    }
+
+    public void ensureExportsSynced() throws Exception {
+        synchronized (exportLock) {
+            while (true) {
+                TimetableService.GenerationResult snapshot;
+                long targetRevision;
+                synchronized (scheduleLock) {
+                    if (latestResult == null || !latestResult.isSuccess() || latestResult.schedule() == null) {
+                        return;
+                    }
+                    if (exportedRevision >= currentRevision) {
+                        return;
+                    }
+                    snapshot = latestResult;
+                    targetRevision = currentRevision;
+                }
+
+                exportSyncRunning.set(true);
+                try {
+                    TimetableService.exportAll(
+                            snapshot.schedule(),
+                            snapshot.reconciliationResult(),
+                            snapshot.validationResult(),
+                            snapshot.config()
+                    );
+                    synchronized (scheduleLock) {
+                        if (targetRevision > exportedRevision) {
+                            exportedRevision = targetRevision;
+                        }
+                        lastExportError = null;
+                    }
+                } catch (Exception e) {
+                    lastExportError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                    throw e;
+                } finally {
+                    exportSyncRunning.set(false);
+                }
+
+                synchronized (scheduleLock) {
+                    if (exportedRevision >= currentRevision) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    public void shutdown() {
+        exportExecutor.shutdown();
+        try {
+            if (!exportExecutor.awaitTermination(2, TimeUnit.SECONDS)) {
+                exportExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            exportExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public EditValidationOutcome validateSwapEdit(String classId, String sourceDay, int sourcePeriod,
+                                                  String targetDay, int targetPeriod) {
+        TimetableService.GenerationResult snapshot;
+        long rev;
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Timetable generation is currently in progress. Wait for generation to finish before editing.");
+            }
+            snapshot = latestResult;
+            rev = currentRevision;
+        }
+        SwapEvaluation eval = evaluateSwapOnSnapshot(snapshot, rev, classId, sourceDay, sourcePeriod, targetDay, targetPeriod);
+        return toValidationOutcome(eval);
+    }
+
+    public EditApplyOutcome applySwapEdit(String classId, String sourceDay, int sourcePeriod,
+                                          String targetDay, int targetPeriod, Long expectedRevision) {
+        SwapEvaluation eval;
+        long newRevision;
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Cannot apply timetable edits while timetable generation is in progress.");
+            }
+            if (expectedRevision != null && expectedRevision != currentRevision) {
+                throw new ConcurrentEditException("The timetable changed since this preview was calculated. Please re-validate before applying.");
+            }
+
+            eval = evaluateSwapOnSnapshot(latestResult, currentRevision, classId, sourceDay, sourcePeriod, targetDay, targetPeriod);
+            if (!eval.candidateValidation().allHardConstraintsPassed()) {
+                List<String> errors = eval.candidateValidation().getHardViolations().stream()
+                        .map(ScheduleValidator.ViolationDetail::getFormattedSummary)
+                        .toList();
+                EditPreview preview = buildPreview(eval);
+                return new EditApplyOutcome(
+                        false,
+                        "Manual edit violates hard constraints and cannot be saved.",
+                        currentRevision,
+                        eval.candidateValidation().overallQualityIndex(),
+                        exportedRevision >= currentRevision,
+                        false,
+                        errors,
+                        preview
+                );
+            }
+
+            TimetableService.GenerationResult updatedResult = new TimetableService.GenerationResult(
+                    true, null, eval.candidateSchedule(), latestResult.reconciliationResult(),
+                    eval.candidateValidation(), latestResult.config(), latestResult.outputDir(),
+                    latestResult.excelFile(), latestResult.studentCsvFile(), latestResult.teacherCsvFile(),
+                    latestResult.pdfDir(), latestResult.solveTimeSeconds()
+            );
+            this.latestResult = updatedResult;
+            this.currentRevision++;
+            newRevision = this.currentRevision;
+        }
+
+        // Decoupled background export synchronization: edit returns immediately without blocking on 26 PDFs.
+        triggerAsyncExportSync();
+
+        EditPreview preview = buildPreview(eval);
+        return new EditApplyOutcome(
+                true,
+                "Manual timetable edit applied to schedule; background export sync queued.",
+                newRevision,
+                eval.candidateValidation().overallQualityIndex(),
+                false,
+                true,
+                Collections.emptyList(),
+                preview
+        );
+    }
+
+    public DestinationsOutcome evaluateDestinations(String classId, String sourceDay, int sourcePeriod) {
+        TimetableService.GenerationResult snapshot;
+        long rev;
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Timetable generation is currently in progress.");
+            }
+            snapshot = requireActiveSnapshot(latestResult);
+            rev = currentRevision;
+        }
+
+        SchoolConfig config = snapshot.config();
+        AllocationReconciler.ReconciliationResult recResult = snapshot.reconciliationResult();
+        Schedule baseline = snapshot.schedule();
+        ScheduleValidator.ScheduleValidationResult baseVal = resolveBaselineValidation(snapshot);
+
+        SchoolClass targetClass = resolveClass(recResult, classId);
+        Day d1 = parseDay(sourceDay);
+        Period p1 = resolveActivePeriod(config, d1, sourcePeriod);
+        ScheduleAssignment sa1 = baseline.getAssignment(targetClass, d1, p1);
+
+        Set<String> baseWarningKeys = extractSoftWarningKeys(baseVal);
+        int baseSoftPenalty = baseVal.totalSoftPenalty();
+        double baseQuality = baseVal.overallQualityIndex();
+
+        List<DestinationEvaluation> evaluations = new ArrayList<>();
+        for (Day d2 : config.getDays()) {
+            int maxPForDay = config.getDailyPeriods(d2);
+            for (int p2Num = 1; p2Num <= maxPForDay; p2Num++) {
+                Period p2 = config.getPeriods().get(p2Num);
+                if (p2 == null) continue;
+                ScheduleAssignment sa2 = baseline.getAssignment(targetClass, d2, p2);
+                String timing = formatPeriodTiming(config, d2, p2Num, p2);
+                AssignmentSummary currentSummary = toAssignmentSummary(targetClass, sa2);
+
+                if (d1 == d2 && p1.getIndex() == p2Num) {
+                    evaluations.add(new DestinationEvaluation(
+                            d2.name(), p2Num, timing, "SOURCE", true, false, false,
+                            0, baseSoftPenalty, baseSoftPenalty, 0,
+                            baseQuality, 0.0, currentSummary,
+                            Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                            "Currently selected slot."
+                    ));
+                    continue;
+                }
+
+                if (sa1 == null && sa2 == null) {
+                    evaluations.add(new DestinationEvaluation(
+                            d2.name(), p2Num, timing, "INVALID", false, false, false,
+                            1, baseSoftPenalty, baseSoftPenalty, 0,
+                            baseQuality, 0.0, currentSummary,
+                            List.of("Both source and destination slots are empty spare periods."),
+                            Collections.emptyList(), Collections.emptyList(),
+                            "Both slots are empty."
+                    ));
+                    continue;
+                }
+
+                Schedule candidate = buildSwappedSchedule(baseline, sa1, d1, p1, sa2, d2, p2);
+                ScheduleValidator.ScheduleValidationResult candVal = ScheduleValidator.validate(
+                        candidate, recResult, config, Collections.emptyList()
+                );
+
+                boolean isValid = candVal.allHardConstraintsPassed();
+                int candSoftPenalty = candVal.totalSoftPenalty();
+                int softDelta = candSoftPenalty - baseSoftPenalty;
+                double candQuality = round2(candVal.overallQualityIndex());
+                double qualityDelta = round2(candVal.overallQualityIndex() - baseQuality);
+
+                List<String> errors = new ArrayList<>();
+                List<String> relevantExistingWarnings = new ArrayList<>();
+                List<String> newWarnings = new ArrayList<>();
+                String firstErrorReason = null;
+
+                for (ScheduleValidator.ViolationDetail v : candVal.violations()) {
+                    if ("HARD".equalsIgnoreCase(v.severity())) {
+                        errors.add(v.getFormattedSummary());
+                        if (firstErrorReason == null) {
+                            firstErrorReason = String.format("[%s] %s: %s", v.constraintId(), v.constraintName(), v.reason());
+                        }
+                    } else {
+                        String formatted = v.getFormattedSummary();
+                        if (!baseWarningKeys.contains(warningKey(v))) {
+                            newWarnings.add(formatted);
+                        } else if (isWarningRelevantToEdit(v, targetClass, sa1, sa2)) {
+                            relevantExistingWarnings.add(formatted);
+                        }
+                    }
+                }
+
+                String classification;
+                String summaryReason;
+                if (!isValid) {
+                    classification = "INVALID";
+                    summaryReason = firstErrorReason != null ? firstErrorReason : "Violates hard scheduling constraints.";
+                } else if (softDelta > 0) {
+                    classification = "VALID_WITH_PENALTY";
+                    summaryReason = !newWarnings.isEmpty()
+                            ? String.format("Valid swap; +%d soft penalty and %d new soft warning(s) (Quality %.1f -> %.1f).",
+                                    softDelta, newWarnings.size(), baseQuality, candQuality)
+                            : String.format("Valid swap; increases soft objective penalty by +%d (Quality %.1f -> %.1f).",
+                                    softDelta, baseQuality, candQuality);
+                } else if (!newWarnings.isEmpty()) {
+                    classification = "VALID_WITH_WARNING";
+                    summaryReason = String.format("Valid swap; introduces %d new soft warning(s) (Penalty delta: %+d).",
+                            newWarnings.size(), softDelta);
+                } else {
+                    classification = "VALID";
+                    summaryReason = softDelta < 0
+                            ? String.format("Valid swap; reduces soft penalty by %d with no new warnings (Quality %.1f -> %.1f).",
+                                    Math.abs(softDelta), baseQuality, candQuality)
+                            : "Valid swap; satisfies all hard constraints with no new warnings.";
+                }
+
+                evaluations.add(new DestinationEvaluation(
+                        d2.name(),
+                        p2Num,
+                        timing,
+                        classification,
+                        isValid,
+                        softDelta > 0,
+                        !newWarnings.isEmpty(),
+                        candVal.totalHardViolations(),
+                        baseSoftPenalty,
+                        candSoftPenalty,
+                        softDelta,
+                        candQuality,
+                        qualityDelta,
+                        currentSummary,
+                        errors,
+                        relevantExistingWarnings,
+                        newWarnings,
+                        summaryReason
+                ));
+            }
+        }
+
+        return new DestinationsOutcome(
+                targetClass.getCanonicalName(),
+                targetClass.getDisplayName(),
+                new SlotCoordinate(d1.name(), p1.getIndex(), formatPeriodTiming(config, d1, p1.getIndex(), p1)),
+                toAssignmentSummary(targetClass, sa1),
+                rev,
+                evaluations
+        );
+    }
+
+    public SuggestionsOutcome suggestReplacements(
+            String classId,
+            String sourceDay,
+            int sourcePeriod,
+            String preferredSubject,
+            String preferredTeacherCode,
+            int limit
+    ) {
+        TimetableService.GenerationResult snapshot;
+        long rev;
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Timetable generation is currently in progress.");
+            }
+            snapshot = requireActiveSnapshot(latestResult);
+            rev = currentRevision;
+        }
+
+        SchoolConfig config = snapshot.config();
+        AllocationReconciler.ReconciliationResult recResult = snapshot.reconciliationResult();
+        Schedule baseline = snapshot.schedule();
+        ScheduleValidator.ScheduleValidationResult baseVal = resolveBaselineValidation(snapshot);
+
+        SchoolClass targetClass = resolveClass(recResult, classId);
+        Day d1 = parseDay(sourceDay);
+        Period p1 = resolveActivePeriod(config, d1, sourcePeriod);
+        ScheduleAssignment sa1 = baseline.getAssignment(targetClass, d1, p1);
+        String sourceTiming = formatPeriodTiming(config, d1, p1.getIndex(), p1);
+
+        Set<String> baseWarningKeys = extractSoftWarningKeys(baseVal);
+        Map<String, String> baseWarningMap = extractSoftWarningSummaryMap(baseVal);
+
+        String prefSubjNorm = preferredSubject != null && !preferredSubject.isBlank()
+                ? preferredSubject.trim().toUpperCase() : null;
+        String prefTeacherNorm = preferredTeacherCode != null && !preferredTeacherCode.isBlank()
+                ? preferredTeacherCode.trim().toUpperCase() : null;
+
+        int effectiveLimit = limit > 0 ? Math.min(limit, 50) : 15;
+        int evaluatedCount = 0;
+        Map<String, Integer> rejectedByRule = new LinkedHashMap<>();
+        List<ReplacementSuggestion> validSuggestions = new ArrayList<>();
+
+        for (Day d2 : config.getDays()) {
+            int maxPForDay = config.getDailyPeriods(d2);
+            for (int p2Num = 1; p2Num <= maxPForDay; p2Num++) {
+                if (d1 == d2 && p1.getIndex() == p2Num) {
+                    continue;
+                }
+                Period p2 = config.getPeriods().get(p2Num);
+                if (p2 == null) continue;
+                ScheduleAssignment sa2 = baseline.getAssignment(targetClass, d2, p2);
+                if (sa1 == null && sa2 == null) {
+                    continue;
+                }
+
+                evaluatedCount++;
+                Schedule candidate = buildSwappedSchedule(baseline, sa1, d1, p1, sa2, d2, p2);
+                ScheduleValidator.ScheduleValidationResult candVal = ScheduleValidator.validate(
+                        candidate, recResult, config, Collections.emptyList()
+                );
+
+                if (!candVal.allHardConstraintsPassed()) {
+                    for (ScheduleValidator.ViolationDetail v : candVal.getHardViolations()) {
+                        rejectedByRule.merge(v.constraintId(), 1, Integer::sum);
+                    }
+                    continue;
+                }
+
+                boolean matchesContext = matchesEditingContext(sa2, prefSubjNorm, prefTeacherNorm);
+                String targetTiming = formatPeriodTiming(config, d2, p2Num, p2);
+                String op = (sa1 == null || sa2 == null) ? "MOVE" : "SWAP";
+
+                Set<String> candWarningKeys = extractSoftWarningKeys(candVal);
+                List<String> relevantExistingWarnings = new ArrayList<>();
+                List<String> newWarnings = new ArrayList<>();
+                for (ScheduleValidator.ViolationDetail v : candVal.getSoftViolations()) {
+                    String formatted = v.getFormattedSummary();
+                    if (!baseWarningKeys.contains(warningKey(v))) {
+                        newWarnings.add(formatted);
+                    } else if (isWarningRelevantToEdit(v, targetClass, sa1, sa2)) {
+                        relevantExistingWarnings.add(formatted);
+                    }
+                }
+                List<String> resolvedWarnings = new ArrayList<>();
+                for (Map.Entry<String, String> entry : baseWarningMap.entrySet()) {
+                    if (!candWarningKeys.contains(entry.getKey())) {
+                        resolvedWarnings.add(entry.getValue());
+                    }
+                }
+
+                int softDelta = candVal.totalSoftPenalty() - baseVal.totalSoftPenalty();
+                double qBefore = round2(baseVal.overallQualityIndex());
+                double qAfter = round2(candVal.overallQualityIndex());
+                double qualityDelta = round2(candVal.overallQualityIndex() - baseVal.overallQualityIndex());
+                List<String> reasons = buildSuggestionReasons(
+                        sa1, d1, p1, sa2, d2, p2, candidate, config,
+                        softDelta, qualityDelta, newWarnings.size(), resolvedWarnings.size(), matchesContext
+                );
+
+                SwapEvaluation eval = new SwapEvaluation(
+                        targetClass, d1, p1, d2, p2, sa1, sa2,
+                        baseline, baseVal, candidate, candVal, recResult, config, rev
+                );
+                EditPreview preview = buildPreview(eval);
+
+                validSuggestions.add(new ReplacementSuggestion(
+                        0,
+                        op,
+                        new SlotCoordinate(d1.name(), p1.getIndex(), sourceTiming),
+                        new SlotCoordinate(d2.name(), p2Num, targetTiming),
+                        toAssignmentSummary(targetClass, sa2),
+                        toAssignmentSummary(targetClass, sa1),
+                        matchesContext,
+                        true,
+                        0,
+                        baseVal.totalSoftPenalty(),
+                        candVal.totalSoftPenalty(),
+                        softDelta,
+                        qBefore,
+                        qAfter,
+                        qualityDelta,
+                        newWarnings,
+                        newWarnings,
+                        resolvedWarnings,
+                        reasons,
+                        preview
+                ));
+            }
+        }
+
+        // Evidence-based deterministic ranking:
+        // 1) Context filter match, 2) lower soft penalty delta, 3) fewer new warnings,
+        // 4) more resolved warnings, 5) chronological slot order.
+        validSuggestions.sort(Comparator
+                .comparing((ReplacementSuggestion s) -> !s.matchesContext())
+                .thenComparingInt(ReplacementSuggestion::softPenaltyDelta)
+                .thenComparingInt(s -> s.newWarnings().size())
+                .thenComparingInt(s -> -s.resolvedWarnings().size())
+                .thenComparingInt(s -> Day.valueOf(s.targetLocation().day()).getIndex())
+                .thenComparingInt(s -> s.targetLocation().period())
+        );
+
+        int totalValidCount = validSuggestions.size();
+        List<ReplacementSuggestion> ranked = new ArrayList<>();
+        int cap = Math.min(effectiveLimit, validSuggestions.size());
+        for (int i = 0; i < cap; i++) {
+            ReplacementSuggestion s = validSuggestions.get(i);
+            ranked.add(new ReplacementSuggestion(
+                    i + 1,
+                    s.operation(),
+                    s.sourceLocation(),
+                    s.targetLocation(),
+                    s.proposedAssignmentAtSource(),
+                    s.movedSourceToTarget(),
+                    s.matchesContext(),
+                    s.isValid(),
+                    s.hardViolations(),
+                    s.softPenaltyBefore(),
+                    s.softPenaltyAfter(),
+                    s.softPenaltyDelta(),
+                    s.qualityBefore(),
+                    s.qualityAfter(),
+                    s.qualityDelta(),
+                    s.warnings(),
+                    s.newWarnings(),
+                    s.resolvedWarnings(),
+                    s.reasons(),
+                    s.preview()
+            ));
+        }
+
+        List<String> contextNotes = new ArrayList<>();
+        if (prefSubjNorm != null || prefTeacherNorm != null) {
+            long matchCount = validSuggestions.stream().filter(ReplacementSuggestion::matchesContext).count();
+            if (matchCount == 0) {
+                contextNotes.add("No hard-constraint-compliant same-class swap matched the requested subject/teacher filter; "
+                        + "showing valid alternatives from approved allocations for " + targetClass.getDisplayName()
+                        + " (single-slot external substitutions would violate H9 allotment quotas).");
+            }
+        }
+        if (ranked.isEmpty()) {
+            contextNotes.add("No valid alternative slot swaps satisfy all active H1–H10 hard constraints for this assignment.");
+        }
+
+        return new SuggestionsOutcome(
+                targetClass.getCanonicalName(),
+                targetClass.getDisplayName(),
+                new SlotCoordinate(d1.name(), p1.getIndex(), sourceTiming),
+                toAssignmentSummary(targetClass, sa1),
+                rev,
+                evaluatedCount,
+                totalValidCount,
+                rejectedByRule,
+                contextNotes,
+                ranked
+        );
+    }
+
+    public List<Map<String, Object>> enrichValidationViolations(
+            ScheduleValidator.ScheduleValidationResult valResult,
+            AllocationReconciler.ReconciliationResult recResult,
+            SchoolConfig config
+    ) {
+        if (valResult == null || valResult.violations() == null) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> enriched = new ArrayList<>();
+        for (ScheduleValidator.ViolationDetail v : valResult.violations()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("constraintId", v.constraintId());
+            item.put("constraintName", v.constraintName());
+            item.put("severity", v.severity());
+            item.put("day", v.day());
+            item.put("period", v.period());
+            item.put("className", v.className());
+            item.put("teacher", v.teacher());
+            item.put("subject", v.subject());
+            item.put("resource", v.resource());
+            item.put("conflictingAssignments", v.conflictingAssignments());
+            item.put("reason", v.reason());
+            item.put("penaltyScore", v.penaltyScore());
+
+            item.put("affectedClassIds", resolveClassIdsFromViolation(v.className(), recResult));
+            item.put("affectedTeacherCodes", resolveTeacherCodesFromViolation(v.teacher(), recResult));
+            item.put("affectedSlots", parseDayPeriodTargets(v.day(), v.period(), config));
+            enriched.add(item);
+        }
+        return enriched;
+    }
+
+    private SwapEvaluation evaluateSwapOnSnapshot(
+            TimetableService.GenerationResult snapshot,
+            long revision,
+            String classId,
+            String sourceDay,
+            int sourcePeriod,
+            String targetDay,
+            int targetPeriod
+    ) {
+        TimetableService.GenerationResult active = requireActiveSnapshot(snapshot);
+        SchoolConfig config = active.config();
+        AllocationReconciler.ReconciliationResult recResult = active.reconciliationResult();
+        Schedule baseline = active.schedule();
+        ScheduleValidator.ScheduleValidationResult baseVal = resolveBaselineValidation(active);
+
+        SchoolClass targetClass = resolveClass(recResult, classId);
+        Day d1 = parseDay(sourceDay);
+        Period p1 = resolveActivePeriod(config, d1, sourcePeriod);
+        Day d2 = parseDay(targetDay);
+        Period p2 = resolveActivePeriod(config, d2, targetPeriod);
+
+        if (d1 == d2 && p1.getIndex() == p2.getIndex()) {
+            throw new IllegalArgumentException("Source and target time slots must be different.");
+        }
+
+        ScheduleAssignment sa1 = baseline.getAssignment(targetClass, d1, p1);
+        ScheduleAssignment sa2 = baseline.getAssignment(targetClass, d2, p2);
+        if (sa1 == null && sa2 == null) {
+            throw new IllegalArgumentException("Both selected time slots are empty.");
+        }
+
+        Schedule candidate = buildSwappedSchedule(baseline, sa1, d1, p1, sa2, d2, p2);
+        ScheduleValidator.ScheduleValidationResult candVal = ScheduleValidator.validate(
+                candidate, recResult, config, Collections.emptyList()
+        );
+
+        return new SwapEvaluation(
+                targetClass, d1, p1, d2, p2, sa1, sa2,
+                baseline, baseVal, candidate, candVal, recResult, config, revision
+        );
+    }
+
+    private EditValidationOutcome toValidationOutcome(SwapEvaluation eval) {
+        boolean isValid = eval.candidateValidation().allHardConstraintsPassed();
+        List<String> errors = new ArrayList<>();
+        for (ScheduleValidator.ViolationDetail v : eval.candidateValidation().violations()) {
+            if ("HARD".equalsIgnoreCase(v.severity())) {
+                errors.add(v.getFormattedSummary());
+            }
+        }
+        EditPreview preview = buildPreview(eval);
+        return new EditValidationOutcome(
+                isValid,
+                eval.candidateValidation().totalHardViolations(),
+                errors,
+                preview.newWarnings(),
+                round2(eval.candidateValidation().overallQualityIndex()),
+                preview
+        );
+    }
+
+    private EditPreview buildPreview(SwapEvaluation eval) {
+        SchoolClass sc = eval.targetClass();
+        SchoolConfig config = eval.config();
+        String op = (eval.sa1() == null || eval.sa2() == null) ? "MOVE" : "SWAP";
+
+        String srcTiming = formatPeriodTiming(config, eval.d1(), eval.p1().getIndex(), eval.p1());
+        String tgtTiming = formatPeriodTiming(config, eval.d2(), eval.p2().getIndex(), eval.p2());
+
+        AssignmentSummary origSrc = toAssignmentSummary(sc, eval.sa1());
+        AssignmentSummary origTgt = toAssignmentSummary(sc, eval.sa2());
+        AssignmentSummary propSrc = toAssignmentSummary(sc, eval.sa2());
+        AssignmentSummary propTgt = toAssignmentSummary(sc, eval.sa1());
+
+        List<AffectedEntry> affectedEntries = List.of(
+                new AffectedEntry(sc.getCanonicalName(), eval.d1().name(), eval.p1().getIndex(), srcTiming, origSrc, propSrc),
+                new AffectedEntry(sc.getCanonicalName(), eval.d2().name(), eval.p2().getIndex(), tgtTiming, origTgt, propTgt)
+        );
+
+        Map<String, Teacher> involvedTeachers = new LinkedHashMap<>();
+        if (eval.sa1() != null) involvedTeachers.put(eval.sa1().teacher().getCode(), eval.sa1().teacher());
+        if (eval.sa2() != null) involvedTeachers.put(eval.sa2().teacher().getCode(), eval.sa2().teacher());
+
+        List<TeacherImpact> teacherImpacts = new ArrayList<>();
+        for (Teacher t : involvedTeachers.values()) {
+            Map<String, Integer> beforeLoads = new LinkedHashMap<>();
+            Map<String, Integer> afterLoads = new LinkedHashMap<>();
+            Set<Day> daysToReport = new LinkedHashSet<>();
+            daysToReport.add(eval.d1());
+            daysToReport.add(eval.d2());
+            for (Day d : daysToReport) {
+                beforeLoads.put(d.name(), eval.baselineSchedule().getAssignmentsForTeacherAndDay(t, d).size());
+                afterLoads.put(d.name(), eval.candidateSchedule().getAssignmentsForTeacherAndDay(t, d).size());
+            }
+            teacherImpacts.add(new TeacherImpact(t.getCode(), t.getFullName(), beforeLoads, afterLoads));
+        }
+
+        Map<String, ScheduleValidator.ConstraintCheck> beforeChecks = indexChecks(eval.baselineValidation());
+        Map<String, ScheduleValidator.ConstraintCheck> afterChecks = indexChecks(eval.candidateValidation());
+
+        List<SoftObjectiveImpact> softImpacts = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            String id = "S" + i;
+            ScheduleValidator.ConstraintCheck b = beforeChecks.get(id);
+            ScheduleValidator.ConstraintCheck a = afterChecks.get(id);
+            boolean evaluated = ("S1".equals(id) || "S2".equals(id) || "S4".equals(id))
+                    && a != null
+                    && !"DISABLED".equalsIgnoreCase(a.status())
+                    && !"NOT_EVALUATED".equalsIgnoreCase(a.status());
+            int pb = evaluated && b != null ? b.penaltyScore() : 0;
+            int pa = evaluated && a != null ? a.penaltyScore() : 0;
+            String note = evaluated && a != null
+                    ? a.details()
+                    : (a != null && "DISABLED".equalsIgnoreCase(a.status())
+                        ? "Optimization objective disabled."
+                        : "Not scored by validator or preview (advisory preference only; excluded from calculated penalty and quality deltas).");
+            String name = a != null ? a.name() : (b != null ? b.name() : id);
+            softImpacts.add(new SoftObjectiveImpact(id, name, evaluated, pb, pa, pa - pb, note));
+        }
+
+        Set<String> baseWarningKeys = extractSoftWarningKeys(eval.baselineValidation());
+        Set<String> candWarningKeys = extractSoftWarningKeys(eval.candidateValidation());
+        Map<String, String> baseWarningMap = extractSoftWarningSummaryMap(eval.baselineValidation());
+
+        List<String> newWarnings = new ArrayList<>();
+        List<String> relevantExistingWarnings = new ArrayList<>();
+        int otherExistingWarningsCount = 0;
+        for (ScheduleValidator.ViolationDetail v : eval.candidateValidation().getSoftViolations()) {
+            if (!baseWarningKeys.contains(warningKey(v))) {
+                newWarnings.add(v.getFormattedSummary());
+            } else if (isWarningRelevantToEdit(v, sc, eval.sa1(), eval.sa2())) {
+                relevantExistingWarnings.add(v.getFormattedSummary());
+            } else {
+                otherExistingWarningsCount++;
+            }
+        }
+        List<String> resolvedWarnings = new ArrayList<>();
+        for (Map.Entry<String, String> entry : baseWarningMap.entrySet()) {
+            if (!candWarningKeys.contains(entry.getKey())) {
+                resolvedWarnings.add(entry.getValue());
+            }
+        }
+
+        double qBefore = round2(eval.baselineValidation().overallQualityIndex());
+        double qAfter = round2(eval.candidateValidation().overallQualityIndex());
+        double qualityDelta = round2(eval.candidateValidation().overallQualityIndex() - eval.baselineValidation().overallQualityIndex());
+        int spBefore = eval.baselineValidation().totalSoftPenalty();
+        int spAfter = eval.candidateValidation().totalSoftPenalty();
+
+        return new EditPreview(
+                sc.getCanonicalName(),
+                sc.getDisplayName(),
+                op,
+                eval.baseRevision(),
+                new SlotCoordinate(eval.d1().name(), eval.p1().getIndex(), srcTiming),
+                new SlotCoordinate(eval.d2().name(), eval.p2().getIndex(), tgtTiming),
+                origSrc,
+                propSrc,
+                origTgt,
+                propTgt,
+                affectedEntries,
+                teacherImpacts,
+                qBefore,
+                qAfter,
+                qualityDelta,
+                spBefore,
+                spAfter,
+                spAfter - spBefore,
+                eval.baselineValidation().totalHardViolations(),
+                eval.candidateValidation().totalHardViolations(),
+                softImpacts,
+                newWarnings,
+                resolvedWarnings,
+                relevantExistingWarnings,
+                otherExistingWarningsCount
+        );
+    }
+
+    private boolean isWarningRelevantToEdit(
+            ScheduleValidator.ViolationDetail v,
+            SchoolClass targetClass,
+            ScheduleAssignment sa1,
+            ScheduleAssignment sa2
+    ) {
+        if (v == null) return false;
+        String clsStr = v.className() != null ? v.className().toUpperCase() : "";
+        if (targetClass != null) {
+            String disp = targetClass.getDisplayName().toUpperCase();
+            String canon = targetClass.getCanonicalName().toUpperCase();
+            String stdDiv = targetClass.getStandardDivisionName().toUpperCase();
+            if (clsStr.contains(disp) || clsStr.contains(canon) || clsStr.contains(stdDiv) || clsStr.contains("ALL CLASSES")) {
+                return true;
+            }
+        }
+        String teacherStr = v.teacher() != null ? v.teacher().toUpperCase() : "";
+        if (sa1 != null && sa1.teacher() != null) {
+            String code1 = sa1.teacher().getCode().toUpperCase();
+            if (!code1.isBlank() && teacherStr.contains(code1)) {
+                return true;
+            }
+        }
+        if (sa2 != null && sa2.teacher() != null) {
+            String code2 = sa2.teacher().getCode().toUpperCase();
+            if (!code2.isBlank() && teacherStr.contains(code2)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private double round2(double value) {
+        return Math.round(value * 100.0) / 100.0;
+    }
+
+    private TimetableService.GenerationResult requireActiveSnapshot(TimetableService.GenerationResult result) {
+        if (result == null || !result.isSuccess() || result.schedule() == null || result.reconciliationResult() == null || result.config() == null) {
+            throw new IllegalStateException("No active generated timetable available to edit. Please run generation first.");
+        }
+        return result;
+    }
+
+    private ScheduleValidator.ScheduleValidationResult resolveBaselineValidation(TimetableService.GenerationResult snapshot) {
+        if (snapshot.validationResult() != null) {
+            return snapshot.validationResult();
+        }
+        return ScheduleValidator.validate(
+                snapshot.schedule(), snapshot.reconciliationResult(), snapshot.config(), Collections.emptyList()
+        );
+    }
+
+    private SchoolClass resolveClass(AllocationReconciler.ReconciliationResult recResult, String classId) {
+        if (classId == null || classId.isBlank()) {
+            throw new IllegalArgumentException("classId is required.");
+        }
+        String clean = classId.trim();
+        for (SchoolClass sc : recResult.classes()) {
+            if (sc.getCanonicalName().equalsIgnoreCase(clean)
+                    || sc.getDisplayName().equalsIgnoreCase(clean)
+                    || sc.getStandardDivisionName().equalsIgnoreCase(clean)) {
+                return sc;
+            }
+        }
+        throw new IllegalArgumentException("Class " + classId + " not found in active schedule.");
+    }
+
+    private Day parseDay(String dayStr) {
+        if (dayStr == null || dayStr.isBlank()) {
+            throw new IllegalArgumentException("day is required.");
+        }
+        try {
+            return Day.valueOf(dayStr.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid day name: " + dayStr);
+        }
+    }
+
+    private Period resolveActivePeriod(SchoolConfig config, Day day, int periodNum) {
+        int maxForDay = config.getDailyPeriods(day);
+        if (periodNum < 1 || periodNum > maxForDay) {
+            throw new IllegalArgumentException(
+                    String.format("Period %d is outside configured instructional periods (1..%d) for %s.",
+                            periodNum, maxForDay, day.getDisplayName())
+            );
+        }
+        Period p = config.getPeriods().get(periodNum);
+        if (p == null) {
+            throw new IllegalArgumentException("Invalid period number: " + periodNum);
+        }
+        return p;
+    }
+
+    private Schedule buildSwappedSchedule(
+            Schedule baseline,
+            ScheduleAssignment sa1, Day d1, Period p1,
+            ScheduleAssignment sa2, Day d2, Period p2
+    ) {
+        List<ScheduleAssignment> newAssignments = new ArrayList<>(baseline.getAssignments().size());
+        for (ScheduleAssignment a : baseline.getAssignments()) {
+            if (a.equals(sa1) || a.equals(sa2)) {
+                continue;
+            }
+            newAssignments.add(a);
+        }
+        if (sa1 != null) {
+            newAssignments.add(new ScheduleAssignment(sa1.schoolClass(), new TimeSlot(d2, p2), sa1.teacher(), sa1.subject(), sa1.allocation()));
+        }
+        if (sa2 != null) {
+            newAssignments.add(new ScheduleAssignment(sa2.schoolClass(), new TimeSlot(d1, p1), sa2.teacher(), sa2.subject(), sa2.allocation()));
+        }
+        return new Schedule(newAssignments);
+    }
+
+    private AssignmentSummary toAssignmentSummary(SchoolClass sc, ScheduleAssignment sa) {
+        if (sa == null) {
+            return new AssignmentSummary(
+                    sc.getCanonicalName(), sc.getDisplayName(),
+                    "FREE", "OTHER", "", "", null, true
+            );
+        }
+        return new AssignmentSummary(
+                sc.getCanonicalName(),
+                sc.getDisplayName(),
+                sa.subject().getNormalizedName(),
+                sa.subject().getCategory() != null ? sa.subject().getCategory().name() : "CORE_ACADEMIC",
+                sa.teacher().getCode(),
+                sa.teacher().getFullName(),
+                sa.allocation() != null ? sa.allocation().getId() : null,
+                false
+        );
+    }
+
+    private String formatPeriodTiming(SchoolConfig config, Day day, int periodNum, Period fallback) {
+        Map<Integer, String> timings = config.computePeriodTimings(day);
+        if (timings != null && timings.containsKey(periodNum)) {
+            return timings.get(periodNum);
+        }
+        return fallback != null ? fallback.getTiming() : "";
+    }
+
+    private boolean matchesEditingContext(ScheduleAssignment sa2, String prefSubjNorm, String prefTeacherNorm) {
+        if (prefSubjNorm == null && prefTeacherNorm == null) {
+            return true;
+        }
+        if (sa2 == null) {
+            return false;
+        }
+        boolean subjOk = prefSubjNorm == null
+                || sa2.subject().getNormalizedName().equalsIgnoreCase(prefSubjNorm)
+                || sa2.subject().getName().equalsIgnoreCase(prefSubjNorm);
+        boolean teachOk = prefTeacherNorm == null
+                || sa2.teacher().getCode().equalsIgnoreCase(prefTeacherNorm)
+                || sa2.teacher().getFullName().equalsIgnoreCase(prefTeacherNorm);
+        return subjOk && teachOk;
+    }
+
+    private List<String> buildSuggestionReasons(
+            ScheduleAssignment sa1, Day d1, Period p1,
+            ScheduleAssignment sa2, Day d2, Period p2,
+            Schedule candidate, SchoolConfig config,
+            int softDelta, double qualityDelta,
+            int newWarnCount, int resolvedWarnCount, boolean matchesContext
+    ) {
+        List<String> reasons = new ArrayList<>();
+        if (matchesContext && sa2 != null) {
+            reasons.add(String.format("Places %s (%s) into %s Period %d from approved class allocations (H9 preserved).",
+                    sa2.subject().getNormalizedName(), sa2.teacher().getCode(), d1.getDisplayName(), p1.getIndex()));
+        }
+        if (sa2 != null) {
+            int maxCont = (sa2.teacher().getTotalWorkload() <= 30)
+                    ? config.getH2MaxContinuousLectures()
+                    : Math.max(config.getH2MaxContinuousLectures(), config.getH2MaxContinuousLectures() + 1);
+            reasons.add(String.format("Teacher %s is available at %s Period %d with 0 clashes (H4) and satisfies continuous limit <= %d (H2).",
+                    sa2.teacher().getCode(), d1.getDisplayName(), p1.getIndex(), maxCont));
+        } else {
+            reasons.add(String.format("Target %s Period %d is a free spare slot; %s Period %d becomes spare.",
+                    d2.getDisplayName(), p2.getIndex(), d1.getDisplayName(), p1.getIndex()));
+        }
+        if (sa1 != null) {
+            reasons.add(String.format("Teacher %s is available at %s Period %d with 0 clashes (H4).",
+                    sa1.teacher().getCode(), d2.getDisplayName(), p2.getIndex()));
+        }
+        if (softDelta < 0) {
+            reasons.add(String.format("Improves soft-objective score by %d penalty units (Quality %+.2f).",
+                    Math.abs(softDelta), qualityDelta));
+        } else if (softDelta == 0) {
+            reasons.add("Maintains current soft-objective penalty score (0 penalty change).");
+        } else {
+            reasons.add(String.format("Valid under all hard constraints, with +%d soft-objective penalty impact (Quality %+.2f).",
+                    softDelta, qualityDelta));
+        }
+        if (resolvedWarnCount > 0) {
+            reasons.add("Resolves " + resolvedWarnCount + " existing soft warning(s).");
+        }
+        if (newWarnCount > 0) {
+            reasons.add("Introduces " + newWarnCount + " new soft warning(s); inspect before confirming.");
+        }
+        return reasons;
+    }
+
+    private Map<String, ScheduleValidator.ConstraintCheck> indexChecks(ScheduleValidator.ScheduleValidationResult val) {
+        Map<String, ScheduleValidator.ConstraintCheck> map = new LinkedHashMap<>();
+        if (val != null && val.checks() != null) {
+            for (ScheduleValidator.ConstraintCheck c : val.checks()) {
+                map.put(c.constraintId(), c);
+            }
+        }
+        return map;
+    }
+
+    private String warningKey(ScheduleValidator.ViolationDetail v) {
+        return String.join("|",
+                nullToEmpty(v.constraintId()),
+                nullToEmpty(v.day()),
+                nullToEmpty(v.period()),
+                nullToEmpty(v.className()),
+                nullToEmpty(v.teacher()),
+                nullToEmpty(v.subject())
+        );
+    }
+
+    private Set<String> extractSoftWarningKeys(ScheduleValidator.ScheduleValidationResult val) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (val != null) {
+            for (ScheduleValidator.ViolationDetail v : val.getSoftViolations()) {
+                keys.add(warningKey(v));
+            }
+        }
+        return keys;
+    }
+
+    private Map<String, String> extractSoftWarningSummaryMap(ScheduleValidator.ScheduleValidationResult val) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (val != null) {
+            for (ScheduleValidator.ViolationDetail v : val.getSoftViolations()) {
+                map.putIfAbsent(warningKey(v), v.getFormattedSummary());
+            }
+        }
+        return map;
+    }
+
+    private String nullToEmpty(String s) {
+        return s != null ? s : "";
+    }
+
+    private List<String> resolveClassIdsFromViolation(String className, AllocationReconciler.ReconciliationResult recResult) {
+        List<String> ids = new ArrayList<>();
+        if (className == null || className.isBlank() || recResult == null || recResult.classes() == null) {
+            return ids;
+        }
+        String[] tokens = className.split(",");
+        for (String tok : tokens) {
+            String trimmed = tok.trim();
+            if (trimmed.isEmpty()) continue;
+            for (SchoolClass sc : recResult.classes()) {
+                if (sc.getDisplayName().equalsIgnoreCase(trimmed)
+                        || sc.getCanonicalName().equalsIgnoreCase(trimmed)
+                        || sc.getStandardDivisionName().equalsIgnoreCase(trimmed)) {
+                    if (!ids.contains(sc.getCanonicalName())) {
+                        ids.add(sc.getCanonicalName());
+                    }
+                    break;
+                }
+            }
+        }
+        return ids;
+    }
+
+    private List<String> resolveTeacherCodesFromViolation(String teacherStr, AllocationReconciler.ReconciliationResult recResult) {
+        List<String> codes = new ArrayList<>();
+        if (teacherStr == null || teacherStr.isBlank() || recResult == null || recResult.teachers() == null) {
+            return codes;
+        }
+        String[] tokens = teacherStr.split(",");
+        for (String tok : tokens) {
+            String trimmed = tok.trim();
+            if (trimmed.isEmpty()) continue;
+            // Handle "Full Name (CODE)" format as well as bare code
+            String parenCode = null;
+            int open = trimmed.lastIndexOf('(');
+            int close = trimmed.lastIndexOf(')');
+            if (open >= 0 && close > open) {
+                parenCode = trimmed.substring(open + 1, close).trim();
+            }
+            for (Teacher t : recResult.teachers()) {
+                if (t.getCode().equalsIgnoreCase(trimmed)
+                        || (parenCode != null && t.getCode().equalsIgnoreCase(parenCode))
+                        || t.getFullName().equalsIgnoreCase(trimmed)) {
+                    if (!codes.contains(t.getCode())) {
+                        codes.add(t.getCode());
+                    }
+                    break;
+                }
+            }
+        }
+        return codes;
+    }
+
+    private List<Map<String, Object>> parseDayPeriodTargets(String dayStr, String periodStr, SchoolConfig config) {
+        List<Map<String, Object>> slots = new ArrayList<>();
+        if (dayStr == null || dayStr.isBlank() || config == null) {
+            return slots;
+        }
+
+        List<Day> matchedDays = new ArrayList<>();
+        for (String dPart : dayStr.split("[&,]")) {
+            String cleanDay = dPart.trim().toUpperCase();
+            for (Day d : config.getDays()) {
+                if (d.name().equalsIgnoreCase(cleanDay) || d.getDisplayName().equalsIgnoreCase(cleanDay)) {
+                    matchedDays.add(d);
+                    break;
+                }
+            }
+        }
+        if (matchedDays.isEmpty()) {
+            return slots;
+        }
+
+        if (periodStr == null || periodStr.isBlank() || periodStr.equalsIgnoreCase("N/A") || periodStr.toLowerCase().contains("all")) {
+            return slots;
+        }
+
+        // Handle "P2 & P4" paired with "Monday & Tuesday"
+        if (dayStr.contains("&") && periodStr.contains("&")) {
+            String[] pParts = periodStr.split("&");
+            for (int i = 0; i < Math.min(matchedDays.size(), pParts.length); i++) {
+                List<Integer> nums = extractPeriodIntegers(pParts[i]);
+                for (int p : nums) {
+                    slots.add(Map.of("day", matchedDays.get(i).getDisplayName(), "dayEnum", matchedDays.get(i).name(), "period", p));
+                }
+            }
+            return slots;
+        }
+
+        List<Integer> periodNumbers = extractPeriodIntegers(periodStr);
+        for (Day d : matchedDays) {
+            int maxForDay = config.getDailyPeriods(d);
+            for (int p : periodNumbers) {
+                if (p >= 1 && p <= maxForDay) {
+                    slots.add(Map.of("day", d.getDisplayName(), "dayEnum", d.name(), "period", p));
+                }
+            }
+        }
+        return slots;
+    }
+
+    private List<Integer> extractPeriodIntegers(String periodStr) {
+        List<Integer> result = new ArrayList<>();
+        if (periodStr == null || periodStr.isBlank()) return result;
+
+        // Handle range like "P2-P4"
+        java.util.regex.Matcher rangeMatcher = java.util.regex.Pattern.compile("P?(\\d+)\\s*-\\s*P?(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(periodStr.trim());
+        if (rangeMatcher.matches()) {
+            int start = Integer.parseInt(rangeMatcher.group(1));
+            int end = Integer.parseInt(rangeMatcher.group(2));
+            for (int p = Math.min(start, end); p <= Math.max(start, end) && (p - Math.min(start, end)) <= 12; p++) {
+                result.add(p);
+            }
+            return result;
+        }
+
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)").matcher(periodStr);
+        while (m.find()) {
+            int val = Integer.parseInt(m.group(1));
+            if (!result.contains(val)) {
+                result.add(val);
+            }
+        }
+        return result;
+    }
+}

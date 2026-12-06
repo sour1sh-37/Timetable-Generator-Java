@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.sies.timetable.config.SchoolConfig;
 import com.sies.timetable.model.*;
 import com.sies.timetable.reconciliation.AllocationReconciler;
+import com.sies.timetable.service.ScheduleEditorService;
 import com.sies.timetable.service.TimetableService;
 import com.sies.timetable.solver.CpSatTimetableSolver;
 import com.sies.timetable.validator.ScheduleValidator;
@@ -64,10 +65,8 @@ public class TimetableHttpServer {
     private final AtomicReference<SolverJobStatus> currentJob = new AtomicReference<>(
             new SolverJobStatus("IDLE", null, 0, 7, 0, "Ready to generate", 0.0, false, null)
     );
-    private volatile TimetableService.GenerationResult latestResult = null;
-    private volatile boolean scheduleStale = false;
+    private final ScheduleEditorService editorService = new ScheduleEditorService();
     private volatile Thread runningSolverThread = null;
-    private final Object scheduleLock = new Object();
     private final ManualTimetableModel activeModel = new ManualTimetableModel();
     private File activeConfigFile = new File("config/school-config.yaml");
 
@@ -78,6 +77,10 @@ public class TimetableHttpServer {
                 .setSerializationInclusion(JsonInclude.Include.NON_NULL)
                 .enable(SerializationFeature.INDENT_OUTPUT);
         this.activeModel.loadDefaultSchoolPreset();
+    }
+
+    public ScheduleEditorService getEditorService() {
+        return editorService;
     }
 
     public void setConfigFile(File file) {
@@ -93,8 +96,7 @@ public class TimetableHttpServer {
     }
 
     public void setLatestResultForTesting(TimetableService.GenerationResult result) {
-        this.latestResult = result;
-        this.scheduleStale = false;
+        editorService.setLatestResultForTesting(result);
     }
 
     public synchronized void start() throws IOException {
@@ -117,6 +119,7 @@ public class TimetableHttpServer {
             LOGGER.info("Stopping Timetable HTTP API Server...");
             server.stop(delaySeconds);
             server = null;
+            editorService.shutdown();
             scheduler.shutdown();
             stopLatch.countDown();
         }
@@ -138,12 +141,11 @@ public class TimetableHttpServer {
     }
 
     public void setLatestResult(TimetableService.GenerationResult result) {
-        this.latestResult = result;
-        this.scheduleStale = false;
+        editorService.setLatestResult(result);
     }
 
     public TimetableService.GenerationResult getLatestResult() {
-        return this.latestResult;
+        return editorService.getLatestResult();
     }
 
     private void registerRoutes() {
@@ -165,6 +167,8 @@ public class TimetableHttpServer {
         server.createContext("/api/schedule/validation", new ScheduleValidationHandler());
         server.createContext("/api/export/download", new ExportDownloadHandler());
         server.createContext("/api/export/open-folder", new ExportOpenFolderHandler());
+        server.createContext("/api/export/sync", new ExportSyncHandler());
+        server.createContext("/api/export/status", new ExportStatusHandler());
 
         // School Setup & Inputs Workspace Endpoints (Batch 1)
         server.createContext("/api/setup/model", new SetupModelHandler());
@@ -172,9 +176,11 @@ public class TimetableHttpServer {
         server.createContext("/api/setup/validate", new SetupValidateHandler());
         server.createContext("/api/constraints", new ConstraintsHandler());
 
-        // Manual Timetable Editing Endpoints (Batch 2)
+        // Smart Timetable Editing Endpoints
         server.createContext("/api/schedule/edit/validate", new ScheduleEditValidateHandler());
         server.createContext("/api/schedule/edit/apply", new ScheduleEditApplyHandler());
+        server.createContext("/api/schedule/edit/destinations", new ScheduleEditDestinationsHandler());
+        server.createContext("/api/schedule/edit/suggestions", new ScheduleEditSuggestionsHandler());
     }
 
     // =========================================================================
@@ -459,7 +465,7 @@ public class TimetableHttpServer {
             }
 
             SolverJobStatus activeJob = currentJob.get();
-            if ("RUNNING".equalsIgnoreCase(activeJob.status())) {
+            if ("RUNNING".equalsIgnoreCase(activeJob.status()) || editorService.isGenerationInProgress()) {
                 sendJsonResponse(exchange, 409, Map.of(
                         "status", "BUSY",
                         "message", "A timetable solver job is already actively running."
@@ -488,6 +494,7 @@ public class TimetableHttpServer {
             final String jobId = "job-" + System.currentTimeMillis();
             final long startTime = System.currentTimeMillis();
 
+            editorService.setGenerationInProgress(true);
             currentJob.set(new SolverJobStatus(
                     "RUNNING", jobId, 1, 7, 14,
                     "Loading configuration and constraint specifications...",
@@ -523,8 +530,7 @@ public class TimetableHttpServer {
 
                     double finalElapsed = (System.currentTimeMillis() - startTime) / 1000.0;
                     if (result.isSuccess()) {
-                        latestResult = result;
-                        scheduleStale = false;
+                        editorService.commitGeneratedResult(result);
                         currentJob.set(new SolverJobStatus(
                                 "COMPLETED", jobId, 7, 7, 100,
                                 "Timetable generation complete with 0 hard constraint violations!",
@@ -543,6 +549,7 @@ public class TimetableHttpServer {
                             "Solver failed: " + e.getMessage(), finalElapsed, false, e.getMessage()
                     ));
                 } finally {
+                    editorService.setGenerationInProgress(false);
                     runningSolverThread = null;
                 }
             });
@@ -602,22 +609,24 @@ public class TimetableHttpServer {
             }
 
             try {
-                if (latestResult == null || !latestResult.isSuccess()) {
+                TimetableService.GenerationResult latest = editorService.getLatestResult();
+                boolean stale = editorService.isScheduleStale();
+                if (latest == null || !latest.isSuccess()) {
                     Map<String, Object> resp = new LinkedHashMap<>();
                     resp.put("status", "SUCCESS");
                     resp.put("available", false);
-                    resp.put("isStale", scheduleStale);
+                    resp.put("isStale", stale);
                     resp.put("message", "No generated timetable is currently available in memory. Trigger generation first.");
                     sendJsonResponse(exchange, 200, resp);
                     return;
                 }
 
-                List<String> classes = (latestResult.reconciliationResult() != null && latestResult.reconciliationResult().classes() != null)
-                        ? latestResult.reconciliationResult().classes().stream().map(SchoolClass::getCanonicalName).toList()
+                List<String> classes = (latest.reconciliationResult() != null && latest.reconciliationResult().classes() != null)
+                        ? latest.reconciliationResult().classes().stream().map(SchoolClass::getCanonicalName).toList()
                         : List.of();
 
-                List<Map<String, Object>> teachers = (latestResult.reconciliationResult() != null && latestResult.reconciliationResult().teachers() != null)
-                        ? latestResult.reconciliationResult().teachers().stream().map(t -> {
+                List<Map<String, Object>> teachers = (latest.reconciliationResult() != null && latest.reconciliationResult().teachers() != null)
+                        ? latest.reconciliationResult().teachers().stream().map(t -> {
                             Map<String, Object> map = new LinkedHashMap<>();
                             map.put("code", t.getCode());
                             map.put("name", t.getFullName());
@@ -627,24 +636,42 @@ public class TimetableHttpServer {
                         }).toList()
                         : List.of();
 
+                ScheduleEditorService.ExportStatus exportStatus = editorService.getExportStatus();
+                Map<String, Integer> dailyPeriodsMap = new LinkedHashMap<>();
+                Map<String, Map<Integer, String>> dayPeriodTimingsMap = new LinkedHashMap<>();
+                Map<String, String> dayRecessTimingsMap = new LinkedHashMap<>();
+                if (latest.config() != null) {
+                    for (Day d : latest.config().getDays()) {
+                        dailyPeriodsMap.put(d.name(), latest.config().getDailyPeriods(d));
+                        dayPeriodTimingsMap.put(d.name(), latest.config().computePeriodTimings(d));
+                        dayRecessTimingsMap.put(d.name(), latest.config().getRecessTiming(d));
+                    }
+                }
+
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "SUCCESS");
                 response.put("available", true);
-                response.put("isStale", scheduleStale);
-                response.put("solveTimeSeconds", latestResult.solveTimeSeconds());
-                response.put("qualityIndex", latestResult.validationResult() != null ? latestResult.validationResult().overallQualityIndex() : 100.0);
-                response.put("allHardConstraintsPassed", latestResult.validationResult() != null && latestResult.validationResult().allHardConstraintsPassed());
-                response.put("totalHardViolations", latestResult.validationResult() != null ? latestResult.validationResult().totalHardViolations() : 0);
-                response.put("totalSoftPenalty", latestResult.validationResult() != null ? latestResult.validationResult().totalSoftPenalty() : 0);
+                response.put("isStale", stale);
+                response.put("revision", editorService.getCurrentRevision());
+                response.put("exportsSynced", exportStatus.exportsSynced());
+                response.put("exportSyncing", exportStatus.syncing());
+                response.put("dailyPeriods", dailyPeriodsMap);
+                response.put("dayPeriodTimings", dayPeriodTimingsMap);
+                response.put("dayRecessTimings", dayRecessTimingsMap);
+                response.put("solveTimeSeconds", latest.solveTimeSeconds());
+                response.put("qualityIndex", latest.validationResult() != null ? latest.validationResult().overallQualityIndex() : 100.0);
+                response.put("allHardConstraintsPassed", latest.validationResult() != null && latest.validationResult().allHardConstraintsPassed());
+                response.put("totalHardViolations", latest.validationResult() != null ? latest.validationResult().totalHardViolations() : 0);
+                response.put("totalSoftPenalty", latest.validationResult() != null ? latest.validationResult().totalSoftPenalty() : 0);
                 response.put("totalClasses", classes.size());
                 response.put("classes", classes);
                 response.put("totalTeachers", teachers.size());
                 response.put("teachers", teachers);
                 Map<String, Object> outputFiles = new LinkedHashMap<>();
-                outputFiles.put("excelPath", latestResult.excelFile() != null ? latestResult.excelFile().getPath() : null);
-                outputFiles.put("studentCsvPath", latestResult.studentCsvFile() != null ? latestResult.studentCsvFile().getPath() : null);
-                outputFiles.put("teacherCsvPath", latestResult.teacherCsvFile() != null ? latestResult.teacherCsvFile().getPath() : null);
-                outputFiles.put("pdfDir", latestResult.pdfDir() != null ? latestResult.pdfDir().getPath() : null);
+                outputFiles.put("excelPath", latest.excelFile() != null ? latest.excelFile().getPath() : null);
+                outputFiles.put("studentCsvPath", latest.studentCsvFile() != null ? latest.studentCsvFile().getPath() : null);
+                outputFiles.put("teacherCsvPath", latest.teacherCsvFile() != null ? latest.teacherCsvFile().getPath() : null);
+                outputFiles.put("pdfDir", latest.pdfDir() != null ? latest.pdfDir().getPath() : null);
                 response.put("outputFiles", outputFiles);
 
                 sendJsonResponse(exchange, 200, response);
@@ -664,7 +691,8 @@ public class TimetableHttpServer {
                 return;
             }
 
-            if (latestResult == null || !latestResult.isSuccess()) {
+            TimetableService.GenerationResult latest = editorService.getLatestResult();
+            if (latest == null || !latest.isSuccess()) {
                 sendJsonResponse(exchange, 404, Map.of(
                         "status", "NOT_FOUND",
                         "error", "No generated timetable is available. Please run generation first."
@@ -684,7 +712,7 @@ public class TimetableHttpServer {
             }
 
             SchoolClass targetClass = null;
-            for (SchoolClass c : latestResult.reconciliationResult().classes()) {
+            for (SchoolClass c : latest.reconciliationResult().classes()) {
                 if (c.getCanonicalName().equalsIgnoreCase(classId)
                         || c.getDisplayName().equalsIgnoreCase(classId)
                         || c.getStandardDivisionName().equalsIgnoreCase(classId)) {
@@ -693,8 +721,8 @@ public class TimetableHttpServer {
                 }
             }
 
-            if (targetClass == null && !latestResult.reconciliationResult().classes().isEmpty()) {
-                targetClass = latestResult.reconciliationResult().classes().get(0);
+            if (targetClass == null && !latest.reconciliationResult().classes().isEmpty()) {
+                targetClass = latest.reconciliationResult().classes().get(0);
             }
 
             if (targetClass == null) {
@@ -703,12 +731,19 @@ public class TimetableHttpServer {
             }
 
             TimetableService.TimetableGrid grid = TimetableService.getClassGrid(
-                    latestResult.schedule(), targetClass, latestResult.reconciliationResult(), latestResult.config()
+                    latest.schedule(), targetClass, latest.reconciliationResult(), latest.config()
             );
+
+            Map<String, Integer> dailyPeriodsMap = new LinkedHashMap<>();
+            for (Day d : latest.config().getDays()) {
+                dailyPeriodsMap.put(d.name(), latest.config().getDailyPeriods(d));
+            }
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("status", "SUCCESS");
             response.put("classId", targetClass.getCanonicalName());
+            response.put("revision", editorService.getCurrentRevision());
+            response.put("dailyPeriods", dailyPeriodsMap);
             response.put("grid", grid);
 
             sendJsonResponse(exchange, 200, response);
@@ -724,7 +759,8 @@ public class TimetableHttpServer {
                 return;
             }
 
-            if (latestResult == null || !latestResult.isSuccess()) {
+            TimetableService.GenerationResult latest = editorService.getLatestResult();
+            if (latest == null || !latest.isSuccess()) {
                 sendJsonResponse(exchange, 404, Map.of(
                         "status", "NOT_FOUND",
                         "error", "No generated timetable is available. Please run generation first."
@@ -745,7 +781,7 @@ public class TimetableHttpServer {
 
             Teacher targetTeacher = null;
             if (teacherCode != null && !teacherCode.isBlank()) {
-                for (Teacher t : latestResult.reconciliationResult().teachers()) {
+                for (Teacher t : latest.reconciliationResult().teachers()) {
                     if (t.getCode().equalsIgnoreCase(teacherCode) || t.getFullName().equalsIgnoreCase(teacherCode)) {
                         targetTeacher = t;
                         break;
@@ -753,8 +789,8 @@ public class TimetableHttpServer {
                 }
             }
 
-            if (targetTeacher == null && !latestResult.reconciliationResult().teachers().isEmpty()) {
-                targetTeacher = latestResult.reconciliationResult().teachers().get(0);
+            if (targetTeacher == null && !latest.reconciliationResult().teachers().isEmpty()) {
+                targetTeacher = latest.reconciliationResult().teachers().get(0);
             }
 
             if (targetTeacher == null) {
@@ -763,12 +799,19 @@ public class TimetableHttpServer {
             }
 
             TimetableService.TimetableGrid grid = TimetableService.getTeacherGrid(
-                    latestResult.schedule(), targetTeacher, latestResult.config()
+                    latest.schedule(), targetTeacher, latest.config()
             );
+
+            Map<String, Integer> dailyPeriodsMap = new LinkedHashMap<>();
+            for (Day d : latest.config().getDays()) {
+                dailyPeriodsMap.put(d.name(), latest.config().getDailyPeriods(d));
+            }
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("status", "SUCCESS");
             response.put("teacherCode", targetTeacher.getCode());
+            response.put("revision", editorService.getCurrentRevision());
+            response.put("dailyPeriods", dailyPeriodsMap);
             response.put("grid", grid);
 
             sendJsonResponse(exchange, 200, response);
@@ -784,7 +827,8 @@ public class TimetableHttpServer {
                 return;
             }
 
-            if (latestResult == null || latestResult.validationResult() == null) {
+            TimetableService.GenerationResult latest = editorService.getLatestResult();
+            if (latest == null || latest.validationResult() == null) {
                 sendJsonResponse(exchange, 404, Map.of(
                         "status", "NOT_FOUND",
                         "error", "No validation diagnostics available. Generate a timetable first."
@@ -792,9 +836,21 @@ public class TimetableHttpServer {
                 return;
             }
 
+            ScheduleValidator.ScheduleValidationResult val = latest.validationResult();
+            Map<String, Object> validationDto = new LinkedHashMap<>();
+            validationDto.put("allHardConstraintsPassed", val.allHardConstraintsPassed());
+            validationDto.put("totalHardViolations", val.totalHardViolations());
+            validationDto.put("totalSoftPenalty", val.totalSoftPenalty());
+            validationDto.put("overallQualityIndex", val.overallQualityIndex());
+            validationDto.put("checks", val.checks());
+            validationDto.put("violations", editorService.enrichValidationViolations(
+                    val, latest.reconciliationResult(), latest.config()
+            ));
+
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("status", "SUCCESS");
-            response.put("validation", latestResult.validationResult());
+            response.put("revision", editorService.getCurrentRevision());
+            response.put("validation", validationDto);
 
             sendJsonResponse(exchange, 200, response);
         }
@@ -809,8 +865,17 @@ public class TimetableHttpServer {
                 return;
             }
 
-            if (latestResult == null || !latestResult.isSuccess()) {
+            TimetableService.GenerationResult latest = editorService.getLatestResult();
+            if (latest == null || !latest.isSuccess()) {
                 sendJsonResponse(exchange, 404, Map.of("status", "NOT_FOUND", "error", "No generated schedule output available."));
+                return;
+            }
+
+            try {
+                editorService.ensureExportsSynced();
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Failed to synchronize exports prior to download", e);
+                sendInternalError(exchange, "Failed to refresh export files: " + e.getMessage());
                 return;
             }
 
@@ -829,27 +894,41 @@ public class TimetableHttpServer {
 
             switch (type.toLowerCase()) {
                 case "excel" -> {
-                    targetFile = latestResult.excelFile();
+                    targetFile = latest.excelFile();
                     contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
                 }
                 case "student_csv" -> {
-                    targetFile = latestResult.studentCsvFile();
+                    targetFile = latest.studentCsvFile();
                     contentType = "text/csv; charset=UTF-8";
                 }
                 case "teacher_csv" -> {
-                    targetFile = latestResult.teacherCsvFile();
+                    targetFile = latest.teacherCsvFile();
                     contentType = "text/csv; charset=UTF-8";
                 }
                 case "pdf" -> {
-                    if (latestResult.pdfDir() != null && latestResult.pdfDir().exists()) {
-                        File classPdf = new File(latestResult.pdfDir(), classId + "_Timetable.pdf");
+                    if (latest.pdfDir() != null && latest.pdfDir().exists()) {
+                        String resolvedDivName = classId;
+                        if (latest.reconciliationResult() != null && latest.reconciliationResult().classes() != null) {
+                            for (SchoolClass sc : latest.reconciliationResult().classes()) {
+                                if (sc.getCanonicalName().equalsIgnoreCase(classId)
+                                        || sc.getDisplayName().equalsIgnoreCase(classId)
+                                        || sc.getStandardDivisionName().equalsIgnoreCase(classId)) {
+                                    resolvedDivName = sc.getStandardDivisionName();
+                                    break;
+                                }
+                            }
+                        }
+                        File classPdf = new File(latest.pdfDir(), resolvedDivName + "_Timetable.pdf");
                         if (!classPdf.exists()) {
-                            classPdf = new File(latestResult.pdfDir(), "Class_" + classId + "_Timetable.pdf");
+                            classPdf = new File(latest.pdfDir(), classId + "_Timetable.pdf");
+                        }
+                        if (!classPdf.exists()) {
+                            classPdf = new File(latest.pdfDir(), "Class_" + classId + "_Timetable.pdf");
                         }
                         if (classPdf.exists()) {
                             targetFile = classPdf;
                         } else {
-                            File[] pdfs = latestResult.pdfDir().listFiles((d, name) -> name.endsWith(".pdf"));
+                            File[] pdfs = latest.pdfDir().listFiles((d, name) -> name.endsWith(".pdf"));
                             if (pdfs != null && pdfs.length > 0) targetFile = pdfs[0];
                         }
                     }
@@ -886,7 +965,14 @@ public class TimetableHttpServer {
                 return;
             }
 
-            File outputDir = latestResult != null ? latestResult.outputDir() : new File("output");
+            try {
+                editorService.ensureExportsSynced();
+            } catch (Exception e) {
+                LOGGER.log(Level.WARNING, "Export sync failed before opening folder: " + e.getMessage(), e);
+            }
+
+            TimetableService.GenerationResult latest = editorService.getLatestResult();
+            File outputDir = latest != null && latest.outputDir() != null ? latest.outputDir() : new File("output");
             if (!outputDir.exists()) {
                 outputDir.mkdirs();
             }
@@ -904,6 +990,55 @@ public class TimetableHttpServer {
             response.put("opened", opened);
             response.put("path", outputDir.getAbsolutePath());
 
+            sendJsonResponse(exchange, 200, response);
+        }
+    }
+
+    private class ExportSyncHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+
+            TimetableService.GenerationResult latest = editorService.getLatestResult();
+            if (latest == null || !latest.isSuccess()) {
+                sendJsonResponse(exchange, 404, Map.of(
+                        "status", "NOT_FOUND",
+                        "error", "No active generated timetable available to export."
+                ));
+                return;
+            }
+
+            try {
+                ScheduleEditorService.ExportStatus status = editorService.syncExportsNow();
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("message", "All export workbooks, CSV datasets, PDFs, and validation reports synchronized.");
+                response.put("exportStatus", status);
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/export/sync", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ExportStatusHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+
+            ScheduleEditorService.ExportStatus status = editorService.getExportStatus();
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("status", "SUCCESS");
+            response.put("exportStatus", status);
             sendJsonResponse(exchange, 200, response);
         }
     }
@@ -1206,7 +1341,7 @@ public class TimetableHttpServer {
                         if (activeConfigFile != null) {
                             activeModel.persistScheduleToConfigFile(activeConfigFile);
                         }
-                        scheduleStale = true;
+                        editorService.markScheduleStale();
                     }
                     Map<String, Object> response = new LinkedHashMap<>();
                     response.put("status", "SUCCESS");
@@ -1536,7 +1671,7 @@ public class TimetableHttpServer {
                     if (activeConfigFile != null) {
                         activeModel.persistScheduleToConfigFile(activeConfigFile);
                     }
-                    scheduleStale = true;
+                    editorService.markScheduleStale();
                     ManualTimetableModel.ValidationReport rep = activeModel.validate();
                     Map<String, Object> response = new LinkedHashMap<>();
                     response.put("status", "SUCCESS");
@@ -1574,7 +1709,7 @@ public class TimetableHttpServer {
                 if (activeConfigFile != null) {
                     activeModel.persistScheduleToConfigFile(activeConfigFile);
                 }
-                scheduleStale = true;
+                editorService.markScheduleStale();
                 ManualTimetableModel.ValidationReport rep = activeModel.validate();
 
                 Map<String, Object> response = new LinkedHashMap<>();
@@ -1616,91 +1751,24 @@ public class TimetableHttpServer {
     }
 
     // =========================================================================
-    // Manual Timetable Editing Request Handlers (Batch 2)
+    // Smart Timetable Editing Request Handlers
     // =========================================================================
 
-    private record CandidateScheduleResult(
-            Schedule candidateSchedule,
-            ScheduleValidator.ScheduleValidationResult validationResult
-    ) {}
+    private record ParsedSlotInput(String day, int period) {}
 
-    private CandidateScheduleResult computeEditedSchedule(Map<String, Object> req) throws Exception {
-        if (latestResult == null || !latestResult.isSuccess()) {
-            throw new IllegalStateException("No active generated timetable available to edit. Please run generation first.");
+    private ParsedSlotInput parseSlotInput(Map<String, Object> slotMap, String label) {
+        if (slotMap == null) {
+            throw new IllegalArgumentException(label + " slot specification is required.");
         }
-
-        String classId = (String) req.get("classId");
-        if (classId == null || classId.isBlank()) {
-            throw new IllegalArgumentException("classId is required.");
+        Object dayObj = slotMap.get("day");
+        Object periodObj = slotMap.get("period");
+        if (dayObj == null || dayObj.toString().isBlank()) {
+            throw new IllegalArgumentException(label + ".day is required.");
         }
-
-        SchoolClass targetClass = null;
-        for (SchoolClass sc : latestResult.reconciliationResult().classes()) {
-            if (sc.getCanonicalName().equalsIgnoreCase(classId) ||
-                sc.getDisplayName().equalsIgnoreCase(classId) ||
-                sc.getStandardDivisionName().equalsIgnoreCase(classId)) {
-                targetClass = sc;
-                break;
-            }
+        if (!(periodObj instanceof Number num)) {
+            throw new IllegalArgumentException(label + ".period must be an integer.");
         }
-        if (targetClass == null) {
-            throw new IllegalArgumentException("Class " + classId + " not found in active schedule.");
-        }
-
-        @SuppressWarnings("unchecked")
-        Map<String, Object> src = (Map<String, Object>) req.get("source");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> tgt = (Map<String, Object>) req.get("target");
-
-        if (src == null || tgt == null) {
-            throw new IllegalArgumentException("source and target slot specifications are required.");
-        }
-
-        Day d1 = Day.valueOf(src.get("day").toString().trim().toUpperCase());
-        int p1Num = ((Number) src.get("period")).intValue();
-        Period p1 = latestResult.config().getPeriods().get(p1Num);
-        if (p1 == null) {
-            throw new IllegalArgumentException("Invalid period number: " + p1Num);
-        }
-
-        Day d2 = Day.valueOf(tgt.get("day").toString().trim().toUpperCase());
-        int p2Num = ((Number) tgt.get("period")).intValue();
-        Period p2 = latestResult.config().getPeriods().get(p2Num);
-        if (p2 == null) {
-            throw new IllegalArgumentException("Invalid period number: " + p2Num);
-        }
-
-        ScheduleAssignment sa1 = latestResult.schedule().getAssignment(targetClass, d1, p1);
-        ScheduleAssignment sa2 = latestResult.schedule().getAssignment(targetClass, d2, p2);
-
-        if (sa1 == null && sa2 == null) {
-            throw new IllegalArgumentException("Both selected time slots are empty.");
-        }
-
-        List<ScheduleAssignment> newAssignments = new ArrayList<>();
-        for (ScheduleAssignment a : latestResult.schedule().getAssignments()) {
-            if (a.equals(sa1) || a.equals(sa2)) {
-                continue;
-            }
-            newAssignments.add(a);
-        }
-
-        if (sa1 != null) {
-            TimeSlot targetSlot = new TimeSlot(d2, p2);
-            newAssignments.add(new ScheduleAssignment(sa1.schoolClass(), targetSlot, sa1.teacher(), sa1.subject(), sa1.allocation()));
-        }
-
-        if (sa2 != null) {
-            TimeSlot targetSlot = new TimeSlot(d1, p1);
-            newAssignments.add(new ScheduleAssignment(sa2.schoolClass(), targetSlot, sa2.teacher(), sa2.subject(), sa2.allocation()));
-        }
-
-        Schedule candidate = new Schedule(newAssignments);
-        ScheduleValidator.ScheduleValidationResult valResult = ScheduleValidator.validate(
-                candidate, latestResult.reconciliationResult(), latestResult.config(), Collections.emptyList()
-        );
-
-        return new CandidateScheduleResult(candidate, valResult);
+        return new ParsedSlotInput(dayObj.toString().trim().toUpperCase(), num.intValue());
     }
 
     private class ScheduleEditValidateHandler implements HttpHandler {
@@ -1717,28 +1785,30 @@ public class TimetableHttpServer {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> req = objectMapper.readValue(body, Map.class);
 
-                CandidateScheduleResult res = computeEditedSchedule(req);
-                boolean isValid = res.validationResult().allHardConstraintsPassed();
+                String classId = req.get("classId") != null ? req.get("classId").toString() : null;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> srcMap = (Map<String, Object>) req.get("source");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> tgtMap = (Map<String, Object>) req.get("target");
+                ParsedSlotInput src = parseSlotInput(srcMap, "source");
+                ParsedSlotInput tgt = parseSlotInput(tgtMap, "target");
 
-                List<String> errors = new ArrayList<>();
-                List<String> warnings = new ArrayList<>();
-                for (ScheduleValidator.ViolationDetail v : res.validationResult().violations()) {
-                    if ("HARD".equalsIgnoreCase(v.severity())) {
-                        errors.add(v.getFormattedSummary());
-                    } else {
-                        warnings.add(v.getFormattedSummary());
-                    }
-                }
+                ScheduleEditorService.EditValidationOutcome outcome = editorService.validateSwapEdit(
+                        classId, src.day(), src.period(), tgt.day(), tgt.period()
+                );
 
                 Map<String, Object> resp = new LinkedHashMap<>();
                 resp.put("status", "SUCCESS");
-                resp.put("isValid", isValid);
-                resp.put("hardViolations", res.validationResult().totalHardViolations());
-                resp.put("errors", errors);
-                resp.put("warnings", warnings);
-                resp.put("qualityScore", res.validationResult().overallQualityIndex());
+                resp.put("isValid", outcome.isValid());
+                resp.put("hardViolations", outcome.hardViolations());
+                resp.put("errors", outcome.errors());
+                resp.put("warnings", outcome.warnings());
+                resp.put("qualityScore", outcome.qualityScore());
+                resp.put("preview", outcome.preview());
 
                 sendJsonResponse(exchange, 200, resp);
+            } catch (ScheduleEditorService.ConcurrentEditException e) {
+                sendConflict(exchange, e.getMessage());
             } catch (IllegalArgumentException | IllegalStateException e) {
                 sendBadRequest(exchange, e.getMessage());
             } catch (Exception e) {
@@ -1762,48 +1832,145 @@ public class TimetableHttpServer {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> req = objectMapper.readValue(body, Map.class);
 
-                CandidateScheduleResult res;
-                synchronized (scheduleLock) {
-                    res = computeEditedSchedule(req);
-                    if (!res.validationResult().allHardConstraintsPassed()) {
-                        List<String> errors = res.validationResult().getHardViolations().stream()
-                                .map(ScheduleValidator.ViolationDetail::getFormattedSummary)
-                                .toList();
+                String classId = req.get("classId") != null ? req.get("classId").toString() : null;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> srcMap = (Map<String, Object>) req.get("source");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> tgtMap = (Map<String, Object>) req.get("target");
+                ParsedSlotInput src = parseSlotInput(srcMap, "source");
+                ParsedSlotInput tgt = parseSlotInput(tgtMap, "target");
 
-                        sendJsonResponse(exchange, 400, Map.of(
-                                "status", "REJECTED",
-                                "error", "Manual edit violates hard constraints and cannot be saved.",
-                                "violations", errors
-                        ));
-                        return;
-                    }
+                Long expectedRev = null;
+                if (req.get("expectedRevision") instanceof Number n) {
+                    expectedRev = n.longValue();
+                }
 
-                    // Update latestResult with candidate schedule
-                    TimetableService.GenerationResult updatedResult = new TimetableService.GenerationResult(
-                            true, null, res.candidateSchedule(), latestResult.reconciliationResult(),
-                            res.validationResult(), latestResult.config(), latestResult.outputDir(),
-                            latestResult.excelFile(), latestResult.studentCsvFile(), latestResult.teacherCsvFile(),
-                            latestResult.pdfDir(), latestResult.solveTimeSeconds()
-                    );
-                    latestResult = updatedResult;
+                ScheduleEditorService.EditApplyOutcome outcome = editorService.applySwapEdit(
+                        classId, src.day(), src.period(), tgt.day(), tgt.period(), expectedRev
+                );
 
-                    // Synchronize disk exports
-                    TimetableService.exportAll(
-                            res.candidateSchedule(), latestResult.reconciliationResult(),
-                            res.validationResult(), latestResult.config()
-                    );
+                if (!outcome.accepted()) {
+                    Map<String, Object> rejected = new LinkedHashMap<>();
+                    rejected.put("status", "REJECTED");
+                    rejected.put("error", outcome.message());
+                    rejected.put("violations", outcome.violations());
+                    rejected.put("preview", outcome.preview());
+                    sendJsonResponse(exchange, 400, rejected);
+                    return;
                 }
 
                 Map<String, Object> resp = new LinkedHashMap<>();
                 resp.put("status", "SUCCESS");
-                resp.put("message", "Manual timetable edit accepted and synchronized across all views and export files.");
-                resp.put("qualityScore", res.validationResult().overallQualityIndex());
+                resp.put("message", outcome.message());
+                resp.put("qualityScore", outcome.qualityScore());
+                resp.put("revision", outcome.revision());
+                resp.put("exportsSynced", outcome.exportsSynced());
+                resp.put("exportsPending", outcome.exportsPending());
+                resp.put("preview", outcome.preview());
 
                 sendJsonResponse(exchange, 200, resp);
+            } catch (ScheduleEditorService.ConcurrentEditException e) {
+                sendConflict(exchange, e.getMessage());
             } catch (IllegalArgumentException | IllegalStateException e) {
                 sendBadRequest(exchange, e.getMessage());
             } catch (Exception e) {
                 LOGGER.log(Level.SEVERE, "Error in /api/schedule/edit/apply", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ScheduleEditDestinationsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+
+            try {
+                String body = readBody(exchange);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = objectMapper.readValue(body, Map.class);
+
+                String classId = req.get("classId") != null ? req.get("classId").toString() : null;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> srcMap = (Map<String, Object>) req.get("source");
+                ParsedSlotInput src = parseSlotInput(srcMap, "source");
+
+                ScheduleEditorService.DestinationsOutcome outcome = editorService.evaluateDestinations(
+                        classId, src.day(), src.period()
+                );
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("status", "SUCCESS");
+                resp.put("classId", outcome.classId());
+                resp.put("classDisplayName", outcome.classDisplayName());
+                resp.put("sourceLocation", outcome.sourceLocation());
+                resp.put("sourceAssignment", outcome.sourceAssignment());
+                resp.put("revision", outcome.revision());
+                resp.put("destinations", outcome.destinations());
+
+                sendJsonResponse(exchange, 200, resp);
+            } catch (ScheduleEditorService.ConcurrentEditException e) {
+                sendConflict(exchange, e.getMessage());
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                sendBadRequest(exchange, e.getMessage());
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/schedule/edit/destinations", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ScheduleEditSuggestionsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+
+            try {
+                String body = readBody(exchange);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = objectMapper.readValue(body, Map.class);
+
+                String classId = req.get("classId") != null ? req.get("classId").toString() : null;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> srcMap = (Map<String, Object>) req.get("source");
+                ParsedSlotInput src = parseSlotInput(srcMap, "source");
+
+                String prefSubject = req.get("preferredSubject") != null ? req.get("preferredSubject").toString() : null;
+                String prefTeacher = req.get("preferredTeacherCode") != null ? req.get("preferredTeacherCode").toString() : null;
+                int limit = (req.get("limit") instanceof Number n) ? n.intValue() : 15;
+
+                ScheduleEditorService.SuggestionsOutcome outcome = editorService.suggestReplacements(
+                        classId, src.day(), src.period(), prefSubject, prefTeacher, limit
+                );
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("status", "SUCCESS");
+                resp.put("classId", outcome.classId());
+                resp.put("classDisplayName", outcome.classDisplayName());
+                resp.put("sourceLocation", outcome.sourceLocation());
+                resp.put("sourceAssignment", outcome.sourceAssignment());
+                resp.put("revision", outcome.revision());
+                resp.put("totalEvaluatedCount", outcome.totalEvaluatedCount());
+                resp.put("totalValidCount", outcome.totalValidCount());
+                resp.put("rejectedCountsByRule", outcome.rejectedCountsByRule());
+                resp.put("contextNotes", outcome.contextNotes());
+                resp.put("suggestions", outcome.suggestions());
+
+                sendJsonResponse(exchange, 200, resp);
+            } catch (ScheduleEditorService.ConcurrentEditException e) {
+                sendConflict(exchange, e.getMessage());
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                sendBadRequest(exchange, e.getMessage());
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/schedule/edit/suggestions", e);
                 sendInternalError(exchange, e.getMessage());
             }
         }
@@ -1855,6 +2022,15 @@ public class TimetableHttpServer {
                 "error", message != null ? message : "Bad request"
         );
         sendJsonResponse(exchange, 400, err);
+    }
+
+    private void sendConflict(HttpExchange exchange, String message) throws IOException {
+        setCorsHeaders(exchange);
+        Map<String, Object> err = Map.of(
+                "status", "CONFLICT",
+                "error", message != null ? message : "Conflict with active operation"
+        );
+        sendJsonResponse(exchange, 409, err);
     }
 
     private void sendInternalError(HttpExchange exchange, String message) throws IOException {

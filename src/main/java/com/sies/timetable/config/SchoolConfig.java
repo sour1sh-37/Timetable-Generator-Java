@@ -162,13 +162,19 @@ public class SchoolConfig {
             }
 
             cfg.periodsPerDay = cfg.getMaxDailyPeriods();
+            boolean hasTimingConfig = scheduleMap.containsKey("timing_config") && scheduleMap.get("timing_config") instanceof Map<?, ?>;
             Map<Object, String> timings = (Map<Object, String>) scheduleMap.get("period_timings");
-            cfg.periodTimingsMap = timings;
-            cfg.periods = new TreeMap<>();
-            Map<Integer, String> computedTimings = cfg.computePeriodTimings(Day.MONDAY);
-            for (int p = 1; p <= cfg.periodsPerDay; p++) {
-                String timing = (timings != null && timings.containsKey(p)) ? timings.get(p) : computedTimings.getOrDefault(p, "Period " + p);
-                cfg.periods.put(p, new Period(p, timing, cfg.getRecessAfterPeriod(Day.MONDAY)));
+            if (hasTimingConfig) {
+                // timing_config is the authoritative timing source; recompute period slots cleanly
+                cfg.recomputePeriodsFromConfig();
+            } else {
+                cfg.periodTimingsMap = timings;
+                cfg.periods = new TreeMap<>();
+                Map<Integer, String> computedTimings = cfg.computePeriodTimings(Day.MONDAY);
+                for (int p = 1; p <= cfg.periodsPerDay; p++) {
+                    String timing = (timings != null && timings.containsKey(p)) ? timings.get(p) : computedTimings.getOrDefault(p, "Period " + p);
+                    cfg.periods.put(p, new Period(p, timing, cfg.getRecessAfterPeriod(Day.MONDAY)));
+                }
             }
         }
 
@@ -348,7 +354,10 @@ public class SchoolConfig {
     }
 
     public int getRecessAfterPeriod() { return recessAfterPeriod; }
-    public void setRecessAfterPeriod(int recessAfterPeriod) { this.recessAfterPeriod = recessAfterPeriod; }
+    public void setRecessAfterPeriod(int recessAfterPeriod) {
+        this.recessAfterPeriod = recessAfterPeriod;
+        recomputePeriodsFromConfig();
+    }
 
     public boolean isRecessEnabled(Day day) {
         if (dailyRecessEnabled != null && dailyRecessEnabled.containsKey(day)) {
@@ -370,6 +379,7 @@ public class SchoolConfig {
     public void setDailyRecessEnabled(Day day, boolean enabled) {
         if (this.dailyRecessEnabled == null) this.dailyRecessEnabled = new HashMap<>();
         this.dailyRecessEnabled.put(day, enabled);
+        recomputePeriodsFromConfig();
     }
 
     public Map<Day, Boolean> getDailyRecessEnabled() {
@@ -379,6 +389,7 @@ public class SchoolConfig {
 
     public void setDailyRecessEnabled(Map<Day, Boolean> map) {
         this.dailyRecessEnabled = new HashMap<>(map);
+        recomputePeriodsFromConfig();
     }
 
     public int getRawRecessAfterPeriod(Day day) {
@@ -402,6 +413,7 @@ public class SchoolConfig {
         if (this.dailyRecessAfterPeriod == null) this.dailyRecessAfterPeriod = new HashMap<>();
         if (period > 0) {
             this.dailyRecessAfterPeriod.put(day, period);
+            recomputePeriodsFromConfig();
         }
     }
 
@@ -420,6 +432,7 @@ public class SchoolConfig {
     public void setDailyRecessDuration(Day day, int duration) {
         if (this.dailyRecessDurations == null) this.dailyRecessDurations = new HashMap<>();
         this.dailyRecessDurations.put(day, duration);
+        recomputePeriodsFromConfig();
     }
 
     public Map<Day, Integer> getDailyRecessDurations() {
@@ -429,19 +442,32 @@ public class SchoolConfig {
 
     public void setDailyRecessDurations(Map<Day, Integer> map) {
         this.dailyRecessDurations = new HashMap<>(map);
+        recomputePeriodsFromConfig();
     }
 
     public String getSchoolStartTime() { return schoolStartTime != null ? schoolStartTime : "07:10"; }
-    public void setSchoolStartTime(String schoolStartTime) { this.schoolStartTime = schoolStartTime; }
+    public void setSchoolStartTime(String schoolStartTime) {
+        this.schoolStartTime = schoolStartTime;
+        recomputePeriodsFromConfig();
+    }
 
     public String getSaturdayStartTime() { return saturdayStartTime != null ? saturdayStartTime : "07:30"; }
-    public void setSaturdayStartTime(String saturdayStartTime) { this.saturdayStartTime = saturdayStartTime; }
+    public void setSaturdayStartTime(String saturdayStartTime) {
+        this.saturdayStartTime = saturdayStartTime;
+        recomputePeriodsFromConfig();
+    }
 
     public int getDefaultPeriodDurationMinutes() { return defaultPeriodDurationMinutes > 0 ? defaultPeriodDurationMinutes : 35; }
-    public void setDefaultPeriodDurationMinutes(int defaultPeriodDurationMinutes) { this.defaultPeriodDurationMinutes = defaultPeriodDurationMinutes; }
+    public void setDefaultPeriodDurationMinutes(int defaultPeriodDurationMinutes) {
+        this.defaultPeriodDurationMinutes = defaultPeriodDurationMinutes;
+        recomputePeriodsFromConfig();
+    }
 
     public int getPassingTimeMinutes() { return passingTimeMinutes; }
-    public void setPassingTimeMinutes(int passingTimeMinutes) { this.passingTimeMinutes = passingTimeMinutes; }
+    public void setPassingTimeMinutes(int passingTimeMinutes) {
+        this.passingTimeMinutes = passingTimeMinutes;
+        recomputePeriodsFromConfig();
+    }
 
     public int getRecessDurationMinutes() { return recessDurationMinutes > 0 ? recessDurationMinutes : 20; }
     public void setRecessDurationMinutes(int recessDurationMinutes) {
@@ -452,16 +478,26 @@ public class SchoolConfig {
         for (Day d : getDays()) {
             this.dailyRecessDurations.put(d, recessDurationMinutes);
         }
+        recomputePeriodsFromConfig();
     }
 
     public boolean isShortBreakEnabled() { return shortBreakEnabled; }
-    public void setShortBreakEnabled(boolean shortBreakEnabled) { this.shortBreakEnabled = shortBreakEnabled; }
+    public void setShortBreakEnabled(boolean shortBreakEnabled) {
+        this.shortBreakEnabled = shortBreakEnabled;
+        recomputePeriodsFromConfig();
+    }
 
     public int getShortBreakAfterPeriod() { return shortBreakAfterPeriod; }
-    public void setShortBreakAfterPeriod(int shortBreakAfterPeriod) { this.shortBreakAfterPeriod = shortBreakAfterPeriod; }
+    public void setShortBreakAfterPeriod(int shortBreakAfterPeriod) {
+        this.shortBreakAfterPeriod = shortBreakAfterPeriod;
+        recomputePeriodsFromConfig();
+    }
 
     public int getShortBreakDurationMinutes() { return shortBreakDurationMinutes > 0 ? shortBreakDurationMinutes : 10; }
-    public void setShortBreakDurationMinutes(int shortBreakDurationMinutes) { this.shortBreakDurationMinutes = shortBreakDurationMinutes; }
+    public void setShortBreakDurationMinutes(int shortBreakDurationMinutes) {
+        this.shortBreakDurationMinutes = shortBreakDurationMinutes;
+        recomputePeriodsFromConfig();
+    }
 
     public Map<Integer, Integer> getPeriodDurationOverrides() {
         if (this.periodDurationOverrides == null) this.periodDurationOverrides = new HashMap<>();
@@ -469,6 +505,7 @@ public class SchoolConfig {
     }
     public void setPeriodDurationOverrides(Map<Integer, Integer> periodDurationOverrides) {
         this.periodDurationOverrides = new HashMap<>(periodDurationOverrides);
+        recomputePeriodsFromConfig();
     }
 
     public Map<Integer, String> getPeriodTimeOverrides() {
@@ -477,6 +514,7 @@ public class SchoolConfig {
     }
     public void setPeriodTimeOverrides(Map<Integer, String> periodTimeOverrides) {
         this.periodTimeOverrides = new HashMap<>(periodTimeOverrides);
+        recomputePeriodsFromConfig();
     }
 
     public int getPeriodDuration(int period) {
@@ -600,14 +638,14 @@ public class SchoolConfig {
     public void setDailyPeriods(Map<Day, Integer> dailyPeriods) {
         this.dailyPeriods = new HashMap<>(dailyPeriods);
         this.periodsPerDay = getMaxDailyPeriods();
-        ensurePeriodsCapacity(this.periodsPerDay);
+        recomputePeriodsFromConfig();
     }
 
     public void setDailyPeriod(Day day, int count) {
         if (this.dailyPeriods == null) this.dailyPeriods = new HashMap<>();
         this.dailyPeriods.put(day, count);
         this.periodsPerDay = getMaxDailyPeriods();
-        ensurePeriodsCapacity(this.periodsPerDay);
+        recomputePeriodsFromConfig();
     }
 
     public int getTotalWeeklyPeriods() {
@@ -637,6 +675,26 @@ public class SchoolConfig {
     public Map<Integer, Period> getPeriods() {
         ensurePeriodsCapacity(getMaxDailyPeriods());
         return periods;
+    }
+
+    /**
+     * Rebuilds the cached Period metadata map from the authoritative bell timing parameters
+     * so grid headers, exporters, and previews always stay consistent.
+     */
+    public void recomputePeriodsFromConfig() {
+        int effectiveMax = Math.max(1, getMaxDailyPeriods());
+        if (this.periodsPerDay <= 0 || this.periodsPerDay < effectiveMax) {
+            this.periodsPerDay = effectiveMax;
+        }
+        this.periodTimingsMap = new LinkedHashMap<>();
+        this.periods = new TreeMap<>();
+        Map<Integer, String> computed = computePeriodTimings(Day.MONDAY);
+        int recessPos = getRecessAfterPeriod(Day.MONDAY);
+        for (int p = 1; p <= effectiveMax; p++) {
+            String timing = computed.getOrDefault(p, "Period " + p);
+            this.periodTimingsMap.put(p, timing);
+            this.periods.put(p, new Period(p, timing, recessPos));
+        }
     }
 
     public void ensurePeriodsCapacity(int maxPeriods) {
@@ -888,17 +946,7 @@ public class SchoolConfig {
         cfg.h6ProhibitedPeriod = 1;
         cfg.h8MaxActivityPeriodsPerDay = 2;
 
-        cfg.periodTimingsMap = new HashMap<>();
-        cfg.periodTimingsMap.put(1, "07:10 - 07:50");
-        cfg.periodTimingsMap.put(2, "07:50 - 08:25");
-        cfg.periodTimingsMap.put(3, "08:25 - 09:00");
-        cfg.periodTimingsMap.put(4, "09:00 - 09:30");
-        cfg.periodTimingsMap.put(5, "09:50 - 10:25");
-        cfg.periodTimingsMap.put(6, "10:25 - 11:00");
-        cfg.periodTimingsMap.put(7, "11:00 - 11:35");
-        cfg.periodTimingsMap.put(8, "11:35 - 12:10");
-
-        cfg.ensurePeriodsCapacity(8);
+        cfg.recomputePeriodsFromConfig();
         return cfg;
     }
 }

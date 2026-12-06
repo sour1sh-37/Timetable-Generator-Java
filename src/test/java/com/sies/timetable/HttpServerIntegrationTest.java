@@ -343,6 +343,17 @@ public class HttpServerIntegrationTest {
             JsonNode applyJson = mapper.readTree(applyResp.body());
             assertEquals("SUCCESS", applyJson.get("status").asText());
 
+            // Sync exports before checking regenerated disk artifacts (Phase 1 decoupled apply -> background sync)
+            HttpResponse<String> syncRespLifecycle = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/export/sync"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, syncRespLifecycle.statusCode());
+
             // Verify disk exports exist and were refreshed
             assertTrue(excel.exists());
             assertTrue(scsv.exists());
@@ -406,5 +417,273 @@ public class HttpServerIntegrationTest {
         assertTrue(json2.get("isStale").asBoolean());
 
         server.setLatestResultForTesting(null);
+    }
+
+    @Test
+    public void testPhase1SmartSuggestionsDestinationsPreviewAndExportSyncEndpoints() throws Exception {
+        com.sies.timetable.model.ManualTimetableModel model = new com.sies.timetable.model.ManualTimetableModel();
+        model.setStandardsRange(5, 5);
+        model.setDivisionCount(5, 1);
+        for (com.sies.timetable.model.Day d : com.sies.timetable.model.Day.values()) {
+            if (d == com.sies.timetable.model.Day.SATURDAY) {
+                model.setDailyPeriods(d, 5);
+                model.setDailyRecessEnabled(d, false);
+            } else {
+                model.setDailyPeriods(d, 8);
+                model.setDailyRecessEnabled(d, true);
+            }
+        }
+        model.setWeeklyRequiredPeriodsPerClass(45);
+
+        com.sies.timetable.model.Subject math = new com.sies.timetable.model.Subject("MATHS", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject eng = new com.sies.timetable.model.Subject("ENGLISH", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject pe = new com.sies.timetable.model.Subject("PHYSICAL EDUCATION", com.sies.timetable.model.SubjectCategory.ACTIVITY, false);
+        model.addSubject(math);
+        model.addSubject(eng);
+        model.addSubject(pe);
+
+        com.sies.timetable.model.SchoolClass sc = model.getGeneratedClasses().get(0);
+        com.sies.timetable.model.ManualTimetableModel.ProfessorEntry p1 = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Teacher 1", "T01", false);
+        p1.setClassTeacherOf(sc);
+        p1.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(math, List.of(sc), 22));
+        model.addProfessor(p1);
+
+        com.sies.timetable.model.ManualTimetableModel.ProfessorEntry p2 = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Teacher 2", "T02", false);
+        p2.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(eng, List.of(sc), 21));
+        model.addProfessor(p2);
+
+        com.sies.timetable.model.ManualTimetableModel.ProfessorEntry p3 = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Coach 3", "T03", false);
+        p3.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(pe, List.of(sc), 2));
+        model.addProfessor(p3);
+
+        com.sies.timetable.config.SchoolConfig cfg = model.getStructureConfig();
+        cfg.setOutputDir("target/test-output-phase1");
+        com.sies.timetable.reconciliation.AllocationReconciler.ReconciliationResult recResult = model.toReconciliationResult(cfg);
+
+        List<com.sies.timetable.model.ScheduleAssignment> assignments = new ArrayList<>();
+        com.sies.timetable.model.TeachingAllocation aMath = recResult.allocations().stream().filter(a -> a.getSubject().equals(math)).findFirst().orElseThrow();
+        com.sies.timetable.model.TeachingAllocation aEng = recResult.allocations().stream().filter(a -> a.getSubject().equals(eng)).findFirst().orElseThrow();
+        com.sies.timetable.model.TeachingAllocation aPe = recResult.allocations().stream().filter(a -> a.getSubject().equals(pe)).findFirst().orElseThrow();
+
+        int mathLeft = 22, engLeft = 21, peLeft = 2;
+        for (com.sies.timetable.model.Day d : cfg.getDays()) {
+            int maxP = cfg.getDailyPeriods(d);
+            for (int p = 1; p <= maxP; p++) {
+                com.sies.timetable.model.Period period = cfg.getPeriods().get(p);
+                com.sies.timetable.model.TimeSlot slot = new com.sies.timetable.model.TimeSlot(d, period);
+                com.sies.timetable.model.TeachingAllocation chosen;
+                if (p == 4 && peLeft > 0 && (d == com.sies.timetable.model.Day.TUESDAY || d == com.sies.timetable.model.Day.THURSDAY)) {
+                    chosen = aPe;
+                    peLeft--;
+                } else if (p == 1 || (mathLeft > engLeft && mathLeft > 0)) {
+                    chosen = (mathLeft > 0) ? aMath : aEng;
+                    if (chosen == aMath) mathLeft--; else engLeft--;
+                } else {
+                    chosen = (engLeft > 0) ? aEng : aMath;
+                    if (chosen == aEng) engLeft--; else mathLeft--;
+                }
+                assignments.add(new com.sies.timetable.model.ScheduleAssignment(sc, slot, chosen.getTeacher(), chosen.getSubject(), chosen));
+            }
+        }
+
+        com.sies.timetable.model.Schedule initialSchedule = new com.sies.timetable.model.Schedule(assignments);
+        com.sies.timetable.validator.ScheduleValidator.ScheduleValidationResult valResult =
+                com.sies.timetable.validator.ScheduleValidator.validate(initialSchedule, recResult, cfg, Collections.emptyList());
+        assertTrue(valResult.allHardConstraintsPassed());
+
+        File outDir = new File(cfg.getOutputDir());
+        outDir.mkdirs();
+        File excel = new File(outDir, "timetable.xlsx");
+        File scsv = new File(outDir, "student_timetable.csv");
+        File tcsv = new File(outDir, "teacher_timetable.csv");
+        File pdfDir = new File(outDir, "pdf");
+
+        try {
+            com.sies.timetable.service.TimetableService.exportAll(initialSchedule, recResult, valResult, cfg);
+            com.sies.timetable.service.TimetableService.GenerationResult genResult = new com.sies.timetable.service.TimetableService.GenerationResult(
+                    true, null, initialSchedule, recResult, valResult, cfg, outDir, excel, scsv, tcsv, pdfDir, 0.8
+            );
+            server.setLatestResultForTesting(genResult);
+
+            // 1. Summary exposes revision, exportsSynced, dailyPeriods (Saturday=5)
+            HttpResponse<String> sumResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/summary")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, sumResp.statusCode());
+            JsonNode sumJson = mapper.readTree(sumResp.body());
+            assertTrue(sumJson.get("revision").asLong() > 0);
+            assertTrue(sumJson.get("exportsSynced").asBoolean());
+            assertEquals(5, sumJson.get("dailyPeriods").get("SATURDAY").asInt());
+            long baseRevision = sumJson.get("revision").asLong();
+
+            // 2. Destinations for TUESDAY P4 (P.E.): Period 1 slots must be INVALID (H6), Tuesday P3 must be VALID/PENALTY/WARNING
+            String destPayload = """
+                    {
+                      "classId": "%s",
+                      "source": { "day": "TUESDAY", "period": 4 }
+                    }
+                    """.formatted(sc.getCanonicalName());
+            HttpResponse<String> destResp = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/destinations"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(destPayload))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, destResp.statusCode());
+            JsonNode destJson = mapper.readTree(destResp.body());
+            assertEquals("SUCCESS", destJson.get("status").asText());
+            boolean foundSource = false, foundMonP1Invalid = false;
+            for (JsonNode dNode : destJson.get("destinations")) {
+                if ("TUESDAY".equals(dNode.get("day").asText()) && dNode.get("period").asInt() == 4) {
+                    assertEquals("SOURCE", dNode.get("classification").asText());
+                    foundSource = true;
+                }
+                if ("MONDAY".equals(dNode.get("day").asText()) && dNode.get("period").asInt() == 1) {
+                    assertEquals("INVALID", dNode.get("classification").asText());
+                    assertFalse(dNode.get("isValid").asBoolean());
+                    foundMonP1Invalid = true;
+                }
+            }
+            assertTrue(foundSource && foundMonP1Invalid);
+
+            // 3. Suggestions for TUESDAY P4: all returned entries must be valid and carry preview + reasons
+            String suggPayload = """
+                    {
+                      "classId": "%s",
+                      "source": { "day": "TUESDAY", "period": 4 },
+                      "preferredSubject": "ENGLISH",
+                      "limit": 10
+                    }
+                    """.formatted(sc.getCanonicalName());
+            HttpResponse<String> suggResp = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/suggestions"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(suggPayload))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, suggResp.statusCode());
+            JsonNode suggJson = mapper.readTree(suggResp.body());
+            assertEquals("SUCCESS", suggJson.get("status").asText());
+            assertTrue(suggJson.get("totalValidCount").asInt() > 0);
+            assertFalse(suggJson.get("suggestions").isEmpty());
+            JsonNode topSugg = suggJson.get("suggestions").get(0);
+            assertTrue(topSugg.get("isValid").asBoolean());
+            assertTrue(topSugg.has("preview"));
+            assertTrue(topSugg.get("reasons").size() > 0);
+
+            String targetDay = topSugg.get("targetLocation").get("day").asText();
+            int targetPeriod = topSugg.get("targetLocation").get("period").asInt();
+
+            // 4. Validate returns preview & warnings
+            String valPayload = """
+                    {
+                      "classId": "%s",
+                      "source": { "day": "TUESDAY", "period": 4 },
+                      "target": { "day": "%s", "period": %d },
+                      "operation": "SWAP"
+                    }
+                    """.formatted(sc.getCanonicalName(), targetDay, targetPeriod);
+            HttpResponse<String> valResp = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/validate"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(valPayload))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, valResp.statusCode());
+            JsonNode valJson = mapper.readTree(valResp.body());
+            assertTrue(valJson.get("isValid").asBoolean());
+            assertTrue(valJson.has("preview"));
+            assertTrue(valJson.get("preview").get("affectedEntries").size() == 2);
+            assertTrue(valJson.has("warnings"));
+
+            // 5. Optimistic concurrency check: stale expectedRevision returns 409 Conflict
+            String staleApplyPayload = """
+                    {
+                      "classId": "%s",
+                      "source": { "day": "TUESDAY", "period": 4 },
+                      "target": { "day": "%s", "period": %d },
+                      "operation": "SWAP",
+                      "expectedRevision": %d
+                    }
+                    """.formatted(sc.getCanonicalName(), targetDay, targetPeriod, baseRevision + 50);
+            HttpResponse<String> conflictResp = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/apply"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(staleApplyPayload))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(409, conflictResp.statusCode());
+
+            // 6. Apply with matching expectedRevision succeeds cleanly and queues async export
+            String applyPayload = """
+                    {
+                      "classId": "%s",
+                      "source": { "day": "TUESDAY", "period": 4 },
+                      "target": { "day": "%s", "period": %d },
+                      "operation": "SWAP",
+                      "expectedRevision": %d
+                    }
+                    """.formatted(sc.getCanonicalName(), targetDay, targetPeriod, baseRevision);
+            HttpResponse<String> applyResp = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/apply"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(applyPayload))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, applyResp.statusCode());
+            JsonNode applyJson = mapper.readTree(applyResp.body());
+            assertEquals("SUCCESS", applyJson.get("status").asText());
+            assertEquals(baseRevision + 1, applyJson.get("revision").asLong());
+
+            // 7. Explicit sync endpoint & download endpoint reflect synced revision
+            HttpResponse<String> syncResp = client.send(
+                    HttpRequest.newBuilder()
+                            .uri(URI.create(server.getBaseUrl() + "/api/export/sync"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, syncResp.statusCode());
+            JsonNode syncJson = mapper.readTree(syncResp.body());
+            assertTrue(syncJson.get("exportStatus").get("exportsSynced").asBoolean());
+            assertEquals(baseRevision + 1, syncJson.get("exportStatus").get("exportedRevision").asLong());
+
+            HttpResponse<String> dlResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/export/download?type=student_csv")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, dlResp.statusCode());
+            assertTrue(dlResp.body().contains("PHYSICAL EDUCATION"));
+
+            // 8. Enriched validation endpoint returns affectedClassIds & affectedSlots on violations
+            HttpResponse<String> valSummaryResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/validation")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, valSummaryResp.statusCode());
+            JsonNode valSummaryJson = mapper.readTree(valSummaryResp.body());
+            JsonNode violationsArr = valSummaryJson.get("validation").get("violations");
+            assertNotNull(violationsArr);
+            if (!violationsArr.isEmpty()) {
+                JsonNode firstV = violationsArr.get(0);
+                assertTrue(firstV.has("affectedClassIds"));
+                assertTrue(firstV.has("affectedTeacherCodes"));
+                assertTrue(firstV.has("affectedSlots"));
+            }
+        } finally {
+            server.setLatestResultForTesting(null);
+        }
     }
 }

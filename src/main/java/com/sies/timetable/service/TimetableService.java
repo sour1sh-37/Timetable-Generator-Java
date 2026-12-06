@@ -9,6 +9,7 @@ import com.sies.timetable.solver.CpSatTimetableSolver;
 import com.sies.timetable.validator.*;
 
 import java.io.File;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -353,20 +354,32 @@ public class TimetableService {
         Path studentCsvPath = outputDirPath.resolve("student_timetable.csv");
         Path studentCsvTmp = outputDirPath.resolve("student_timetable.csv.tmp");
         StudentTimetableCsvExporter.export(schedule, recResult, config, studentCsvTmp.toAbsolutePath().toString());
-        Files.move(studentCsvTmp, studentCsvPath, StandardCopyOption.REPLACE_EXISTING);
+        atomicReplaceFile(studentCsvTmp, studentCsvPath);
 
         Path teacherCsvPath = outputDirPath.resolve("teacher_timetable.csv");
         Path teacherCsvTmp = outputDirPath.resolve("teacher_timetable.csv.tmp");
         TeacherTimetableCsvExporter.export(schedule, recResult, config, teacherCsvTmp.toAbsolutePath().toString());
-        Files.move(teacherCsvTmp, teacherCsvPath, StandardCopyOption.REPLACE_EXISTING);
+        atomicReplaceFile(teacherCsvTmp, teacherCsvPath);
 
         Path excelPath = outputDirPath.resolve("timetable.xlsx");
         Path excelTmp = outputDirPath.resolve("timetable.xlsx.tmp");
         ExcelTimetableExporter.export(schedule, recResult, valResult, config, excelTmp.toAbsolutePath().toString());
-        Files.move(excelTmp, excelPath, StandardCopyOption.REPLACE_EXISTING);
+        atomicReplaceFile(excelTmp, excelPath);
 
         File pdfDir = new File(config.getOutputDir() + "/pdf");
         PdfTimetableExporter.exportAllClasses(schedule, recResult, config, pdfDir);
+
+        if (valResult != null) {
+            ScheduleValidator.exportReports(valResult, config.getOutputDir());
+        }
+    }
+
+    private static void atomicReplaceFile(Path tempFile, Path targetFile) throws Exception {
+        try {
+            Files.move(tempFile, targetFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(tempFile, targetFile, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     public static TimetableGrid getClassGrid(Schedule schedule, SchoolClass sc, AllocationReconciler.ReconciliationResult recResult, SchoolConfig config) {
@@ -379,22 +392,26 @@ public class TimetableService {
                 "   |   Total Periods: " + config.getWeeklyRequiredPeriodsPerClass();
 
         int maxPeriods = config.getMaxDailyPeriods();
-        int defaultRecess = config.getRecessAfterPeriod(Day.MONDAY);
-        int totalCols = 1 + maxPeriods + 1;
+        Day recessRefDay = resolveGridRecessReferenceDay(config);
+        boolean anyDayHasRecess = recessRefDay != null;
+        int defaultRecess = anyDayHasRecess ? config.getRecessAfterPeriod(recessRefDay) : 0;
+        int totalCols = 1 + maxPeriods + (anyDayHasRecess ? 1 : 0);
 
+        Map<Integer, String> headerTimings = config.computePeriodTimings(Day.MONDAY);
         String[] headers = new String[totalCols];
         headers[0] = "Day";
-        for (int p = 1; p <= defaultRecess; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p] = "Period " + p + time;
+        int splitPeriod = anyDayHasRecess ? defaultRecess : maxPeriods;
+        for (int p = 1; p <= splitPeriod; p++) {
+            String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+            headers[p] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
         }
-        String recHeaderTime = config.getRecessTiming(Day.MONDAY);
-        headers[defaultRecess + 1] = "RECESS" + (recHeaderTime.isBlank() ? "\n09:30 - 09:50" : "\n" + recHeaderTime);
-        for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p + 1] = "Period " + p + time;
+        if (anyDayHasRecess) {
+            String recHeaderTime = config.getRecessTiming(recessRefDay);
+            headers[defaultRecess + 1] = "RECESS" + (recHeaderTime.isBlank() ? "" : "\n" + recHeaderTime);
+            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+                headers[p + 1] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
+            }
         }
 
         List<Day> days = config.getDays();
@@ -406,7 +423,7 @@ public class TimetableService {
             int dailyPeriods = config.getDailyPeriods(day);
             int col = 0;
 
-            for (int p = 1; p <= defaultRecess; p++) {
+            for (int p = 1; p <= splitPeriod; p++) {
                 if (p <= dailyPeriods) {
                     Period period = config.getPeriods().get(p);
                     ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
@@ -425,28 +442,30 @@ public class TimetableService {
                 }
             }
 
-            if (config.isRecessEnabled(day)) {
-                cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
-            } else {
-                cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
-            }
+            if (anyDayHasRecess) {
+                if (config.isRecessEnabled(day)) {
+                    cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
+                } else {
+                    cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
+                }
 
-            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-                if (p <= dailyPeriods) {
-                    Period period = config.getPeriods().get(p);
-                    ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
-                    if (sa != null) {
-                        cells[d][col++] = new TimetableCell(
-                                sa.subject().getNormalizedName(),
-                                sa.teacher().getCode(),
-                                sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
-                                false, false, sa.subject().getCategory()
-                        );
+                for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                    if (p <= dailyPeriods) {
+                        Period period = config.getPeriods().get(p);
+                        ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
+                        if (sa != null) {
+                            cells[d][col++] = new TimetableCell(
+                                    sa.subject().getNormalizedName(),
+                                    sa.teacher().getCode(),
+                                    sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
+                                    false, false, sa.subject().getCategory()
+                            );
+                        } else {
+                            cells[d][col++] = new TimetableCell("---", "", "---", false, true, SubjectCategory.OTHER);
+                        }
                     } else {
                         cells[d][col++] = new TimetableCell("---", "", "---", false, true, SubjectCategory.OTHER);
                     }
-                } else {
-                    cells[d][col++] = new TimetableCell("---", "", "---", false, true, SubjectCategory.OTHER);
                 }
             }
         }
@@ -459,22 +478,26 @@ public class TimetableService {
         String subtitle = "Total Workload: " + teacher.getTotalWorkload() + " Periods / Week   |   Status: Active Faculty";
 
         int maxPeriods = config.getMaxDailyPeriods();
-        int defaultRecess = config.getRecessAfterPeriod(Day.MONDAY);
-        int totalCols = 1 + maxPeriods + 1;
+        Day recessRefDay = resolveGridRecessReferenceDay(config);
+        boolean anyDayHasRecess = recessRefDay != null;
+        int defaultRecess = anyDayHasRecess ? config.getRecessAfterPeriod(recessRefDay) : 0;
+        int totalCols = 1 + maxPeriods + (anyDayHasRecess ? 1 : 0);
 
+        Map<Integer, String> headerTimings = config.computePeriodTimings(Day.MONDAY);
         String[] headers = new String[totalCols];
         headers[0] = "Day";
-        for (int p = 1; p <= defaultRecess; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p] = "Period " + p + time;
+        int splitPeriod = anyDayHasRecess ? defaultRecess : maxPeriods;
+        for (int p = 1; p <= splitPeriod; p++) {
+            String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+            headers[p] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
         }
-        String recTeacherHeader = config.getRecessTiming(Day.MONDAY);
-        headers[defaultRecess + 1] = "RECESS" + (recTeacherHeader.isBlank() ? "\n09:30 - 09:50" : "\n" + recTeacherHeader);
-        for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p + 1] = "Period " + p + time;
+        if (anyDayHasRecess) {
+            String recTeacherHeader = config.getRecessTiming(recessRefDay);
+            headers[defaultRecess + 1] = "RECESS" + (recTeacherHeader.isBlank() ? "" : "\n" + recTeacherHeader);
+            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+                headers[p + 1] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
+            }
         }
 
         List<Day> days = config.getDays();
@@ -486,7 +509,7 @@ public class TimetableService {
             int dailyPeriods = config.getDailyPeriods(day);
             int col = 0;
 
-            for (int p = 1; p <= defaultRecess; p++) {
+            for (int p = 1; p <= splitPeriod; p++) {
                 if (p <= dailyPeriods) {
                     Period period = config.getPeriods().get(p);
                     ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
@@ -505,32 +528,57 @@ public class TimetableService {
                 }
             }
 
-            if (config.isRecessEnabled(day)) {
-                cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
-            } else {
-                cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
-            }
+            if (anyDayHasRecess) {
+                if (config.isRecessEnabled(day)) {
+                    cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
+                } else {
+                    cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
+                }
 
-            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-                if (p <= dailyPeriods) {
-                    Period period = config.getPeriods().get(p);
-                    ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                    if (sa != null) {
-                        cells[d][col++] = new TimetableCell(
-                                sa.schoolClass().getCanonicalName(),
-                                sa.subject().getNormalizedName(),
-                                sa.schoolClass().getCanonicalName() + " (" + sa.subject().getNormalizedName() + ")",
-                                false, false, sa.subject().getCategory()
-                        );
+                for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                    if (p <= dailyPeriods) {
+                        Period period = config.getPeriods().get(p);
+                        ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
+                        if (sa != null) {
+                            cells[d][col++] = new TimetableCell(
+                                    sa.schoolClass().getCanonicalName(),
+                                    sa.subject().getNormalizedName(),
+                                    sa.schoolClass().getCanonicalName() + " (" + sa.subject().getNormalizedName() + ")",
+                                    false, false, sa.subject().getCategory()
+                            );
+                        } else {
+                            cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
+                        }
                     } else {
                         cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
                     }
-                } else {
-                    cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
                 }
             }
         }
 
         return new TimetableGrid(title, subtitle, headers, rowLabels, cells);
+    }
+
+    private static Day resolveGridRecessReferenceDay(SchoolConfig config) {
+        if (config.isRecessEnabled(Day.MONDAY) && config.getRecessAfterPeriod(Day.MONDAY) > 0) {
+            return Day.MONDAY;
+        }
+        for (Day d : config.getDays()) {
+            if (config.isRecessEnabled(d) && config.getRecessAfterPeriod(d) > 0) {
+                return d;
+            }
+        }
+        return null;
+    }
+
+    private static String resolvePeriodHeaderTime(SchoolConfig config, Map<Integer, String> headerTimings, int p) {
+        if (headerTimings != null && headerTimings.containsKey(p)) {
+            return headerTimings.get(p);
+        }
+        Period period = config.getPeriods().get(p);
+        if (period != null && !period.getStartTime().isBlank()) {
+            return period.getStartTime() + " - " + period.getEndTime();
+        }
+        return "";
     }
 }

@@ -148,6 +148,12 @@ export interface ScheduleSummaryResponse {
   totalTeachers?: number;
   teachers?: TeacherSummaryItem[];
   outputFiles?: OutputFilesPaths;
+  revision?: number;
+  exportsSynced?: boolean;
+  exportSyncing?: boolean;
+  dailyPeriods?: Record<string, number>;
+  dayPeriodTimings?: Record<string, Record<string, string>>;
+  dayRecessTimings?: Record<string, string>;
 }
 
 export type SubjectCategory = 'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR' | 'LAB' | 'OTHER';
@@ -173,6 +179,8 @@ export interface ClassGridResponse {
   status: 'SUCCESS' | 'ERROR';
   classId: string;
   grid: TimetableGrid;
+  revision?: number;
+  dailyPeriods?: Record<string, number>;
   error?: string;
 }
 
@@ -180,6 +188,8 @@ export interface TeacherGridResponse {
   status: 'SUCCESS' | 'ERROR';
   teacherCode: string;
   grid: TimetableGrid;
+  revision?: number;
+  dailyPeriods?: Record<string, number>;
   error?: string;
 }
 
@@ -187,10 +197,16 @@ export interface ConstraintCheckItem {
   constraintId: string;
   name: string;
   type: 'HARD' | 'SOFT';
-  status: 'PASS' | 'FAIL' | 'DISABLED';
+  status: 'PASS' | 'FAIL' | 'OPTIMIZED' | 'NOT_EVALUATED' | 'DISABLED';
   violationCount: number;
   penaltyScore: number;
   details: string;
+}
+
+export interface ViolationSlotTarget {
+  day: string;
+  dayEnum: string;
+  period: number;
 }
 
 export interface ViolationDetailItem {
@@ -206,6 +222,9 @@ export interface ViolationDetailItem {
   conflictingAssignments: string;
   reason: string;
   penaltyScore: number;
+  affectedClassIds?: string[];
+  affectedTeacherCodes?: string[];
+  affectedSlots?: ViolationSlotTarget[];
 }
 
 export interface ScheduleValidationResult {
@@ -362,6 +381,78 @@ export interface ScheduleEditRequest {
   source: ScheduleEditSlot;
   target: ScheduleEditSlot;
   operation?: 'SWAP' | 'MOVE';
+  expectedRevision?: number;
+}
+
+export interface EditSlotCoordinate {
+  day: string;
+  period: number;
+  timing: string;
+}
+
+export interface EditAssignmentSummary {
+  classId: string;
+  classDisplayName: string;
+  subject: string;
+  subjectCategory: string;
+  teacherCode: string;
+  teacherName: string;
+  allocationId: number | null;
+  isFree: boolean;
+}
+
+export interface EditAffectedEntry {
+  classId: string;
+  day: string;
+  period: number;
+  timing: string;
+  before: EditAssignmentSummary;
+  after: EditAssignmentSummary;
+}
+
+export interface EditTeacherImpact {
+  teacherCode: string;
+  teacherName: string;
+  dailyLoadsBefore: Record<string, number>;
+  dailyLoadsAfter: Record<string, number>;
+}
+
+export interface EditSoftObjectiveImpact {
+  constraintId: string;
+  name: string;
+  evaluated: boolean;
+  penaltyBefore: number;
+  penaltyAfter: number;
+  penaltyDelta: number;
+  note: string;
+}
+
+export interface EditPreview {
+  classId: string;
+  classDisplayName: string;
+  operation: string;
+  baseRevision: number;
+  sourceLocation: EditSlotCoordinate;
+  targetLocation: EditSlotCoordinate;
+  originalSourceAssignment: EditAssignmentSummary;
+  proposedSourceAssignment: EditAssignmentSummary;
+  originalTargetAssignment: EditAssignmentSummary;
+  proposedTargetAssignment: EditAssignmentSummary;
+  affectedEntries: EditAffectedEntry[];
+  affectedTeachers: EditTeacherImpact[];
+  qualityBefore: number;
+  qualityAfter: number;
+  qualityDelta: number;
+  softPenaltyBefore: number;
+  softPenaltyAfter: number;
+  softPenaltyDelta: number;
+  hardViolationsBefore: number;
+  hardViolationsAfter: number;
+  softObjectiveImpacts: EditSoftObjectiveImpact[];
+  newWarnings: string[];
+  resolvedWarnings: string[];
+  relevantExistingWarnings?: string[];
+  otherExistingWarningsCount?: number;
 }
 
 export interface ScheduleEditValidateResponse {
@@ -371,13 +462,123 @@ export interface ScheduleEditValidateResponse {
   errors: string[];
   warnings: string[];
   qualityScore: number;
+  preview?: EditPreview;
 }
 
 export interface ScheduleEditApplyResponse {
-  status: 'SUCCESS' | 'REJECTED' | 'ERROR';
+  status: 'SUCCESS' | 'REJECTED' | 'CONFLICT' | 'ERROR';
   message?: string;
   error?: string;
   violations?: string[];
   qualityScore?: number;
+  revision?: number;
+  exportsSynced?: boolean;
+  exportsPending?: boolean;
+  preview?: EditPreview;
+}
+
+export type DestinationClassification =
+  | 'SOURCE'
+  | 'VALID'
+  | 'VALID_WITH_WARNING'
+  | 'VALID_WITH_PENALTY'
+  | 'INVALID';
+
+export interface DestinationEvaluation {
+  day: string;
+  period: number;
+  timing: string;
+  classification: DestinationClassification;
+  isValid: boolean;
+  hasSoftPenalty: boolean;
+  hasWarnings: boolean;
+  hardViolations: number;
+  softPenaltyBefore: number;
+  softPenaltyAfter: number;
+  softPenaltyDelta: number;
+  qualityScore: number;
+  qualityDelta: number;
+  currentAssignment: EditAssignmentSummary;
+  errors: string[];
+  warnings: string[];
+  newWarnings: string[];
+  summaryReason: string;
+}
+
+export interface DestinationsRequest {
+  classId: string;
+  source: ScheduleEditSlot;
+}
+
+export interface DestinationsResponse {
+  status: 'SUCCESS' | 'CONFLICT' | 'ERROR';
+  classId: string;
+  classDisplayName: string;
+  sourceLocation: EditSlotCoordinate;
+  sourceAssignment: EditAssignmentSummary;
+  revision: number;
+  destinations: DestinationEvaluation[];
+  error?: string;
+}
+
+export interface ReplacementSuggestion {
+  rank: number;
+  operation: 'SWAP' | 'MOVE';
+  sourceLocation: EditSlotCoordinate;
+  targetLocation: EditSlotCoordinate;
+  proposedAssignmentAtSource: EditAssignmentSummary;
+  movedSourceToTarget: EditAssignmentSummary;
+  matchesContext: boolean;
+  isValid: boolean;
+  hardViolations: number;
+  softPenaltyBefore: number;
+  softPenaltyAfter: number;
+  softPenaltyDelta: number;
+  qualityBefore: number;
+  qualityAfter: number;
+  qualityDelta: number;
+  warnings: string[];
+  newWarnings: string[];
+  resolvedWarnings: string[];
+  reasons: string[];
+  preview: EditPreview;
+}
+
+export interface SuggestionsRequest {
+  classId: string;
+  source: ScheduleEditSlot;
+  preferredSubject?: string;
+  preferredTeacherCode?: string;
+  limit?: number;
+}
+
+export interface SuggestionsResponse {
+  status: 'SUCCESS' | 'CONFLICT' | 'ERROR';
+  classId: string;
+  classDisplayName: string;
+  sourceLocation: EditSlotCoordinate;
+  sourceAssignment: EditAssignmentSummary;
+  revision: number;
+  totalEvaluatedCount: number;
+  totalValidCount: number;
+  rejectedCountsByRule: Record<string, number>;
+  contextNotes: string[];
+  suggestions: ReplacementSuggestion[];
+  error?: string;
+}
+
+export interface ExportStatus {
+  available: boolean;
+  exportsSynced: boolean;
+  syncing: boolean;
+  currentRevision: number;
+  exportedRevision: number;
+  lastError: string | null;
+}
+
+export interface ExportStatusResponse {
+  status: 'SUCCESS' | 'ERROR';
+  message?: string;
+  exportStatus: ExportStatus;
 }
 
