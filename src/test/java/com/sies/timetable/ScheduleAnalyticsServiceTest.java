@@ -373,6 +373,11 @@ public class ScheduleAnalyticsServiceTest {
         assertEquals(1248, bundle.overview().totalScheduledSlots());
         assertEquals(0, bundle.overview().totalUnscheduledPeriods());
         assertTrue(bundle.overview().allHardConstraintsPassed());
+        assertNotNull(gen.telemetry());
+        if (gen.telemetry().objectiveValue() != null) {
+            assertEquals(bundle.overview().totalSoftPenalty(), Math.round(gen.telemetry().objectiveValue()),
+                    "Phase 2 OR-Tools objectiveValue must equal validator totalSoftPenalty even on FEASIBLE time-limited solves");
+        }
         assertTrue(bundle.computationDurationMs() < 100.0,
                 "Expected full 26-class analytics computation under 100ms, got: " + bundle.computationDurationMs() + "ms");
 

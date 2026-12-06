@@ -2,6 +2,7 @@ package com.sies.timetable.solver;
 
 import com.google.ortools.sat.CpModel;
 import com.google.ortools.sat.IntVar;
+import com.google.ortools.sat.LinearArgument;
 import com.google.ortools.sat.LinearExpr;
 import com.google.ortools.sat.LinearExprBuilder;
 import com.sies.timetable.config.SchoolConfig;
@@ -71,8 +72,10 @@ public class SoftConstraintBuilder {
                         model.addEquality(dayLoad, daySum.build());
 
                         IntVar excess = model.newIntVar(0, Math.max(1, numPeriodsForDay), "excess_c" + c + "_a" + aIdx + "_d" + d);
-                        model.addGreaterOrEqual(excess, LinearExpr.newBuilder().add(dayLoad).add(-targetMax).build());
-                        model.addGreaterOrEqual(excess, 0);
+                        model.addMaxEquality(excess, new LinearArgument[]{
+                                LinearExpr.constant(0),
+                                LinearExpr.newBuilder().add(dayLoad).add(-targetMax).build()
+                        });
 
                         objective.addTerm(excess, wS1);
                     }
@@ -106,6 +109,8 @@ public class SoftConstraintBuilder {
 
                         for (int d = 0; d < numDays - 1; d++) {
                             IntVar adjacent = model.newBoolVar("adj_c" + c + "_a" + aIdx + "_d" + d);
+                            model.addLessOrEqual(adjacent, hasDay[d]);
+                            model.addLessOrEqual(adjacent, hasDay[d + 1]);
                             model.addGreaterOrEqual(
                                     LinearExpr.newBuilder().add(adjacent).add(1).build(),
                                     LinearExpr.newBuilder().add(hasDay[d]).add(hasDay[d + 1]).build()
@@ -144,8 +149,7 @@ public class SoftConstraintBuilder {
                         model.addEquality(tDayLoad, teacherDaySum.build());
 
                         IntVar dev = model.newIntVar(0, Math.max(1, numPeriodsForDay), "dev_" + teacher.getCode() + "_d" + d);
-                        model.addGreaterOrEqual(dev, LinearExpr.newBuilder().add(tDayLoad).add(-avgDaily).build());
-                        model.addGreaterOrEqual(dev, LinearExpr.newBuilder().addTerm(tDayLoad, -1).add(avgDaily).build());
+                        model.addAbsEquality(dev, LinearExpr.newBuilder().add(tDayLoad).add(-avgDaily).build());
 
                         objective.addTerm(dev, wS4);
                     }
