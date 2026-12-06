@@ -1489,6 +1489,46 @@ public class TimetableHttpServer {
         info.put("enabled", enabled);
         info.put("weight", weight);
         info.put("defaultWeight", defaultWeight);
+
+        boolean implementedInSolver = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
+        boolean activeInSolver = implementedInSolver && enabled && weight > 0;
+        String implStatus = !implementedInSolver
+                ? "NOT_IMPLEMENTED"
+                : (activeInSolver ? "IMPLEMENTED_AND_EVALUATED" : "DISABLED");
+        info.put("implementationStatus", implStatus);
+        info.put("activeInSolver", activeInSolver);
+
+        switch (id) {
+            case "S1" -> {
+                info.put("canonicalDefinition", "Subject Lectures Evenly Distributed Throughout the Week (<=1/day if K<=days, <=2/day if K>days).");
+                info.put("hasDefinitionConflict", false);
+            }
+            case "S2" -> {
+                info.put("canonicalDefinition", "Non-Consecutive Days for 2-Period Subjects (target gap >= 2 days between lessons).");
+                info.put("hasDefinitionConflict", false);
+            }
+            case "S3" -> {
+                info.put("canonicalDefinition", "docs/CONSTRAINTS.md & sample-constraints.csv: Spacing / Gap Between Repeated Subject Lectures.");
+                info.put("hasDefinitionConflict", true);
+                info.put("specConflictNote", "Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md (repeated lecture spacing) and legacy UI (Core Subjects Morning Placement).");
+            }
+            case "S4" -> {
+                info.put("canonicalDefinition", "Teacher Daily Workload Balance around weekly mean L_t / days (L1 linear deviation in solver & validator).");
+                info.put("hasDefinitionConflict", false);
+            }
+            case "S5" -> {
+                info.put("canonicalDefinition", "docs/CONSTRAINTS.md & sample-constraints.csv: Teacher Idle Gap Minimization (compact schedules).");
+                info.put("hasDefinitionConflict", true);
+                info.put("specConflictNote", "Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md (idle gap minimization) and legacy UI (Preferred Teacher Time Window).");
+            }
+            case "S6" -> {
+                info.put("canonicalDefinition", "docs/CONSTRAINTS.md & sample-constraints.csv: Class Academic Variety & Sequencing (>3 rigorous academic periods).");
+                info.put("hasDefinitionConflict", true);
+                info.put("specConflictNote", "Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md (academic sequencing) and legacy UI (Activity Subject Afternoon Placement).");
+            }
+            default -> info.put("hasDefinitionConflict", false);
+        }
+
         target.put(id, info);
     }
 

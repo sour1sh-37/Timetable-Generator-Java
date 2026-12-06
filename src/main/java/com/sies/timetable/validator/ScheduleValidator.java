@@ -57,11 +57,36 @@ public class ScheduleValidator {
             String constraintId,
             String name,
             String type, // HARD or SOFT
-            String status, // PASS or FAIL
+            String status, // PASS, FAIL, OPTIMIZED, NOT_EVALUATED, DISABLED
             int violationCount,
             int penaltyScore,
-            String details
-    ) {}
+            String details,
+            String implementationStatus, // IMPLEMENTED_AND_EVALUATED, NOT_IMPLEMENTED, DISABLED
+            boolean activeInSolver,
+            String definitionNote
+    ) {
+        public ConstraintCheck(String constraintId, String name, String type, String status,
+                               int violationCount, int penaltyScore, String details) {
+            this(
+                    constraintId,
+                    name,
+                    type,
+                    status,
+                    violationCount,
+                    penaltyScore,
+                    details,
+                    defaultImplStatus(status),
+                    "PASS".equals(status) || "FAIL".equals(status) || "OPTIMIZED".equals(status),
+                    null
+            );
+        }
+
+        private static String defaultImplStatus(String status) {
+            if ("DISABLED".equalsIgnoreCase(status)) return "DISABLED";
+            if ("NOT_EVALUATED".equalsIgnoreCase(status)) return "NOT_IMPLEMENTED";
+            return "IMPLEMENTED_AND_EVALUATED";
+        }
+    }
 
     public record ScheduleValidationResult(
             boolean allHardConstraintsPassed,
@@ -593,7 +618,8 @@ public class ScheduleValidator {
                 }
             }
             checks.add(new ConstraintCheck("S1", "Subject Lectures Evenly Distributed", "SOFT", "OPTIMIZED", s1Violations, s1Violations * wS1,
-                    "Daily distribution excess periods: " + s1Violations + " (Penalty: " + (s1Violations * wS1) + ")"));
+                    "Daily distribution excess periods: " + s1Violations + " (Penalty: " + (s1Violations * wS1) + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
         }
 
         // S2: 2-period non-consecutive days
@@ -641,24 +667,29 @@ public class ScheduleValidator {
                 }
             }
             checks.add(new ConstraintCheck("S2", "Two-Period Non-Consecutive Days", "SOFT", "OPTIMIZED", s2Violations, s2Violations * wS2,
-                    "Consecutive day occurrences for 2-period subjects: " + s2Violations + " (Penalty: " + (s2Violations * wS2) + ")"));
+                    "Consecutive day occurrences for 2-period subjects: " + s2Violations + " (Penalty: " + (s2Violations * wS2) + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
         }
 
-        // S3: Core Subjects Morning Placement (not scored by validator)
+        // S3: Core Subjects Morning Placement vs Spacing (not implemented or scored)
+        String s3Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S3 as 'Spacing / Gap Between Repeated Subject Lectures', whereas legacy UI defines 'Core Subjects Morning Placement'. Neither is implemented in CP-SAT.";
         if (!config.isSoftConstraintEnabled("S3") || config.getWeight("S3", 50) == 0) {
             checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled."));
+                    "DISABLED", 0, 0, "Objective disabled (not implemented in CP-SAT solver).",
+                    "NOT_IMPLEMENTED", false, s3Note));
         } else {
             checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
                     "NOT_EVALUATED", 0, 0,
-                    "Advisory preference only — not scored by validator (weight: " + config.getWeight("S3", 50) + ")."));
+                    "Not implemented in solver or scored by validator (stored weight: " + config.getWeight("S3", 50) + " has 0 effect).",
+                    "NOT_IMPLEMENTED", false, s3Note));
         }
 
         // S4: Teacher Daily Workload Balance
         int wS4 = config.getWeight("S4", 40);
         if (!config.isSoftConstraintEnabled("S4") || wS4 == 0) {
             checks.add(new ConstraintCheck("S4", "Teacher Daily Workload Balance", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled."));
+                    "DISABLED", 0, 0, "Optimization objective disabled.",
+                    "DISABLED", false, null));
         } else {
             int s4Deviations = 0;
             for (Teacher t : recResult.teachers()) {
@@ -670,9 +701,12 @@ public class ScheduleValidator {
                         int dev = Math.abs(dLoad - avgDaily);
                         s4Deviations += dev;
 
-                        if (dev >= 2) { // Report notable deviations in detailed diagnostics list
+                        if (dev >= 1) {
+                            boolean isMajor = dev >= 2;
                             violations.add(new ViolationDetail(
-                                    "S4", "Teacher Daily Workload Imbalance", "SOFT",
+                                    "S4",
+                                    isMajor ? "Teacher Daily Workload Imbalance" : "Teacher Daily Workload Imbalance (Minor +/-1)",
+                                    "SOFT",
                                     d.getDisplayName(),
                                     tDayAssigns.stream().map(sa -> "P" + sa.getPeriodIndex()).collect(Collectors.joining(", ")),
                                     tDayAssigns.stream().map(sa -> sa.schoolClass().getDisplayName()).distinct().collect(Collectors.joining(", ")),
@@ -680,8 +714,11 @@ public class ScheduleValidator {
                                     tDayAssigns.stream().map(sa -> sa.subject().getNormalizedName()).distinct().collect(Collectors.joining(", ")),
                                     "",
                                     String.format("%d periods on %s (Average target: %d)", dLoad, d.getDisplayName(), avgDaily),
-                                    String.format("Teacher has %d lectures on %s, deviating by %d from the daily average of %d periods.",
-                                            dLoad, d.getDisplayName(), dev, avgDaily),
+                                    isMajor
+                                            ? String.format("Teacher has %d lectures on %s, deviating by %d from the daily average of %d periods.",
+                                                    dLoad, d.getDisplayName(), dev, avgDaily)
+                                            : String.format("Minor daily rounding variance: teacher has %d lectures on %s vs rounded daily average of %d (+/-1 period; %d penalty units).",
+                                                    dLoad, d.getDisplayName(), avgDaily, dev * wS4),
                                     dev * wS4
                             ));
                         }
@@ -690,28 +727,35 @@ public class ScheduleValidator {
             }
             int s4Penalty = s4Deviations * wS4;
             checks.add(new ConstraintCheck("S4", "Teacher Daily Workload Balance", "SOFT", "OPTIMIZED", s4Deviations, s4Penalty,
-                    "Workload distribution deviations: " + s4Deviations + " (Penalty: " + s4Penalty + ")"));
+                    "Workload distribution deviations: " + s4Deviations + " (Penalty: " + s4Penalty + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
             totalSoftPenalty += s4Penalty;
         }
 
-        // S5: Preferred Teacher Time Window (not scored by validator)
+        // S5: Preferred Teacher Time Window vs Idle Gap Minimization (not implemented or scored)
+        String s5Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S5 as 'Teacher Idle Gap Minimization', whereas legacy UI defines 'Preferred Teacher Time Window'. Neither is implemented in CP-SAT.";
         if (!config.isSoftConstraintEnabled("S5") || config.getWeight("S5", 30) == 0) {
             checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled."));
+                    "DISABLED", 0, 0, "Objective disabled (not implemented in CP-SAT solver).",
+                    "NOT_IMPLEMENTED", false, s5Note));
         } else {
             checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
                     "NOT_EVALUATED", 0, 0,
-                    "Advisory preference only — not scored by validator (weight: " + config.getWeight("S5", 30) + ")."));
+                    "Not implemented in solver or scored by validator (stored weight: " + config.getWeight("S5", 30) + " has 0 effect).",
+                    "NOT_IMPLEMENTED", false, s5Note));
         }
 
-        // S6: Activity Subject Afternoon Placement (not scored by validator)
+        // S6: Activity Subject Afternoon Placement vs Academic Variety (not implemented or scored)
+        String s6Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S6 as 'Class Academic Variety & Sequencing (>3 rigorous academic periods)', whereas legacy UI defines 'Activity Subject Afternoon Placement'. Neither is implemented in CP-SAT.";
         if (!config.isSoftConstraintEnabled("S6") || config.getWeight("S6", 20) == 0) {
             checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled."));
+                    "DISABLED", 0, 0, "Objective disabled (not implemented in CP-SAT solver).",
+                    "NOT_IMPLEMENTED", false, s6Note));
         } else {
             checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
                     "NOT_EVALUATED", 0, 0,
-                    "Advisory preference only — not scored by validator (weight: " + config.getWeight("S6", 20) + ")."));
+                    "Not implemented in solver or scored by validator (stored weight: " + config.getWeight("S6", 20) + " has 0 effect).",
+                    "NOT_IMPLEMENTED", false, s6Note));
         }
 
         double qualityIndex = (totalHardViolations == 0) ? Math.max(50.0, 100.0 - (totalSoftPenalty / 500.0)) : 0.0;

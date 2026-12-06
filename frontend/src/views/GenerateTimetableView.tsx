@@ -380,8 +380,8 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                 <strong>H3, H4, H9 Locked</strong>
               </div>
               <div className="readiness-audit-card__item">
-                <span>Active Soft Objectives</span>
-                <strong>S1 to S6 Configured</strong>
+                <span>Evaluated Soft Objectives</span>
+                <strong>S1, S2, S4 Active (S3/5/6 Unscored)</strong>
               </div>
             </div>
           </div>
@@ -548,7 +548,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
 
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
               <span>Phase: Exact constraint propagation & branch-and-bound search</span>
-              <span>Target: Satisfy H1–H10 & optimize S1–S6</span>
+              <span>Target: Satisfy H1–H10 & optimize evaluated S1, S2, S4</span>
             </div>
           </div>
         )}

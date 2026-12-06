@@ -455,13 +455,13 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 <Sliders size={22} />
               </div>
               <Badge variant="gold" size="sm">
-                H1–H10 / S1–S6
+                H1–H10 / S1, S2, S4
               </Badge>
             </div>
             <div>
               <h4 className="home-shortcut-card__title">Timetable Rules</h4>
               <p className="home-shortcut-card__desc">
-                Set bell timings, day-specific recess placement, mandatory invariants, and soft objective weights.
+                Set bell timings, day-specific recess placement, mandatory invariants, and active soft weights (S3, S5, S6 unscored).
               </p>
             </div>
             <div className="home-shortcut-card__link">

@@ -281,6 +281,12 @@ export interface TeacherGridResponse {
   error?: string;
 }
 
+export type ObjectiveImplementationStatus =
+  | 'IMPLEMENTED_AND_EVALUATED'
+  | 'PARTIALLY_IMPLEMENTED'
+  | 'NOT_IMPLEMENTED'
+  | 'DISABLED';
+
 export interface ConstraintCheckItem {
   constraintId: string;
   name: string;
@@ -289,6 +295,9 @@ export interface ConstraintCheckItem {
   violationCount: number;
   penaltyScore: number;
   details: string;
+  implementationStatus?: ObjectiveImplementationStatus | string;
+  activeInSolver?: boolean;
+  definitionNote?: string | null;
 }
 
 export interface ViolationSlotTarget {
@@ -406,6 +415,11 @@ export interface SoftConstraintConfig {
   enabled: boolean;
   weight: number;
   defaultWeight: number;
+  implementationStatus?: ObjectiveImplementationStatus | string;
+  activeInSolver?: boolean;
+  canonicalDefinition?: string;
+  hasDefinitionConflict?: boolean;
+  specConflictNote?: string;
 }
 
 export interface ConstraintsSetupDto {

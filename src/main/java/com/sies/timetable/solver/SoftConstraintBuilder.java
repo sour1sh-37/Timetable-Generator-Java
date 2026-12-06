@@ -11,7 +11,16 @@ import com.sies.timetable.reconciliation.AllocationReconciler;
 import java.util.*;
 
 /**
- * Builds and formulates Soft Constraints (S1 through S6) as objective penalty expressions in CP-SAT.
+ * Builds and formulates Soft Constraints (S1–S6) as objective penalty expressions in CP-SAT.
+ *
+ * Currently implemented objectives:
+ * - S1: Subject lectures evenly distributed throughout the week
+ * - S2: Non-consecutive days for 2-period subjects (bi-directional day presence coupling)
+ * - S4: Teacher daily workload balance around weekly mean
+ *
+ * Intentionally left unimplemented (S3, S5, S6):
+ * Pending reconciliation of conflicting specification definitions between docs/CONSTRAINTS.md
+ * (repetition spacing, teacher idle gaps, academic variety) and legacy UI DTOs.
  */
 public class SoftConstraintBuilder {
 
@@ -88,7 +97,11 @@ public class SoftConstraintBuilder {
                             for (int p = 0; p < numPeriodsForDay; p++) {
                                 dSum.add(x[c][d][p][aIdx]);
                             }
-                            model.addGreaterOrEqual(dSum.build(), hasDay[d]);
+                            LinearExpr dayCount = dSum.build();
+                            model.addGreaterOrEqual(dayCount, hasDay[d]);
+                            if (numPeriodsForDay > 0) {
+                                model.addLessOrEqual(dayCount, LinearExpr.term(hasDay[d], numPeriodsForDay));
+                            }
                         }
 
                         for (int d = 0; d < numDays - 1; d++) {

@@ -245,7 +245,7 @@ public class CpSatTimetableSolver {
             // =============================================================
             // PHASE 2: Optimization with Soft Constraints & Warm Start Hints
             // =============================================================
-            System.out.println("  [Phase 2] Optimizing soft constraints with warm start (S1–S6)...");
+            System.out.println("  [Phase 2] Optimizing soft constraints with warm start (S1, S2, S4 active; S3, S5, S6 unscored)...");
             long tBuild2Start = System.currentTimeMillis();
             CpModel optModel = new CpModel();
             IntVar[][][][] xOpt = new IntVar[numClasses][numDays][][];

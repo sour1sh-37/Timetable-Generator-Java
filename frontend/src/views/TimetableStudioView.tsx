@@ -1003,7 +1003,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         <EmptyState
           icon={<Calendar size={48} />}
           title="No Generated Timetable in Memory"
-          description="Click 'Generate 2026–27 Schedule' to trigger the authoritative Google OR-Tools CP-SAT solver. The backend will reconcile allotments, enforce H1–H10 hard constraints and S1–S6 soft objectives, and produce verified class and teacher matrices."
+          description="Click 'Generate 2026–27 Schedule' to trigger the authoritative Google OR-Tools CP-SAT solver. The backend will reconcile allotments, enforce H1–H10 hard constraints and optimize evaluated soft objectives (S1, S2, S4), and produce verified class and teacher matrices."
           actionText="Generate 2026–27 Schedule"
           onAction={handleStartSolve}
         />
@@ -1193,7 +1193,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 {isLoadingSuggestions ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem' }}>
                     <LoadingSpinner size="sm" />
-                    <span>Evaluating hard constraints H1–H10 and soft objectives S1–S6...</span>
+                    <span>Evaluating hard constraints H1–H10 and active soft objectives (S1, S2, S4)...</span>
                   </div>
                 ) : suggestionsOutcome && suggestionsOutcome.suggestions.length > 0 ? (
                   <div className="suggestions-list">
@@ -1617,7 +1617,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             <div className="diag-stat-card">
               <div className="diag-stat-title">Overall Quality Index</div>
               <div className="diag-stat-val text-gold">
-                {validation?.overallQualityIndex.toFixed(1) ?? summary.qualityIndex?.toFixed(1) ?? '98.4'}
+                {validation ? validation.overallQualityIndex.toFixed(1) : typeof summary.qualityIndex === 'number' ? summary.qualityIndex.toFixed(1) : '—'}
                 <span style={{ fontSize: '0.9rem', color: 'var(--color-ivory-dim)' }}> / 100</span>
               </div>
             </div>
@@ -1630,7 +1630,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">Soft Objectives Penalty (S1–S6)</div>
+              <div className="diag-stat-title">Evaluated Soft Penalty (S1, S2, S4)</div>
               <div className="diag-stat-val text-terracotta">
                 {validation?.totalSoftPenalty ?? summary.totalSoftPenalty ?? 0} Penalty Units
               </div>
@@ -1670,7 +1670,14 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 {validation?.checks.map((chk) => (
                   <tr key={chk.constraintId}>
                     <td><code>{chk.constraintId}</code></td>
-                    <td>{chk.name}</td>
+                    <td>
+                      <div>{chk.name}</div>
+                      {chk.definitionNote && (
+                        <div style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)', marginTop: '0.15rem' }}>
+                          {chk.definitionNote}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       <Badge variant={chk.type === 'HARD' ? 'crimson' : 'gold'} size="sm">
                         {chk.type === 'HARD' ? 'Mandatory Rule' : 'Preference Rule'}
@@ -1691,11 +1698,13 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                         }
                         size="sm"
                       >
-                        {chk.status === 'NOT_EVALUATED' ? 'NOT EVALUATED' : chk.status}
+                        {chk.implementationStatus === 'NOT_IMPLEMENTED' || chk.status === 'NOT_EVALUATED'
+                          ? 'NOT EVALUATED'
+                          : chk.status}
                       </Badge>
                     </td>
-                    <td>{chk.violationCount}</td>
-                    <td>{chk.penaltyScore}</td>
+                    <td>{chk.implementationStatus === 'NOT_IMPLEMENTED' ? '—' : chk.violationCount}</td>
+                    <td>{chk.implementationStatus === 'NOT_IMPLEMENTED' ? '— (0)' : chk.penaltyScore}</td>
                   </tr>
                 )) ?? (
                   <tr><td colSpan={6}>No validation checks loaded.</td></tr>

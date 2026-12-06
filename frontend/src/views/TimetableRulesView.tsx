@@ -149,13 +149,16 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
     return Object.values(currentConstraints.hardConstraints).filter((c) => c.mandatory).length;
   }, [currentConstraints]);
 
+  const isImplementedSoft = (c: { id: string; implementationStatus?: string }) =>
+    c.implementationStatus !== 'NOT_IMPLEMENTED' && c.id !== 'S3' && c.id !== 'S5' && c.id !== 'S6';
+
   const activeSoftCount = useMemo(() => {
-    return Object.values(currentConstraints.softConstraints).filter((c) => c.enabled && c.weight > 0).length;
+    return Object.values(currentConstraints.softConstraints).filter((c) => isImplementedSoft(c) && c.enabled && c.weight > 0).length;
   }, [currentConstraints]);
 
   const totalSoftWeight = useMemo(() => {
     return Object.values(currentConstraints.softConstraints)
-      .filter((c) => c.enabled)
+      .filter((c) => isImplementedSoft(c) && c.enabled)
       .reduce((sum, c) => sum + (c.weight || 0), 0);
   }, [currentConstraints]);
 
@@ -209,7 +212,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   const handleToggleSoftConstraint = (id: string) => {
     if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
-    if (!target) return;
+    if (!target || !isImplementedSoft(target)) return;
     const updatedConstraints: ConstraintsSetupDto = {
       ...currentConstraints,
       softConstraints: {
@@ -232,7 +235,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   const handleSoftWeightChange = (id: string, weight: number) => {
     if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
-    if (!target) return;
+    if (!target || !isImplementedSoft(target)) return;
     const clampedWeight = Math.max(0, Math.min(500, Math.round(weight)));
     const updatedConstraints: ConstraintsSetupDto = {
       ...currentConstraints,
@@ -564,10 +567,10 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         <div className="rules-stat-card">
           <span className="rules-stat-card__label">Soft Objectives</span>
           <div className="rules-stat-card__val">
-            {activeSoftCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 6 Weighted</span>
+            {activeSoftCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 3 Evaluated</span>
           </div>
           <span className="rules-stat-card__sub">
-            Total solver priority weight: {totalSoftWeight}
+            Solver weight: {totalSoftWeight} (S3, S5, S6 unscored)
           </span>
         </div>
       </section>
@@ -623,7 +626,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         >
           <SlidersHorizontal size={16} />
           <span>Soft Objectives (S1–S6)</span>
-          <span className="rules-nav-tab__badge">{activeSoftCount}/6</span>
+          <span className="rules-nav-tab__badge">{activeSoftCount}/3 active</span>
         </button>
       </nav>
 
@@ -1148,43 +1151,81 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                   <SlidersHorizontal size={18} className="text-brand" /> Soft Optimization Objectives (S1–S6)
                 </h2>
                 <p className="rules-card__subtitle">
-                  Preferences optimized by the Google OR-Tools CP-SAT solver. Higher weight values give the objective greater priority during schedule optimization.
+                  Preferences optimized by the Google OR-Tools CP-SAT solver. Only S1, S2, and S4 are implemented in CP-SAT and scored in validation; S3, S5, and S6 are locked as Not Evaluated due to conflicting specifications.
                 </p>
               </div>
               <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="md">
-                {activeSoftCount} of 6 Active
+                {activeSoftCount} of 3 Evaluated Active
               </Badge>
+            </div>
+
+            <div className="validation-alert-banner is-warning" style={{ marginBottom: '0.85rem' }}>
+              <div className="validation-alert-banner__icon">
+                <AlertTriangle size={18} className="text-gold" />
+              </div>
+              <div className="validation-alert-banner__content">
+                <strong>Honest Objective Status: S3, S5, and S6 Are Not Scored</strong>
+                <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
+                  Controls for S3, S5, and S6 are disabled so you never mistake unimplemented catalog items for active solver optimization. S1, S2, and S4 are actively optimized and verified 1:1.
+                </p>
+              </div>
             </div>
 
             <div className="rules-constraints-grid">
               {['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((id) => {
                 const c = currentConstraints.softConstraints[id];
                 if (!c) return null;
-                const isEnabled = Boolean(c.enabled && c.weight > 0);
+                const implemented = isImplementedSoft(c);
+                const isEnabled = implemented && Boolean(c.enabled && c.weight > 0);
 
                 return (
                   <div
                     key={id}
                     className={`rule-card ${!isEnabled ? 'is-disabled' : ''}`}
+                    data-testid={`soft-objective-card-${id}`}
                   >
                     <div>
                       <div className="rule-card__top">
                         <div className="rule-card__title-row">
                           <span className="rule-card__id-badge is-soft">{c.id}</span>
                           <h4 className="rule-card__name">{c.name}</h4>
+                          <Badge variant={implemented ? (isEnabled ? 'jade' : 'neutral') : 'gold'} size="sm">
+                            {implemented ? (isEnabled ? 'IMPLEMENTED' : 'DISABLED') : 'NOT EVALUATED'}
+                          </Badge>
                         </div>
 
-                        <label className="sies-toggle-label" title={isEnabled ? 'Disable objective' : 'Enable objective'}>
+                        <label
+                          className="sies-toggle-label"
+                          title={!implemented ? 'Locked: not implemented in CP-SAT solver' : isEnabled ? 'Disable objective' : 'Enable objective'}
+                        >
                           <input
                             type="checkbox"
                             checked={isEnabled}
-                            onChange={() => handleToggleSoftConstraint(id)}
+                            disabled={!implemented}
+                            onChange={() => implemented && handleToggleSoftConstraint(id)}
                           />
                           <span className="sies-toggle-track" />
                         </label>
                       </div>
 
                       <p className="rule-card__desc">{c.description}</p>
+                      {!implemented && (
+                        <div
+                          style={{
+                            marginTop: '0.5rem',
+                            padding: '0.45rem 0.65rem',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'var(--color-gold-subtle)',
+                            border: '1px solid var(--color-gold-border)',
+                            fontSize: '0.73rem',
+                            color: 'var(--color-text-primary)',
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          <strong>Spec Conflict (Excluded from Solver Score):</strong>{' '}
+                          {c.specConflictNote ?? c.canonicalDefinition ?? 'Not implemented in CP-SAT or scored by validator.'}
+                        </div>
+                      )}
                     </div>
 
                     <div className="rule-card__param-box">
@@ -1197,13 +1238,14 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                             max={500}
                             step={5}
                             value={c.weight}
+                            disabled={!implemented}
                             onChange={(e) =>
-                              handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
+                              implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
                             }
                             className="rule-card__param-input"
                           />
                           <span className="rule-card__weight-pill">
-                            {c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
+                            {!implemented ? 'Unscored' : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
                           </span>
                         </div>
                       </div>
@@ -1214,15 +1256,16 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                         max={300}
                         step={5}
                         value={c.weight}
+                        disabled={!implemented}
                         onChange={(e) =>
-                          handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
+                          implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
                         }
-                        style={{ width: '100%', accentColor: 'var(--color-brand)' }}
+                        style={{ width: '100%', accentColor: 'var(--color-brand)', opacity: implemented ? 1 : 0.45 }}
                       />
 
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
                         <span>SIES Default: {c.defaultWeight}</span>
-                        <span>{isEnabled ? 'Active in Optimization' : 'Disabled'}</span>
+                        <span>{!implemented ? 'Not Evaluated (0 Solver Impact)' : isEnabled ? 'Active in Optimization' : 'Disabled'}</span>
                       </div>
                     </div>
                   </div>
@@ -1237,7 +1280,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       <div className="rules-footer-bar">
         <div className="rules-footer-bar__status">
           <span>
-            Rules status: <strong>{activeHardCount} hard rules active</strong> • <strong>{activeSoftCount} soft objectives enabled</strong>
+            Rules status: <strong>{activeHardCount} hard rules active</strong> • <strong>{activeSoftCount} evaluated soft objectives active</strong> (S3, S5, S6 unscored)
           </span>
           {isDirty && (
             <Badge variant="gold" size="sm" icon={<AlertTriangle size={12} />}>

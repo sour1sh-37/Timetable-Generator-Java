@@ -131,6 +131,9 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       enabled: true,
       weight: 100,
       defaultWeight: 100,
+      implementationStatus: 'IMPLEMENTED_AND_EVALUATED',
+      activeInSolver: true,
+      hasDefinitionConflict: false,
     },
     S2: {
       id: 'S2',
@@ -139,6 +142,9 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       enabled: true,
       weight: 80,
       defaultWeight: 80,
+      implementationStatus: 'IMPLEMENTED_AND_EVALUATED',
+      activeInSolver: true,
+      hasDefinitionConflict: false,
     },
     S3: {
       id: 'S3',
@@ -147,6 +153,11 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       enabled: true,
       weight: 50,
       defaultWeight: 50,
+      implementationStatus: 'NOT_IMPLEMENTED',
+      activeInSolver: false,
+      hasDefinitionConflict: true,
+      canonicalDefinition: 'docs/CONSTRAINTS.md & sample-constraints.csv: Spacing / Gap Between Repeated Subject Lectures.',
+      specConflictNote: 'Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md and legacy UI.',
     },
     S4: {
       id: 'S4',
@@ -155,6 +166,9 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       enabled: true,
       weight: 40,
       defaultWeight: 40,
+      implementationStatus: 'IMPLEMENTED_AND_EVALUATED',
+      activeInSolver: true,
+      hasDefinitionConflict: false,
     },
     S5: {
       id: 'S5',
@@ -163,6 +177,11 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       enabled: true,
       weight: 30,
       defaultWeight: 30,
+      implementationStatus: 'NOT_IMPLEMENTED',
+      activeInSolver: false,
+      hasDefinitionConflict: true,
+      canonicalDefinition: 'docs/CONSTRAINTS.md & sample-constraints.csv: Teacher Idle Gap Minimization.',
+      specConflictNote: 'Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md and legacy UI.',
     },
     S6: {
       id: 'S6',
@@ -171,6 +190,11 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       enabled: true,
       weight: 20,
       defaultWeight: 20,
+      implementationStatus: 'NOT_IMPLEMENTED',
+      activeInSolver: false,
+      hasDefinitionConflict: true,
+      canonicalDefinition: 'docs/CONSTRAINTS.md & sample-constraints.csv: Class Academic Variety & Sequencing.',
+      specConflictNote: 'Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md and legacy UI.',
     },
   },
 };
@@ -1352,8 +1376,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   const softList = useMemo(() => Object.values(currentConstraints.softConstraints), [currentConstraints]);
   const activeHardCount = useMemo(() => hardList.filter((c) => c.enabled).length, [hardList]);
   const mandatoryCount = useMemo(() => hardList.filter((c) => c.mandatory).length, [hardList]);
-  const activeSoftCount = useMemo(() => softList.filter((c) => c.enabled && c.weight > 0).length, [softList]);
-  const totalSoftWeight = useMemo(() => softList.reduce((acc, c) => acc + (c.enabled ? c.weight : 0), 0), [softList]);
+  const isImplementedSoft = (c: { id: string; implementationStatus?: string }) =>
+    c.implementationStatus !== 'NOT_IMPLEMENTED' && c.id !== 'S3' && c.id !== 'S5' && c.id !== 'S6';
+  const activeSoftCount = useMemo(
+    () => softList.filter((c) => isImplementedSoft(c) && c.enabled && c.weight > 0).length,
+    [softList]
+  );
+  const totalSoftWeight = useMemo(
+    () => softList.reduce((acc, c) => acc + (isImplementedSoft(c) && c.enabled ? c.weight : 0), 0),
+    [softList]
+  );
 
   if (isLoading || !model) {
     return (
@@ -3139,7 +3171,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <Badge variant={activeSoftCount > 0 ? 'gold' : 'neutral'} size="sm">
-                  {activeSoftCount} / 6 Active
+                  {activeSoftCount} / 3 Implemented Active (S3/5/6 Unscored)
                 </Badge>
               </div>
             </div>
@@ -3148,7 +3180,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               {['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((id) => {
                 const c = currentConstraints.softConstraints[id];
                 if (!c) return null;
-                const isEnabled = Boolean(c.enabled && c.weight > 0);
+                const implemented = isImplementedSoft(c);
+                const isEnabled = implemented && Boolean(c.enabled && c.weight > 0);
 
                 return (
                   <div
@@ -3161,17 +3194,26 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                           <span className="constraint-id-badge is-soft">{c.id}</span>
                           <h4 className="constraint-card__name">{c.name}</h4>
                         </div>
-                        <label className="sies-toggle-label" title={isEnabled ? 'Disable objective' : 'Enable objective'}>
+                        <label
+                          className="sies-toggle-label"
+                          title={!implemented ? 'Not implemented in CP-SAT solver (locked)' : isEnabled ? 'Disable objective' : 'Enable objective'}
+                        >
                           <input
                             type="checkbox"
                             checked={isEnabled}
-                            onChange={() => handleToggleSoftConstraint(id)}
+                            disabled={!implemented}
+                            onChange={() => implemented && handleToggleSoftConstraint(id)}
                           />
                           <span className="sies-toggle-track" />
                         </label>
                       </div>
 
                       <p className="constraint-card__desc">{c.description}</p>
+                      {!implemented && (
+                        <p style={{ margin: '0.35rem 0 0', fontSize: '0.73rem', color: 'var(--color-gold)', lineHeight: 1.4 }}>
+                          <strong>Not Evaluated:</strong> {c.specConflictNote ?? 'Not implemented in CP-SAT or scored by validator.'}
+                        </p>
+                      )}
                     </div>
 
                     <div className="constraint-card__params">
@@ -3184,13 +3226,14 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                             max={500}
                             step={5}
                             value={c.weight}
+                            disabled={!implemented}
                             onChange={(e) =>
-                              handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
+                              implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
                             }
                             className="constraint-param-input"
                           />
                           <span className="constraint-weight-val">
-                            {c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
+                            {!implemented ? 'Unscored' : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
                           </span>
                         </div>
                       </div>
@@ -3202,15 +3245,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                           max={300}
                           step={5}
                           value={c.weight}
+                          disabled={!implemented}
                           onChange={(e) =>
-                            handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
+                            implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
                           }
                         />
                       </div>
 
                       <span style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', display: 'flex', justifyContent: 'space-between' }}>
                         <span>SIES Default: {c.defaultWeight}</span>
-                        <span>{isEnabled ? 'Active in Solver' : 'Ignored by Solver'}</span>
+                        <span>{!implemented ? 'Not Implemented in Solver' : isEnabled ? 'Active in Solver' : 'Disabled'}</span>
                       </span>
                     </div>
                   </div>
@@ -3288,10 +3332,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>SOFT OBJECTIVES</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-brand)', marginTop: '0.15rem' }}>
-                  {activeSoftCount} Active (Weight: {totalSoftWeight})
+                  {activeSoftCount} / 3 Evaluated Active (Weight: {totalSoftWeight})
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
-                  S1–S6 Tradeoffs Weighted
+                  S1, S2, S4 Weighted • S3, S5, S6 Unscored
                 </div>
               </div>
 
