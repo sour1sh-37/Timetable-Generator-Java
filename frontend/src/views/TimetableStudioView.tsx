@@ -97,6 +97,9 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   } | null>(null);
   const [activeTab, setActiveTab] = useState<'grid' | 'diagnostics'>('grid');
   const [folderOpenNotice, setFolderOpenNotice] = useState<string | null>(null);
+  const [exportingType, setExportingType] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isOpeningFolder, setIsOpeningFolder] = useState<boolean>(false);
 
   // Manual & Smart Editing States (Phase 1)
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
@@ -302,13 +305,42 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     }
   };
 
+  const handleExportDownload = async (type: 'excel' | 'student_csv' | 'teacher_csv' | 'pdf', classId?: string) => {
+    setExportingType(type);
+    setExportNotice(null);
+    try {
+      const res = await client.downloadExportFile(type, classId);
+      setExportNotice({
+        type: 'success',
+        message: `✓ Successfully exported and downloaded ${res.filename} (${(res.size / 1024).toFixed(1)} KB)`,
+      });
+      setTimeout(() => setExportNotice(null), 6000);
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setExportNotice({
+        type: 'error',
+        message: `Export failed: ${errMsg}`,
+      });
+    } finally {
+      setExportingType(null);
+    }
+  };
+
   const handleOpenFolder = async () => {
+    setIsOpeningFolder(true);
+    setFolderOpenNotice(null);
     try {
       const res = await client.openOutputFolder();
-      setFolderOpenNotice(`Output folder location: ${res.path}`);
-      setTimeout(() => setFolderOpenNotice(null), 5000);
+      if (res.opened) {
+        setFolderOpenNotice(`✓ Opened output folder in File Explorer: ${res.path}`);
+      } else {
+        setFolderOpenNotice(`Output folder location: ${res.path} (Direct folder launching is not supported in this environment)`);
+      }
+      setTimeout(() => setFolderOpenNotice(null), 6000);
     } catch (e) {
       alert(`Could not open output folder: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setIsOpeningFolder(false);
     }
   };
 
@@ -1661,6 +1693,42 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             <p>Download generated Excel workbooks, verified CSV datasets, or formatted class PDF timetables. Downloads automatically reflect the latest committed edits.</p>
           </div>
 
+          {exportNotice && (
+            <div
+              style={{
+                width: '100%',
+                padding: '0.6rem 0.85rem',
+                borderRadius: 'var(--radius-sm)',
+                fontSize: 'var(--text-xs)',
+                fontWeight: 600,
+                backgroundColor: exportNotice.type === 'success' ? 'var(--color-emerald-light, #ecfdf5)' : 'var(--color-danger-light, #fef2f2)',
+                color: exportNotice.type === 'success' ? 'var(--color-emerald, #059669)' : 'var(--color-danger, #dc2626)',
+                border: `1px solid ${exportNotice.type === 'success' ? '#a7f3d0' : '#fecaca'}`,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+              }}
+            >
+              <span>{exportNotice.message}</span>
+            </div>
+          )}
+
+          {folderOpenNotice && (
+            <div
+              style={{
+                width: '100%',
+                padding: '0.5rem 0.85rem',
+                borderRadius: 'var(--radius-sm)',
+                fontSize: 'var(--text-xs)',
+                backgroundColor: 'var(--color-bg-secondary, #f8fafc)',
+                color: 'var(--color-text-secondary, #475569)',
+                border: '1px solid var(--color-border, #cbd5e1)',
+              }}
+            >
+              {folderOpenNotice}
+            </div>
+          )}
+
           <div className="export-buttons-group">
             <Button
               variant={exportStatus && !exportStatus.exportsSynced ? 'primary' : 'outline'}
@@ -1672,54 +1740,60 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               Sync Exports Now
             </Button>
             {/* Master Excel */}
-            <a
-              href={client.getExportDownloadUrl('excel')}
-              download="timetable.xlsx"
-              className="btn-export-link"
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<FileSpreadsheet size={14} />}
+              isLoading={exportingType === 'excel'}
+              disabled={exportingType !== null}
+              onClick={() => handleExportDownload('excel')}
             >
-              <Button variant="primary" size="sm" leftIcon={<FileSpreadsheet size={14} />}>
-                Master Excel (.xlsx)
-              </Button>
-            </a>
+              Master Excel (.xlsx)
+            </Button>
 
             {/* Class PDF */}
-            <a
-              href={client.getExportDownloadUrl('pdf', selectedClass)}
-              download={`Class_${selectedClass}_Timetable.pdf`}
-              className="btn-export-link"
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<FileText size={14} />}
+              isLoading={exportingType === 'pdf'}
+              disabled={exportingType !== null || !selectedClass}
+              onClick={() => handleExportDownload('pdf', selectedClass)}
             >
-              <Button variant="secondary" size="sm" leftIcon={<FileText size={14} />}>
-                Class {selectedClass} PDF
-              </Button>
-            </a>
+              Class {selectedClass || '—'} PDF
+            </Button>
 
             {/* Student CSV */}
-            <a
-              href={client.getExportDownloadUrl('student_csv')}
-              download="student_timetable.csv"
-              className="btn-export-link"
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<Users size={14} />}
+              isLoading={exportingType === 'student_csv'}
+              disabled={exportingType !== null}
+              onClick={() => handleExportDownload('student_csv')}
             >
-              <Button variant="secondary" size="sm" leftIcon={<Users size={14} />}>
-                Student CSV
-              </Button>
-            </a>
+              Student CSV
+            </Button>
 
             {/* Teacher CSV */}
-            <a
-              href={client.getExportDownloadUrl('teacher_csv')}
-              download="teacher_timetable.csv"
-              className="btn-export-link"
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<User size={14} />}
+              isLoading={exportingType === 'teacher_csv'}
+              disabled={exportingType !== null}
+              onClick={() => handleExportDownload('teacher_csv')}
             >
-              <Button variant="secondary" size="sm" leftIcon={<User size={14} />}>
-                Teacher CSV
-              </Button>
-            </a>
+              Teacher CSV
+            </Button>
 
             {/* Open Folder in Windows Explorer */}
             <Button
               variant="outline"
               size="sm"
               leftIcon={<FolderOpen size={14} />}
+              isLoading={isOpeningFolder}
+              disabled={isOpeningFolder}
               onClick={handleOpenFolder}
             >
               Output Folder

@@ -253,8 +253,64 @@ export class TimetableApiClient {
     return `${this.baseUrl}/api/export/download?type=${type}${classParam}`;
   }
 
-  async openOutputFolder(): Promise<{ status: string; opened: boolean; path: string }> {
-    return this.request<{ status: string; opened: boolean; path: string }>('/api/export/open-folder', {
+  async downloadExportFile(
+    type: 'excel' | 'student_csv' | 'teacher_csv' | 'pdf',
+    classId?: string
+  ): Promise<{ filename: string; size: number }> {
+    const url = this.getExportDownloadUrl(type, classId);
+    const response = await fetch(url);
+    if (!response.ok) {
+      let message = `Export download failed with status ${response.status} (${response.statusText})`;
+      try {
+        const json = await response.json();
+        if (json.error) message = json.error;
+        else if (json.message) message = json.message;
+      } catch {
+        const text = await response.text();
+        if (text && text.trim().length > 0 && text.length < 300) {
+          message = text.trim();
+        }
+      }
+      throw new Error(message);
+    }
+
+    let filename = '';
+    const disposition = response.headers.get('Content-Disposition') || response.headers.get('content-disposition');
+    if (disposition) {
+      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      if (utf8Match && utf8Match[1]) {
+        filename = decodeURIComponent(utf8Match[1]);
+      } else {
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        if (match && match[1]) {
+          filename = match[1].trim();
+        }
+      }
+    }
+
+    if (!filename) {
+      if (type === 'excel') filename = 'SIES_Master_Timetable.xlsx';
+      else if (type === 'student_csv') filename = 'student_timetable.csv';
+      else if (type === 'teacher_csv') filename = 'teacher_timetable.csv';
+      else if (type === 'pdf') filename = `Class_${classId || 'Timetable'}.pdf`;
+      else filename = 'download';
+    }
+
+    const blob = await response.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+
+    return { filename, size: blob.size };
+  }
+
+  async openOutputFolder(): Promise<{ status: string; opened: boolean; path: string; error?: string }> {
+    return this.request<{ status: string; opened: boolean; path: string; error?: string }>('/api/export/open-folder', {
       method: 'POST',
     });
   }

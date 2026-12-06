@@ -44,6 +44,27 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   const [scheduleSummary, setScheduleSummary] = useState<ScheduleSummaryResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [exportingType, setExportingType] = useState<string | null>(null);
+
+  const handleExportDownload = async (type: 'excel' | 'pdf') => {
+    if (!client) return;
+    setExportingType(type);
+    try {
+      const res = await client.downloadExportFile(type);
+      setActionNotice({
+        type: 'success',
+        message: `✓ Downloaded ${res.filename} (${(res.size / 1024).toFixed(1)} KB)`,
+      });
+      setTimeout(() => setActionNotice(null), 5000);
+    } catch (e) {
+      setActionNotice({
+        type: 'error',
+        message: `Export failed: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setExportingType(null);
+    }
+  };
 
   // Load setup data, solver telemetry & active timetable summary
   const loadData = useCallback(async () => {
@@ -541,25 +562,27 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             </div>
 
             <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <a
-                href={client.getExportDownloadUrl('excel')}
-                download="SIES_Master_Timetable.xlsx"
-                style={{ textDecoration: 'none' }}
+              <Button
+                variant="secondary"
+                size="md"
+                leftIcon={<Download size={14} />}
+                isLoading={exportingType === 'excel'}
+                disabled={exportingType !== null}
+                onClick={() => handleExportDownload('excel')}
               >
-                <Button variant="secondary" size="md" leftIcon={<Download size={14} />}>
-                  Export Excel (.xlsx)
-                </Button>
-              </a>
+                Export Excel (.xlsx)
+              </Button>
 
-              <a
-                href={client.getExportDownloadUrl('pdf')}
-                download="SIES_Timetable.pdf"
-                style={{ textDecoration: 'none' }}
+              <Button
+                variant="secondary"
+                size="md"
+                leftIcon={<Download size={14} />}
+                isLoading={exportingType === 'pdf'}
+                disabled={exportingType !== null}
+                onClick={() => handleExportDownload('pdf')}
               >
-                <Button variant="secondary" size="md" leftIcon={<Download size={14} />}>
-                  Export PDF
-                </Button>
-              </a>
+                Export PDF
+              </Button>
 
               {onNavigateToStudio && (
                 <Button

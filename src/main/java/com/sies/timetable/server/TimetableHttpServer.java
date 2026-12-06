@@ -22,6 +22,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import com.sies.timetable.exporter.ExcelTimetableExporter;
+import com.sies.timetable.exporter.PdfTimetableExporter;
+import com.sies.timetable.exporter.StudentTimetableCsvExporter;
+import com.sies.timetable.exporter.TeacherTimetableCsvExporter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
@@ -867,7 +873,10 @@ public class TimetableHttpServer {
 
             TimetableService.GenerationResult latest = editorService.getLatestResult();
             if (latest == null || !latest.isSuccess()) {
-                sendJsonResponse(exchange, 404, Map.of("status", "NOT_FOUND", "error", "No generated schedule output available."));
+                sendJsonResponse(exchange, 404, Map.of(
+                        "status", "NOT_FOUND",
+                        "error", "No generated schedule output available. Please generate a timetable first."
+                ));
                 return;
             }
 
@@ -879,74 +888,189 @@ public class TimetableHttpServer {
                 return;
             }
 
-            String query = exchange.getRequestURI().getQuery();
+            String query = exchange.getRequestURI().getRawQuery();
             String type = "excel";
-            String classId = "5-A";
-            if (query != null) {
+            String classId = null;
+            if (query != null && !query.isBlank()) {
                 for (String part : query.split("&")) {
-                    if (part.startsWith("type=")) type = part.substring(5).trim();
-                    if (part.startsWith("class=")) classId = part.substring(6).trim();
+                    int eq = part.indexOf('=');
+                    if (eq > 0) {
+                        String key = URLDecoder.decode(part.substring(0, eq), StandardCharsets.UTF_8).trim();
+                        String val = URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8).trim();
+                        if ("type".equalsIgnoreCase(key)) type = val;
+                        if ("class".equalsIgnoreCase(key) || "classId".equalsIgnoreCase(key)) classId = val;
+                    }
                 }
             }
+
+            File defaultOutputDir = (latest.outputDir() != null)
+                    ? latest.outputDir()
+                    : new File(activeModel != null && activeModel.getStructureConfig() != null && activeModel.getStructureConfig().getOutputDir() != null
+                    ? activeModel.getStructureConfig().getOutputDir()
+                    : "output");
 
             File targetFile = null;
             String contentType = "application/octet-stream";
+            String downloadFilename = null;
 
             switch (type.toLowerCase()) {
                 case "excel" -> {
-                    targetFile = latest.excelFile();
                     contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                    downloadFilename = "SIES_Master_Timetable.xlsx";
+                    targetFile = (latest.excelFile() != null)
+                            ? latest.excelFile()
+                            : new File(defaultOutputDir, "timetable.xlsx");
+
+                    if ((!targetFile.exists() || !targetFile.isFile() || targetFile.length() == 0) && latest.schedule() != null) {
+                        try {
+                            targetFile = ExcelTimetableExporter.export(
+                                    latest.schedule(),
+                                    latest.reconciliationResult(),
+                                    latest.validationResult(),
+                                    latest.config(),
+                                    targetFile.getAbsolutePath()
+                            );
+                        } catch (Exception e) {
+                            LOGGER.log(Level.SEVERE, "Failed on-demand Excel export generation", e);
+                        }
+                    }
                 }
                 case "student_csv" -> {
-                    targetFile = latest.studentCsvFile();
                     contentType = "text/csv; charset=UTF-8";
+                    downloadFilename = "student_timetable.csv";
+                    targetFile = (latest.studentCsvFile() != null)
+                            ? latest.studentCsvFile()
+                            : new File(defaultOutputDir, "student_timetable.csv");
+
+                    if ((!targetFile.exists() || !targetFile.isFile() || targetFile.length() == 0) && latest.schedule() != null) {
+                        try {
+                            StudentTimetableCsvExporter.export(
+                                    latest.schedule(),
+                                    latest.reconciliationResult(),
+                                    latest.config(),
+                                    targetFile.getAbsolutePath()
+                            );
+                        } catch (Exception e) {
+                            LOGGER.log(Level.SEVERE, "Failed on-demand Student CSV generation", e);
+                        }
+                    }
                 }
                 case "teacher_csv" -> {
-                    targetFile = latest.teacherCsvFile();
                     contentType = "text/csv; charset=UTF-8";
+                    downloadFilename = "teacher_timetable.csv";
+                    targetFile = (latest.teacherCsvFile() != null)
+                            ? latest.teacherCsvFile()
+                            : new File(defaultOutputDir, "teacher_timetable.csv");
+
+                    if ((!targetFile.exists() || !targetFile.isFile() || targetFile.length() == 0) && latest.schedule() != null) {
+                        try {
+                            TeacherTimetableCsvExporter.export(
+                                    latest.schedule(),
+                                    latest.reconciliationResult(),
+                                    latest.config(),
+                                    targetFile.getAbsolutePath()
+                            );
+                        } catch (Exception e) {
+                            LOGGER.log(Level.SEVERE, "Failed on-demand Teacher CSV generation", e);
+                        }
+                    }
                 }
                 case "pdf" -> {
-                    if (latest.pdfDir() != null && latest.pdfDir().exists()) {
-                        String resolvedDivName = classId;
-                        if (latest.reconciliationResult() != null && latest.reconciliationResult().classes() != null) {
-                            for (SchoolClass sc : latest.reconciliationResult().classes()) {
+                    contentType = "application/pdf";
+                    File pdfDir = (latest.pdfDir() != null)
+                            ? latest.pdfDir()
+                            : new File(defaultOutputDir, "pdf");
+
+                    SchoolClass targetClass = null;
+                    if (latest.reconciliationResult() != null && latest.reconciliationResult().classes() != null) {
+                        List<SchoolClass> classes = latest.reconciliationResult().classes();
+                        if (classId != null && !classId.isBlank()) {
+                            String norm = classId.trim().replace("Class ", "").replace("Class", "").trim();
+                            for (SchoolClass sc : classes) {
                                 if (sc.getCanonicalName().equalsIgnoreCase(classId)
+                                        || sc.getStandardDivisionName().equalsIgnoreCase(classId)
                                         || sc.getDisplayName().equalsIgnoreCase(classId)
-                                        || sc.getStandardDivisionName().equalsIgnoreCase(classId)) {
-                                    resolvedDivName = sc.getStandardDivisionName();
+                                        || sc.getCanonicalName().equalsIgnoreCase(norm)
+                                        || sc.getStandardDivisionName().equalsIgnoreCase(norm)
+                                        || sc.getDisplayName().equalsIgnoreCase(norm)
+                                        || sc.getStandardDivisionName().replace("-", "").equalsIgnoreCase(norm.replace("-", ""))
+                                        || sc.getCanonicalName().replace("-", "").equalsIgnoreCase(norm.replace("-", ""))) {
+                                    targetClass = sc;
                                     break;
                                 }
                             }
-                        }
-                        File classPdf = new File(latest.pdfDir(), resolvedDivName + "_Timetable.pdf");
-                        if (!classPdf.exists()) {
-                            classPdf = new File(latest.pdfDir(), classId + "_Timetable.pdf");
-                        }
-                        if (!classPdf.exists()) {
-                            classPdf = new File(latest.pdfDir(), "Class_" + classId + "_Timetable.pdf");
-                        }
-                        if (classPdf.exists()) {
-                            targetFile = classPdf;
-                        } else {
-                            File[] pdfs = latest.pdfDir().listFiles((d, name) -> name.endsWith(".pdf"));
-                            if (pdfs != null && pdfs.length > 0) targetFile = pdfs[0];
+                        } else if (!classes.isEmpty()) {
+                            targetClass = classes.get(0);
                         }
                     }
-                    contentType = "application/pdf";
+
+                    if (targetClass != null) {
+                        downloadFilename = "Class_" + targetClass.getStandardDivisionName() + "_Timetable.pdf";
+                        File candidate1 = new File(pdfDir, targetClass.getStandardDivisionName() + "_Timetable.pdf");
+                        File candidate2 = new File(pdfDir, "Class_" + targetClass.getStandardDivisionName() + "_Timetable.pdf");
+                        File candidate3 = new File(pdfDir, targetClass.getCanonicalName() + "_Timetable.pdf");
+                        File candidate4 = new File(pdfDir, "Class_" + targetClass.getCanonicalName() + "_Timetable.pdf");
+
+                        if (candidate1.exists() && candidate1.isFile() && candidate1.length() > 0) targetFile = candidate1;
+                        else if (candidate2.exists() && candidate2.isFile() && candidate2.length() > 0) targetFile = candidate2;
+                        else if (candidate3.exists() && candidate3.isFile() && candidate3.length() > 0) targetFile = candidate3;
+                        else if (candidate4.exists() && candidate4.isFile() && candidate4.length() > 0) targetFile = candidate4;
+                        else if (latest.schedule() != null) {
+                            try {
+                                if (!pdfDir.exists()) pdfDir.mkdirs();
+                                targetFile = candidate1;
+                                PdfTimetableExporter.exportClassTimetable(
+                                        targetClass,
+                                        latest.schedule(),
+                                        latest.reconciliationResult(),
+                                        latest.config(),
+                                        targetFile
+                                );
+                            } catch (Exception e) {
+                                LOGGER.log(Level.SEVERE, "Failed on-demand PDF generation for class " + targetClass.getStandardDivisionName(), e);
+                            }
+                        }
+                    } else if (classId != null && !classId.isBlank()) {
+                        sendJsonResponse(exchange, 404, Map.of(
+                                "status", "NOT_FOUND",
+                                "error", "Requested class '" + classId + "' was not found in the generated timetable schedule."
+                        ));
+                        return;
+                    } else if (pdfDir.exists()) {
+                        File[] pdfs = pdfDir.listFiles((d, name) -> name.endsWith(".pdf") && new File(d, name).length() > 0);
+                        if (pdfs != null && pdfs.length > 0) {
+                            targetFile = pdfs[0];
+                            downloadFilename = targetFile.getName();
+                        }
+                    }
+                }
+                default -> {
+                    sendJsonResponse(exchange, 400, Map.of(
+                            "status", "BAD_REQUEST",
+                            "error", "Invalid export type '" + type + "'. Supported types: excel, student_csv, teacher_csv, pdf."
+                    ));
+                    return;
                 }
             }
 
-            if (targetFile == null || !targetFile.exists() || !targetFile.isFile()) {
+            if (targetFile == null || !targetFile.exists() || !targetFile.isFile() || targetFile.length() == 0) {
                 sendJsonResponse(exchange, 404, Map.of(
                         "status", "NOT_FOUND",
-                        "error", "Requested export file does not exist on disk: " + (targetFile != null ? targetFile.getName() : type)
+                        "error", "Requested export file does not exist on disk or is empty: " + (targetFile != null ? targetFile.getName() : type)
                 ));
                 return;
             }
 
+            if (downloadFilename == null) {
+                downloadFilename = targetFile.getName();
+            }
+
             setCorsHeaders(exchange);
             exchange.getResponseHeaders().set("Content-Type", contentType);
-            exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + targetFile.getName() + "\"");
+            exchange.getResponseHeaders().set("Content-Disposition",
+                    "attachment; filename=\"" + downloadFilename + "\"; filename*=UTF-8''" +
+                    URLEncoder.encode(downloadFilename, StandardCharsets.UTF_8).replace("+", "%20"));
+            exchange.getResponseHeaders().set("Cache-Control", "no-cache, no-store, must-revalidate");
 
             byte[] bytes = Files.readAllBytes(targetFile.toPath());
             exchange.sendResponseHeaders(200, bytes.length);
@@ -972,23 +1096,44 @@ public class TimetableHttpServer {
             }
 
             TimetableService.GenerationResult latest = editorService.getLatestResult();
-            File outputDir = latest != null && latest.outputDir() != null ? latest.outputDir() : new File("output");
+            File outputDir = (latest != null && latest.outputDir() != null)
+                    ? latest.outputDir()
+                    : new File(activeModel != null && activeModel.getStructureConfig() != null && activeModel.getStructureConfig().getOutputDir() != null
+                    ? activeModel.getStructureConfig().getOutputDir()
+                    : "output");
             if (!outputDir.exists()) {
                 outputDir.mkdirs();
             }
 
             boolean opened = false;
+            String errorMsg = null;
             try {
-                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                String os = System.getProperty("os.name", "").toLowerCase();
+                if (os.contains("win")) {
+                    new ProcessBuilder("explorer.exe", outputDir.getCanonicalPath()).start();
+                    opened = true;
+                } else if (os.contains("mac")) {
+                    new ProcessBuilder("open", outputDir.getCanonicalPath()).start();
+                    opened = true;
+                } else if (os.contains("nix") || os.contains("nux")) {
+                    new ProcessBuilder("xdg-open", outputDir.getCanonicalPath()).start();
+                    opened = true;
+                } else if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
                     Desktop.getDesktop().open(outputDir);
                     opened = true;
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                LOGGER.log(Level.WARNING, "Failed to open output directory in native explorer: " + outputDir.getAbsolutePath(), e);
+                errorMsg = e.getMessage();
+            }
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("status", "SUCCESS");
             response.put("opened", opened);
             response.put("path", outputDir.getAbsolutePath());
+            if (errorMsg != null) {
+                response.put("error", errorMsg);
+            }
 
             sendJsonResponse(exchange, 200, response);
         }
@@ -1994,6 +2139,7 @@ public class TimetableHttpServer {
         exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
         exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
         exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+        exchange.getResponseHeaders().set("Access-Control-Expose-Headers", "Content-Disposition, Content-Type, Content-Length");
     }
 
     private void sendJsonResponse(HttpExchange exchange, int statusCode, Object data) throws IOException {
