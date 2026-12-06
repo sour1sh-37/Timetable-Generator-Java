@@ -107,6 +107,90 @@ export interface ModelValidateResponse {
 
 export type SolverState = 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 
+export type SolverOutcomeClassification =
+  | 'OPTIMAL'
+  | 'FEASIBLE'
+  | 'INFEASIBLE'
+  | 'TIMEOUT'
+  | 'UNKNOWN'
+  | 'MODEL_INVALID'
+  | 'INVALID_INPUT'
+  | 'CANCELLED';
+
+export interface SolverTelemetry {
+  outcomeClassification: SolverOutcomeClassification | string;
+  phase1Status: string | null;
+  phase2Status: string | null;
+  phase1WallTimeSeconds: number;
+  phase2WallTimeSeconds: number;
+  totalDurationSeconds: number;
+  phase1Variables: number;
+  phase1Constraints: number;
+  phase2Variables: number;
+  phase2Constraints: number;
+  phase1Conflicts: number;
+  phase1Branches: number;
+  phase2Conflicts: number;
+  phase2Branches: number;
+  objectiveValue: number | null;
+  bestObjectiveBound: number | null;
+  optimalityGapPercent: number | null;
+  modelValidationError: string | null;
+}
+
+export interface ConstraintDiagnosticItem {
+  constraintId: string;
+  constraintName: string;
+  severity: 'ERROR' | 'WARNING' | 'INFO';
+  affectedClass: string | null;
+  affectedTeacher: string | null;
+  affectedSubject: string | null;
+  affectedDayPeriod: string | null;
+  explanation: string;
+  suggestedAction: string;
+  source: string;
+}
+
+export interface InputValidationCheckItem {
+  category: string;
+  targetEntity: string;
+  role: string;
+  status: string;
+  expected: string;
+  actual: string;
+  issueExplanation: string;
+}
+
+export interface ReconciliationDiscrepancyItem {
+  severity: string;
+  category: string;
+  entity: string;
+  description: string;
+}
+
+export interface SolverDiagnosticsReport {
+  outcomeClassification: SolverOutcomeClassification | string;
+  jobStatus: SolverState;
+  summaryTitle: string;
+  summaryExplanation: string;
+  durationSeconds: number;
+  diagnostics: ConstraintDiagnosticItem[];
+  inputValidationChecks: InputValidationCheckItem[];
+  reconciliationDiscrepancies: ReconciliationDiscrepancyItem[];
+  telemetry: SolverTelemetry | null;
+  assumptionCoreConstraints: string[];
+  assumptionCoreNote: string | null;
+  timestampMs: number;
+}
+
+export interface SolveDiagnosticsResponse {
+  status: 'SUCCESS' | 'ERROR';
+  available: boolean;
+  jobStatus: SolverState;
+  outcomeClassification: string | null;
+  diagnostics: SolverDiagnosticsReport | null;
+}
+
 export interface SolverJobStatus {
   status: SolverState;
   jobId: string | null;
@@ -117,6 +201,8 @@ export interface SolverJobStatus {
   elapsedSeconds: number;
   isSuccess: boolean;
   error: string | null;
+  outcomeClassification?: string | null;
+  hasDiagnostics?: boolean;
 }
 
 export interface TeacherSummaryItem {
@@ -139,6 +225,8 @@ export interface ScheduleSummaryResponse {
   isStale?: boolean;
   message?: string;
   solveTimeSeconds?: number;
+  outcomeClassification?: string | null;
+  telemetry?: SolverTelemetry | null;
   qualityIndex?: number;
   allHardConstraintsPassed?: boolean;
   totalHardViolations?: number;

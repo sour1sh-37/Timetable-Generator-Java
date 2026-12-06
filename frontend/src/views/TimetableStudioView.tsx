@@ -33,6 +33,7 @@ import type {
   TimetableGrid,
   TimetableCell,
   SolverJobStatus,
+  SolverDiagnosticsReport,
   ScheduleValidationResult,
   ViolationDetailItem,
   ScheduleEditRequest,
@@ -84,6 +85,8 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   const [currentGrid, setCurrentGrid] = useState<TimetableGrid | null>(null);
   const [validation, setValidation] = useState<ScheduleValidationResult | null>(null);
   const [solverStatus, setSolverStatus] = useState<SolverJobStatus | null>(null);
+  const [solveDiagnostics, setSolveDiagnostics] = useState<SolverDiagnosticsReport | null>(null);
+  const prevSolverJobStatusRef = useRef<string | null>(null);
 
   // Loading & Diagnostics states
   const [isLoadingSummary, setIsLoadingSummary] = useState<boolean>(true);
@@ -217,13 +220,28 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   const fetchStatus = useCallback(async () => {
     try {
       const status = await client.getSolveStatus();
+      const prevStatus = prevSolverJobStatusRef.current;
+      prevSolverJobStatusRef.current = status.status;
       setSolverStatus(status);
 
-      // If running, poll frequently
       if (status.status === 'RUNNING') {
-        // Still solving
-      } else if (status.status === 'COMPLETED' && (!summary || !summary.available)) {
-        fetchSummary();
+        setSolveDiagnostics(null);
+      } else if (status.status === 'COMPLETED') {
+        setSolveDiagnostics(null);
+        if (prevStatus === 'RUNNING' || !summary || !summary.available) {
+          fetchSummary();
+        }
+      } else if (status.status === 'FAILED' || status.status === 'CANCELLED') {
+        if (status.hasDiagnostics && (prevStatus === 'RUNNING' || prevStatus === null)) {
+          try {
+            const diagRes = await client.getSolveDiagnostics();
+            if (diagRes.diagnostics) {
+              setSolveDiagnostics(diagRes.diagnostics);
+            }
+          } catch (diagErr) {
+            console.warn('Failed to fetch solver diagnostics:', diagErr);
+          }
+        }
       }
     } catch (e) {
       console.warn('Failed to fetch solver status:', e);
@@ -904,6 +922,59 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         </div>
       )}
 
+      {/* Latest Solver Failure / Cancellation Diagnostics */}
+      {!isSolving && solverStatus && (solverStatus.status === 'FAILED' || solverStatus.status === 'CANCELLED') && (
+        <div
+          className={`validation-alert-banner ${solverStatus.status === 'FAILED' ? 'is-fail' : 'is-warning'}`}
+          role="alert"
+          data-testid="studio-solver-failure-banner"
+          style={{ margin: '0.75rem 0', alignItems: 'flex-start' }}
+        >
+          <div className="validation-alert-banner__icon" style={{ paddingTop: '0.1rem' }}>
+            {solverStatus.status === 'FAILED' ? (
+              <AlertTriangle size={18} className="text-crimson" />
+            ) : (
+              <StopCircle size={18} className="text-gold" />
+            )}
+          </div>
+          <div className="validation-alert-banner__content" style={{ width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <strong>
+                {solveDiagnostics?.summaryTitle ??
+                  (solverStatus.status === 'CANCELLED'
+                    ? 'Timetable Generation Cancelled'
+                    : 'Timetable Generation Failed')}
+              </strong>
+              {(solveDiagnostics?.outcomeClassification || solverStatus.outcomeClassification) && (
+                <Badge
+                  variant={solverStatus.status === 'FAILED' ? 'crimson' : 'gold'}
+                  size="sm"
+                >
+                  {solveDiagnostics?.outcomeClassification ?? solverStatus.outcomeClassification}
+                </Badge>
+              )}
+            </div>
+            <p>
+              {solveDiagnostics?.summaryExplanation ??
+                solverStatus.error ??
+                solverStatus.message}
+              {summary?.available &&
+                ' The previous verified timetable remains loaded below.'}
+            </p>
+            {solveDiagnostics && solveDiagnostics.diagnostics.length > 0 && (
+              <ul style={{ margin: '0.45rem 0 0', paddingLeft: '1.15rem', fontSize: '0.78rem' }}>
+                {solveDiagnostics.diagnostics.slice(0, 3).map((d, idx) => (
+                  <li key={idx} style={{ marginBottom: '0.2rem' }}>
+                    <strong>[{d.constraintId}] {d.constraintName}:</strong> {d.explanation}
+                    {d.suggestedAction ? ` (${d.suggestedAction})` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Stale Schedule Notice Alert */}
       {summary?.available && summary?.isStale && (
         <div className="validation-alert-banner is-warning" style={{ margin: '0.75rem 0' }}>
@@ -949,11 +1020,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </div>
 
             <div className="grid-meta-cluster">
-              <Badge variant="jade" size="sm" icon={<CheckCircle2 size={12} />}>
-                0 Hard Violations
+              <Badge
+                variant={(summary.totalHardViolations ?? 0) === 0 ? 'jade' : 'crimson'}
+                size="sm"
+                icon={(summary.totalHardViolations ?? 0) === 0 ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+              >
+                {summary.totalHardViolations ?? 0} Hard Violations
               </Badge>
               <Badge variant="gold" size="sm" icon={<Award size={12} />}>
-                Quality: {summary.qualityIndex ? summary.qualityIndex.toFixed(1) : '98.4'} / 100
+                Quality: {typeof summary.qualityIndex === 'number' ? summary.qualityIndex.toFixed(1) : '—'} / 100
               </Badge>
             </div>
           </div>

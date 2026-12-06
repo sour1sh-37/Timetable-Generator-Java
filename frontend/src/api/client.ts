@@ -5,6 +5,7 @@ import type {
   ModelPresetResponse,
   ModelValidateResponse,
   SolverJobStatus,
+  SolveDiagnosticsResponse,
   ScheduleSummaryResponse,
   ClassGridResponse,
   TeacherGridResponse,
@@ -222,6 +223,10 @@ export class TimetableApiClient {
 
   async getSolveStatus(): Promise<SolverJobStatus> {
     return this.request<SolverJobStatus>('/api/solve/status', { method: 'GET' });
+  }
+
+  async getSolveDiagnostics(): Promise<SolveDiagnosticsResponse> {
+    return this.request<SolveDiagnosticsResponse>('/api/solve/diagnostics', { method: 'GET' });
   }
 
   async cancelSolve(): Promise<{ status: string; message: string }> {

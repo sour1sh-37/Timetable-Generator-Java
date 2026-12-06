@@ -212,6 +212,7 @@ public class ScheduleEditorService {
     });
 
     private volatile TimetableService.GenerationResult latestResult = null;
+    private volatile SolverDiagnosticsService.SolverDiagnosticsReport latestDiagnostics = null;
     private volatile boolean scheduleStale = false;
     private volatile boolean generationInProgress = false;
     private volatile long currentRevision = 0L;
@@ -222,6 +223,9 @@ public class ScheduleEditorService {
     public void setGenerationInProgress(boolean inProgress) {
         synchronized (scheduleLock) {
             this.generationInProgress = inProgress;
+            if (inProgress) {
+                this.latestDiagnostics = null;
+            }
         }
     }
 
@@ -232,6 +236,7 @@ public class ScheduleEditorService {
     public void commitGeneratedResult(TimetableService.GenerationResult result) {
         synchronized (scheduleLock) {
             this.latestResult = result;
+            this.latestDiagnostics = result != null ? result.diagnosticsReport() : null;
             this.scheduleStale = false;
             this.generationInProgress = false;
             this.currentRevision++;
@@ -240,9 +245,22 @@ public class ScheduleEditorService {
         }
     }
 
+    public void setLatestDiagnostics(SolverDiagnosticsService.SolverDiagnosticsReport diagnostics) {
+        synchronized (scheduleLock) {
+            this.latestDiagnostics = diagnostics;
+        }
+    }
+
+    public SolverDiagnosticsService.SolverDiagnosticsReport getLatestDiagnostics() {
+        synchronized (scheduleLock) {
+            return this.latestDiagnostics;
+        }
+    }
+
     public void setLatestResult(TimetableService.GenerationResult result) {
         synchronized (scheduleLock) {
             this.latestResult = result;
+            this.latestDiagnostics = result != null ? result.diagnosticsReport() : null;
             this.scheduleStale = false;
             this.currentRevision++;
             this.exportedRevision = (result != null && result.isSuccess()) ? this.currentRevision : 0L;
@@ -407,7 +425,9 @@ public class ScheduleEditorService {
                     true, null, eval.candidateSchedule(), latestResult.reconciliationResult(),
                     eval.candidateValidation(), latestResult.config(), latestResult.outputDir(),
                     latestResult.excelFile(), latestResult.studentCsvFile(), latestResult.teacherCsvFile(),
-                    latestResult.pdfDir(), latestResult.solveTimeSeconds()
+                    latestResult.pdfDir(), latestResult.solveTimeSeconds(),
+                    latestResult.profiling(), latestResult.telemetry(), latestResult.inputChecks(),
+                    latestResult.diagnosticsReport()
             );
             this.latestResult = updatedResult;
             this.currentRevision++;

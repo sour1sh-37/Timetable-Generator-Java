@@ -22,6 +22,7 @@ import type { TimetableApiClient } from '../api/client';
 import type {
   SetupModelResponse,
   SolverJobStatus,
+  SolverDiagnosticsReport,
   ScheduleSummaryResponse,
 } from '../api/types';
 import './generate.css';
@@ -41,6 +42,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
 }) => {
   const [setupData, setSetupData] = useState<SetupModelResponse | null>(null);
   const [solverStatus, setSolverStatus] = useState<SolverJobStatus | null>(null);
+  const [diagnostics, setDiagnostics] = useState<SolverDiagnosticsReport | null>(null);
   const [scheduleSummary, setScheduleSummary] = useState<ScheduleSummaryResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
@@ -70,10 +72,11 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   const loadData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [setupRes, statusRes, summaryRes] = await Promise.allSettled([
+      const [setupRes, statusRes, summaryRes, diagRes] = await Promise.allSettled([
         client.getSetupModel(),
         client.getSolveStatus(),
         client.getScheduleSummary(),
+        client.getSolveDiagnostics(),
       ]);
 
       if (setupRes.status === 'fulfilled') {
@@ -84,6 +87,9 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
       }
       if (summaryRes.status === 'fulfilled') {
         setScheduleSummary(summaryRes.value);
+      }
+      if (diagRes.status === 'fulfilled') {
+        setDiagnostics(diagRes.value.diagnostics ?? null);
       }
     } catch (err) {
       console.warn('Failed to load generate telemetry:', err);
@@ -104,8 +110,16 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
         const status = await client.getSolveStatus();
         setSolverStatus(status);
         if (status.status === 'COMPLETED' || status.status === 'FAILED' || status.status === 'CANCELLED') {
-          const sum = await client.getScheduleSummary();
-          setScheduleSummary(sum);
+          const [sumRes, diagRes] = await Promise.allSettled([
+            client.getScheduleSummary(),
+            client.getSolveDiagnostics(),
+          ]);
+          if (sumRes.status === 'fulfilled') {
+            setScheduleSummary(sumRes.value);
+          }
+          if (diagRes.status === 'fulfilled') {
+            setDiagnostics(diagRes.value.diagnostics ?? null);
+          }
         }
       } catch (err) {
         console.warn('Polling solver status failed:', err);
@@ -118,6 +132,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   // Start Generation
   const handleStartGenerate = async () => {
     setActionNotice(null);
+    setDiagnostics(null);
     try {
       await client.startSolve('preset');
       const status = await client.getSolveStatus();
@@ -133,8 +148,14 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   const handleCancelGenerate = async () => {
     try {
       await client.cancelSolve();
-      const status = await client.getSolveStatus();
+      const [status, diagRes] = await Promise.all([
+        client.getSolveStatus(),
+        client.getSolveDiagnostics().catch(() => null),
+      ]);
       setSolverStatus(status);
+      if (diagRes?.diagnostics) {
+        setDiagnostics(diagRes.diagnostics);
+      }
       setActionNotice({ type: 'info', message: 'Solver optimization was stopped.' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -148,10 +169,13 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   const errors = validation?.errors ?? [];
   const warnings = validation?.warnings ?? [];
   const isSolving = solverStatus?.status === 'RUNNING';
-  const isCompleted = solverStatus?.status === 'COMPLETED' || Boolean(scheduleSummary?.available);
+  const lastRunFailed = solverStatus?.status === 'FAILED';
+  const lastRunCancelled = solverStatus?.status === 'CANCELLED';
+  const hasSchedule = Boolean(scheduleSummary?.available);
+  const isCompleted = solverStatus?.status === 'COMPLETED' || hasSchedule;
 
   // Determine current active workflow step (1: Audit, 2: Issues, 3: Solving, 4: Results)
-  const currentStep = isSolving ? 3 : isCompleted ? 4 : errors.length > 0 ? 2 : 1;
+  const currentStep = isSolving ? 3 : lastRunFailed || errors.length > 0 ? 2 : isCompleted ? 4 : 1;
 
   if (isLoading && !setupData) {
     return (
@@ -531,6 +555,157 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
       </section>
 
       {/* =========================================================================
+          SOLVER FAILURE / CANCELLATION DIAGNOSTICS CARD (PHASE 2.1)
+          ========================================================================= */}
+      {!isSolving && (lastRunFailed || lastRunCancelled) && (
+        <section
+          className={`solver-diagnostics-card ${lastRunCancelled ? 'is-cancelled' : ''}`}
+          aria-label="Solver Failure Diagnostics"
+          data-testid="solver-failure-diagnostics"
+        >
+          <div className="solver-diagnostics-header">
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
+              {lastRunCancelled ? (
+                <AlertTriangle size={22} className="text-gold" />
+              ) : (
+                <XCircle size={22} className="text-terracotta" />
+              )}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 'var(--text-base)', color: 'var(--color-text-primary)' }}>
+                    {diagnostics?.summaryTitle ||
+                      (lastRunCancelled ? 'Timetable Generation Cancelled' : 'Timetable Generation Failed')}
+                  </strong>
+                  <Badge variant={lastRunCancelled ? 'gold' : 'terracotta'} size="sm">
+                    {diagnostics?.outcomeClassification || solverStatus?.outcomeClassification || solverStatus?.status}
+                  </Badge>
+                </div>
+                <p style={{ margin: '0.25rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
+                  {diagnostics?.summaryExplanation ||
+                    solverStatus?.error ||
+                    solverStatus?.message ||
+                    'The solver did not complete successfully.'}
+                </p>
+                {hasSchedule && (
+                  <p style={{ margin: '0.3rem 0 0', fontSize: '0.74rem', color: 'var(--color-text-tertiary)' }}>
+                    Note: Your previously generated timetable remains safely preserved in memory and exports.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {onNavigateToSetup && (
+                <Button variant="secondary" size="sm" onClick={() => onNavigateToSetup('allocations')}>
+                  Review Allocations
+                </Button>
+              )}
+              {onNavigateToRules && (
+                <Button variant="secondary" size="sm" onClick={() => onNavigateToRules('hard')}>
+                  Review Rules (H1–H10)
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {diagnostics && diagnostics.diagnostics.length > 0 && (
+            <div className="solver-diagnostics-list">
+              {diagnostics.diagnostics.map((item, idx) => {
+                const isRuleItem = item.constraintId.startsWith('H') || item.constraintId === 'BELL';
+                return (
+                  <div
+                    key={idx}
+                    className={`solver-diagnostic-item ${item.severity === 'ERROR' ? 'is-error' : 'is-warning'}`}
+                  >
+                    <div className="solver-diagnostic-item__top">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <Badge variant={item.severity === 'ERROR' ? 'terracotta' : 'gold'} size="sm">
+                          {item.constraintId}
+                        </Badge>
+                        <strong style={{ fontSize: '0.84rem', color: 'var(--color-text-primary)' }}>
+                          {item.constraintName}
+                        </strong>
+                      </div>
+                      <span style={{ fontSize: '0.7rem', color: 'var(--color-text-tertiary)' }}>
+                        {item.source.replaceAll('_', ' ')}
+                      </span>
+                    </div>
+
+                    <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--color-text-primary)', lineHeight: 1.45 }}>
+                      {item.explanation}
+                    </p>
+
+                    {(item.affectedClass || item.affectedTeacher || item.affectedSubject || item.affectedDayPeriod) && (
+                      <div className="solver-diagnostic-meta">
+                        {item.affectedClass && <span className="solver-diagnostic-chip">Class: {item.affectedClass}</span>}
+                        {item.affectedTeacher && <span className="solver-diagnostic-chip">Teacher: {item.affectedTeacher}</span>}
+                        {item.affectedSubject && <span className="solver-diagnostic-chip">Subject: {item.affectedSubject}</span>}
+                        {item.affectedDayPeriod && <span className="solver-diagnostic-chip">Scope: {item.affectedDayPeriod}</span>}
+                      </div>
+                    )}
+
+                    {item.suggestedAction && (
+                      <div className="solver-diagnostic-action">
+                        <span>Suggested fix: {item.suggestedAction}</span>
+                        {isRuleItem && onNavigateToRules ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => onNavigateToRules(item.constraintId === 'BELL' ? 'bell' : 'hard')}
+                            rightIcon={<ArrowRight size={12} />}
+                          >
+                            Adjust Rule
+                          </Button>
+                        ) : onNavigateToSetup ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => onNavigateToSetup('allocations')}
+                            rightIcon={<ArrowRight size={12} />}
+                          >
+                            Edit Setup
+                          </Button>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {(diagnostics?.telemetry || (diagnostics?.assumptionCoreConstraints && diagnostics.assumptionCoreConstraints.length > 0)) && (
+            <details className="solver-telemetry-details">
+              <summary>Technical Solver Telemetry &amp; Infeasibility Core Details</summary>
+              {diagnostics.assumptionCoreNote && (
+                <p style={{ margin: '0.6rem 0 0', fontSize: '0.76rem' }}>{diagnostics.assumptionCoreNote}</p>
+              )}
+              {diagnostics.telemetry && (
+                <div className="solver-telemetry-grid">
+                  <div className="solver-telemetry-metric">
+                    <span>OR-Tools Phase 1 Status</span>
+                    <strong>{diagnostics.telemetry.phase1Status ?? '—'}</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Phase 1 Wall Time</span>
+                    <strong>{diagnostics.telemetry.phase1WallTimeSeconds.toFixed(3)}s</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Variables / Constraints</span>
+                    <strong>{diagnostics.telemetry.phase1Variables} / {diagnostics.telemetry.phase1Constraints}</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Conflicts / Branches</span>
+                    <strong>{diagnostics.telemetry.phase1Conflicts} / {diagnostics.telemetry.phase1Branches}</strong>
+                  </div>
+                </div>
+              )}
+            </details>
+          )}
+        </section>
+      )}
+
+      {/* =========================================================================
           STEP 4: RESULTS & PUBLICATION (WHEN TIMETABLE IS READY)
           ========================================================================= */}
       {isCompleted && (
@@ -552,11 +727,19 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                 <CheckCircle2 size={24} />
               </div>
               <div>
-                <strong style={{ fontSize: '1.05rem', color: 'var(--color-jade-dark, #065f46)' }}>
-                  Academic Timetable Successfully Generated!
-                </strong>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: '1.05rem', color: 'var(--color-jade-dark, #065f46)' }}>
+                    Academic Timetable Successfully Generated!
+                  </strong>
+                  {(scheduleSummary?.outcomeClassification || diagnostics?.outcomeClassification) && (
+                    <Badge variant="jade" size="sm">
+                      {scheduleSummary?.outcomeClassification || diagnostics?.outcomeClassification}
+                    </Badge>
+                  )}
+                </div>
                 <p style={{ margin: '0.15rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
-                  The CP-SAT solver has generated a complete, conflict-free schedule compliant with all SIES APJ School constraints.
+                  {diagnostics?.summaryExplanation ||
+                    'The CP-SAT solver has generated a complete, conflict-free schedule compliant with all active constraints.'}
                 </p>
               </div>
             </div>
@@ -602,7 +785,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             <div className="results-kpi-card">
               <span className="results-kpi-card__label">Classes Scheduled</span>
               <div className="results-kpi-card__val" style={{ color: 'var(--color-brand)' }}>
-                {scheduleSummary?.totalClasses ?? setupData?.model.classes.length ?? 26}
+                {scheduleSummary?.totalClasses ?? setupData?.model.classes.length ?? 0}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
                 Standards {setupData?.model.startStandard}–{setupData?.model.endStandard} complete
@@ -611,34 +794,82 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
 
             <div className="results-kpi-card">
               <span className="results-kpi-card__label">Hard Constraint Violations</span>
-              <div className="results-kpi-card__val" style={{ color: 'var(--color-jade)' }}>
-                0
+              <div
+                className="results-kpi-card__val"
+                style={{ color: (scheduleSummary?.totalHardViolations ?? 0) === 0 ? 'var(--color-jade)' : 'var(--color-terracotta)' }}
+              >
+                {scheduleSummary?.totalHardViolations ?? 0}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                100% physically conflict-free
+                {(scheduleSummary?.totalHardViolations ?? 0) === 0
+                  ? 'Verified H1–H10 conflict-free'
+                  : 'Inspect violations in Timetable Studio'}
               </span>
             </div>
 
             <div className="results-kpi-card">
-              <span className="results-kpi-card__label">Faculty Clashes</span>
-              <div className="results-kpi-card__val" style={{ color: 'var(--color-jade)' }}>
-                0
+              <span className="results-kpi-card__label">Evaluated Quality Index</span>
+              <div className="results-kpi-card__val" style={{ color: 'var(--color-gold)' }}>
+                {typeof scheduleSummary?.qualityIndex === 'number' ? `${scheduleSummary.qualityIndex.toFixed(1)} / 100` : '—'}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                Zero double-booking detected
+                Soft penalty: {scheduleSummary?.totalSoftPenalty ?? 0} (S1, S2, S4)
               </span>
             </div>
 
             <div className="results-kpi-card">
-              <span className="results-kpi-card__label">Curriculum Quotas</span>
+              <span className="results-kpi-card__label">Generation Duration</span>
               <div className="results-kpi-card__val" style={{ color: 'var(--color-jade)' }}>
-                100%
+                {typeof scheduleSummary?.solveTimeSeconds === 'number' ? `${scheduleSummary.solveTimeSeconds.toFixed(2)}s` : '—'}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                All subject hours fulfilled
+                Two-phase OR-Tools CP-SAT
               </span>
             </div>
           </div>
+
+          {(scheduleSummary?.telemetry || diagnostics?.telemetry) && (() => {
+            const tel = scheduleSummary?.telemetry || diagnostics?.telemetry;
+            if (!tel) return null;
+            return (
+              <details className="solver-telemetry-details">
+                <summary>Technical Solver Telemetry (OR-Tools CP-SAT)</summary>
+                <div className="solver-telemetry-grid">
+                  <div className="solver-telemetry-metric">
+                    <span>Outcome Classification</span>
+                    <strong>{tel.outcomeClassification}</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Phase 1 / Phase 2 Status</span>
+                    <strong>{tel.phase1Status ?? '—'} / {tel.phase2Status ?? '—'}</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Phase 1 / Phase 2 Wall Time</span>
+                    <strong>{tel.phase1WallTimeSeconds.toFixed(2)}s / {tel.phase2WallTimeSeconds.toFixed(2)}s</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Variables / Constraints (P2)</span>
+                    <strong>{tel.phase2Variables || tel.phase1Variables} / {tel.phase2Constraints || tel.phase1Constraints}</strong>
+                  </div>
+                  <div className="solver-telemetry-metric">
+                    <span>Conflicts / Branches (P2)</span>
+                    <strong>{tel.phase2Conflicts} / {tel.phase2Branches}</strong>
+                  </div>
+                  {tel.objectiveValue !== null && tel.objectiveValue !== undefined && (
+                    <div className="solver-telemetry-metric">
+                      <span>Objective / Best Bound</span>
+                      <strong>
+                        {tel.objectiveValue.toFixed(0)}
+                        {tel.bestObjectiveBound !== null && tel.bestObjectiveBound !== undefined
+                          ? ` (Bound: ${tel.bestObjectiveBound.toFixed(0)}${tel.optimalityGapPercent !== null && tel.optimalityGapPercent !== undefined ? `, Gap: ${tel.optimalityGapPercent.toFixed(1)}%` : ''})`
+                          : ''}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              </details>
+            );
+          })()}
         </section>
       )}
     </div>

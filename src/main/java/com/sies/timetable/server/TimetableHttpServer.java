@@ -8,6 +8,7 @@ import com.sies.timetable.config.SchoolConfig;
 import com.sies.timetable.model.*;
 import com.sies.timetable.reconciliation.AllocationReconciler;
 import com.sies.timetable.service.ScheduleEditorService;
+import com.sies.timetable.service.SolverDiagnosticsService;
 import com.sies.timetable.service.TimetableService;
 import com.sies.timetable.solver.CpSatTimetableSolver;
 import com.sies.timetable.validator.ScheduleValidator;
@@ -58,8 +59,15 @@ public class TimetableHttpServer {
             String message,
             double elapsedSeconds,
             boolean isSuccess,
-            String error
-    ) {}
+            String error,
+            String outcomeClassification,
+            boolean hasDiagnostics
+    ) {
+        public SolverJobStatus(String status, String jobId, int step, int totalSteps, int percent,
+                               String message, double elapsedSeconds, boolean isSuccess, String error) {
+            this(status, jobId, step, totalSteps, percent, message, elapsedSeconds, isSuccess, error, null, false);
+        }
+    }
 
     private final int requestedPort;
     private HttpServer server;
@@ -167,6 +175,7 @@ public class TimetableHttpServer {
         server.createContext("/api/solve/start", new SolveStartHandler());
         server.createContext("/api/solve/status", new SolveStatusHandler());
         server.createContext("/api/solve/cancel", new SolveCancelHandler());
+        server.createContext("/api/solve/diagnostics", new SolveDiagnosticsHandler());
         server.createContext("/api/schedule/summary", new ScheduleSummaryHandler());
         server.createContext("/api/schedule/class", new ScheduleClassHandler());
         server.createContext("/api/schedule/teacher", new ScheduleTeacherHandler());
@@ -216,7 +225,11 @@ public class TimetableHttpServer {
 
                 Map<String, Object> solverInfo = new LinkedHashMap<>();
                 solverInfo.put("engine", "Google OR-Tools CP-SAT");
-                solverInfo.put("version", "9.8.3296");
+                String ortoolsVer = com.google.ortools.sat.CpSolver.class.getPackage() != null
+                        && com.google.ortools.sat.CpSolver.class.getPackage().getImplementationVersion() != null
+                        ? com.google.ortools.sat.CpSolver.class.getPackage().getImplementationVersion()
+                        : "9.11.4210";
+                solverInfo.put("version", ortoolsVer);
                 solverInfo.put("status", "AVAILABLE");
                 solverInfo.put("authoritative", true);
 
@@ -504,15 +517,16 @@ public class TimetableHttpServer {
             currentJob.set(new SolverJobStatus(
                     "RUNNING", jobId, 1, 7, 14,
                     "Loading configuration and constraint specifications...",
-                    0.0, false, null
+                    0.0, false, null, null, false
             ));
 
             runningSolverThread = Thread.ofVirtual().name("solver-" + jobId).start(() -> {
                 try {
                     TimetableService.ProgressListener listener = (step, total, msg) -> {
+                        if ("CANCELLED".equalsIgnoreCase(currentJob.get().status())) return;
                         double elapsed = (System.currentTimeMillis() - startTime) / 1000.0;
                         int pct = (step * 100) / total;
-                        currentJob.set(new SolverJobStatus("RUNNING", jobId, step, total, pct, msg, elapsed, false, null));
+                        currentJob.set(new SolverJobStatus("RUNNING", jobId, step, total, pct, msg, elapsed, false, null, null, false));
                     };
 
                     TimetableService.GenerationResult result;
@@ -521,10 +535,15 @@ public class TimetableHttpServer {
                         TimetableService.FolderDetectionResult detection = TimetableService.detectInputFiles(folder);
                         if (!detection.isValid()) {
                             double elapsed = (System.currentTimeMillis() - startTime) / 1000.0;
+                            String missingMsg = "Missing required files: " + String.join(", ", detection.missingFiles());
+                            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                                    missingMsg, "INVALID_INPUT", null, null, null, null, elapsed
+                            );
+                            editorService.setLatestDiagnostics(diag);
                             currentJob.set(new SolverJobStatus(
                                     "FAILED", jobId, 1, 7, 0,
-                                    "Missing required files: " + String.join(", ", detection.missingFiles()),
-                                    elapsed, false, "Input files missing"
+                                    missingMsg,
+                                    elapsed, false, "Input files missing", "INVALID_INPUT", true
                             ));
                             return;
                         }
@@ -535,24 +554,59 @@ public class TimetableHttpServer {
                     }
 
                     double finalElapsed = (System.currentTimeMillis() - startTime) / 1000.0;
-                    if (result.isSuccess()) {
+                    boolean userCancelled = "CANCELLED".equalsIgnoreCase(currentJob.get().status())
+                            || (result.diagnosticsReport() != null && "CANCELLED".equalsIgnoreCase(result.diagnosticsReport().outcomeClassification()));
+
+                    if (result.isSuccess() && !userCancelled) {
                         editorService.commitGeneratedResult(result);
+                        String outcomeCls = result.telemetry() != null ? result.telemetry().outcomeClassification() : "FEASIBLE";
                         currentJob.set(new SolverJobStatus(
                                 "COMPLETED", jobId, 7, 7, 100,
                                 "Timetable generation complete with 0 hard constraint violations!",
-                                finalElapsed, true, null
+                                finalElapsed, true, null, outcomeCls, result.diagnosticsReport() != null
+                        ));
+                    } else if (userCancelled) {
+                        SolverDiagnosticsService.SolverDiagnosticsReport cancelDiag = result.diagnosticsReport() != null
+                                && "CANCELLED".equalsIgnoreCase(result.diagnosticsReport().outcomeClassification())
+                                ? result.diagnosticsReport()
+                                : SolverDiagnosticsService.buildFailureDiagnostics(
+                                        "Solver interrupted by user cancellation.", "CANCELLED",
+                                        result.telemetry(), result.reconciliationResult(), result.config(), result.inputChecks(), finalElapsed
+                                );
+                        editorService.setLatestDiagnostics(cancelDiag);
+                        SolverJobStatus prev = currentJob.get();
+                        currentJob.set(new SolverJobStatus(
+                                "CANCELLED", jobId, prev.step(), 7, prev.percent(),
+                                "Solver interrupted by user cancellation.",
+                                finalElapsed, false, "User cancelled", "CANCELLED", true
                         ));
                     } else {
+                        SolverDiagnosticsService.SolverDiagnosticsReport diag = result.diagnosticsReport();
+                        if (diag == null) {
+                            diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                                    result.errorMessage(), "UNKNOWN", result.telemetry(),
+                                    result.reconciliationResult(), result.config(), result.inputChecks(), finalElapsed
+                            );
+                        }
+                        editorService.setLatestDiagnostics(diag);
+                        String outcomeCls = diag.outcomeClassification();
                         currentJob.set(new SolverJobStatus(
                                 "FAILED", jobId, 7, 7, 100,
-                                result.errorMessage(), finalElapsed, false, result.errorMessage()
+                                result.errorMessage(), finalElapsed, false, result.errorMessage(), outcomeCls, true
                         ));
                     }
                 } catch (Exception e) {
                     double finalElapsed = (System.currentTimeMillis() - startTime) / 1000.0;
+                    boolean userCancelled = "CANCELLED".equalsIgnoreCase(currentJob.get().status());
+                    String cls = userCancelled ? "CANCELLED" : "UNKNOWN";
+                    SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                            e.getMessage(), cls, null, null, null, null, finalElapsed
+                    );
+                    editorService.setLatestDiagnostics(diag);
                     currentJob.set(new SolverJobStatus(
-                            "FAILED", jobId, 7, 7, 100,
-                            "Solver failed: " + e.getMessage(), finalElapsed, false, e.getMessage()
+                            userCancelled ? "CANCELLED" : "FAILED", jobId, 7, 7, 100,
+                            userCancelled ? "Solver interrupted by user cancellation." : diag.summaryExplanation(),
+                            finalElapsed, false, diag.summaryExplanation(), cls, true
                     ));
                 } finally {
                     editorService.setGenerationInProgress(false);
@@ -594,13 +648,53 @@ public class TimetableHttpServer {
                 runningSolverThread.interrupt();
                 CpSatTimetableSolver.cancelActiveSolve();
                 SolverJobStatus job = currentJob.get();
+                SolverDiagnosticsService.SolverDiagnosticsReport cancelDiag =
+                        SolverDiagnosticsService.buildFailureDiagnostics(
+                                "Solver interrupted by user cancellation.",
+                                "CANCELLED",
+                                null, null, null, null,
+                                job.elapsedSeconds()
+                        );
+                editorService.setLatestDiagnostics(cancelDiag);
                 currentJob.set(new SolverJobStatus(
                         "CANCELLED", job.jobId(), job.step(), 7, job.percent(),
-                        "Solver interrupted by user cancellation.", job.elapsedSeconds(), false, "User cancelled"
+                        "Solver interrupted by user cancellation.", job.elapsedSeconds(), false, "User cancelled",
+                        "CANCELLED", true
                 ));
                 sendJsonResponse(exchange, 200, Map.of("status", "CANCELLED", "message", "Solver cancellation requested."));
             } else {
                 sendJsonResponse(exchange, 200, Map.of("status", "IDLE", "message", "No active solver job running."));
+            }
+        }
+    }
+
+    private class SolveDiagnosticsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "GET");
+                return;
+            }
+
+            try {
+                SolverJobStatus job = currentJob.get();
+                SolverDiagnosticsService.SolverDiagnosticsReport diagnostics = editorService.getLatestDiagnostics();
+                if (diagnostics == null && editorService.getLatestResult() != null) {
+                    diagnostics = editorService.getLatestResult().diagnosticsReport();
+                }
+
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "SUCCESS");
+                response.put("available", diagnostics != null);
+                response.put("jobStatus", job != null ? job.status() : "IDLE");
+                response.put("outcomeClassification", diagnostics != null ? diagnostics.outcomeClassification() : (job != null ? job.outcomeClassification() : null));
+                response.put("diagnostics", diagnostics);
+
+                sendJsonResponse(exchange, 200, response);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/solve/diagnostics", e);
+                sendInternalError(exchange, e.getMessage());
             }
         }
     }
@@ -665,6 +759,8 @@ public class TimetableHttpServer {
                 response.put("dayPeriodTimings", dayPeriodTimingsMap);
                 response.put("dayRecessTimings", dayRecessTimingsMap);
                 response.put("solveTimeSeconds", latest.solveTimeSeconds());
+                response.put("outcomeClassification", latest.telemetry() != null ? latest.telemetry().outcomeClassification() : null);
+                response.put("telemetry", latest.telemetry());
                 response.put("qualityIndex", latest.validationResult() != null ? latest.validationResult().overallQualityIndex() : 100.0);
                 response.put("allHardConstraintsPassed", latest.validationResult() != null && latest.validationResult().allHardConstraintsPassed());
                 response.put("totalHardViolations", latest.validationResult() != null ? latest.validationResult().totalHardViolations() : 0);

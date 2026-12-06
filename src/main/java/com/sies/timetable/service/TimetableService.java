@@ -49,7 +49,11 @@ public class TimetableService {
             File studentCsvFile,
             File teacherCsvFile,
             File pdfDir,
-            double solveTimeSeconds
+            double solveTimeSeconds,
+            CpSatTimetableSolver.SolverProfiling profiling,
+            CpSatTimetableSolver.SolverTelemetry telemetry,
+            List<InputValidator.ValidationCheckResult> inputChecks,
+            SolverDiagnosticsService.SolverDiagnosticsReport diagnosticsReport
     ) {
         public GenerationResult(boolean isSuccess, String errorMessage, Schedule schedule,
                                 AllocationReconciler.ReconciliationResult reconciliationResult,
@@ -58,7 +62,19 @@ public class TimetableService {
                                 File studentCsvFile, File teacherCsvFile, double solveTimeSeconds) {
             this(isSuccess, errorMessage, schedule, reconciliationResult, validationResult, config,
                     outputDir, excelFile, studentCsvFile, teacherCsvFile,
-                    outputDir != null ? new File(outputDir, "pdf") : null, solveTimeSeconds);
+                    outputDir != null ? new File(outputDir, "pdf") : null, solveTimeSeconds,
+                    null, null, null, null);
+        }
+
+        public GenerationResult(boolean isSuccess, String errorMessage, Schedule schedule,
+                                AllocationReconciler.ReconciliationResult reconciliationResult,
+                                ScheduleValidator.ScheduleValidationResult validationResult,
+                                SchoolConfig config, File outputDir, File excelFile,
+                                File studentCsvFile, File teacherCsvFile, File pdfDir,
+                                double solveTimeSeconds) {
+            this(isSuccess, errorMessage, schedule, reconciliationResult, validationResult, config,
+                    outputDir, excelFile, studentCsvFile, teacherCsvFile, pdfDir, solveTimeSeconds,
+                    null, null, null, null);
         }
     }
 
@@ -170,14 +186,24 @@ public class TimetableService {
 
     public static GenerationResult generate(FolderDetectionResult detection, SchoolConfig configOverride, ProgressListener listener) {
         if (!detection.isValid()) {
-            return new GenerationResult(false, "Input folder is missing required files: " + String.join(", ", detection.missingFiles()),
-                    null, null, null, null, null, null, null, null, null, 0.0);
+            String errMsg = "Input folder is missing required files: " + String.join(", ", detection.missingFiles());
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    errMsg, "INVALID_INPUT", null, null, configOverride, null, 0.0
+            );
+            return new GenerationResult(false, errMsg,
+                    null, null, null, null, null, null, null, null, null, 0.0,
+                    null, null, null, diag);
         }
+
+        AllocationReconciler.ReconciliationResult recResult = null;
+        SchoolConfig config = null;
+        List<InputValidator.ValidationCheckResult> inputChecks = null;
+        long startMs = System.currentTimeMillis();
 
         try {
             // Step 1: Load Configuration
             if (listener != null) listener.onProgress(1, 7, "Loading configuration and constraint specifications...");
-            SchoolConfig config = configOverride != null ? configOverride : SchoolConfig.load("config/school-config.yaml");
+            config = configOverride != null ? configOverride : SchoolConfig.load("config/school-config.yaml");
             config.setStandardwiseFile(detection.standardwiseFile().getAbsolutePath());
             config.setTeacherwiseFile(detection.teacherwiseFile().getAbsolutePath());
             config.setClassTeachersFile(detection.classTeachersFile().getAbsolutePath());
@@ -193,19 +219,23 @@ public class TimetableService {
 
             // Step 3: Granular Reconciliation
             if (listener != null) listener.onProgress(3, 7, "Reconciling atomic allocations and teacher workloads...");
-            AllocationReconciler.ReconciliationResult recResult = AllocationReconciler.reconcile(stdRecords, teacherBlocks, ctRows, config);
+            recResult = AllocationReconciler.reconcile(stdRecords, teacherBlocks, ctRows, config);
 
             // Step 4: Intermediate Export & Pre-Solve Validation
             if (listener != null) listener.onProgress(4, 7, "Validating scheduling feasibility axioms...");
             Files.createDirectories(Paths.get(config.getOutputDir()));
             IntermediateDataExporter.exportAll(recResult, config.getOutputDir());
-            List<InputValidator.ValidationCheckResult> inputChecks = InputValidator.validate(recResult, config);
+            inputChecks = InputValidator.validate(recResult, config);
             InputValidator.exportReport(inputChecks, config.getOutputDir() + "/input_validation_report.csv");
 
             long failedAxioms = inputChecks.stream().filter(c -> c.status().equals("FAIL")).count();
             if (failedAxioms > 0) {
-                return new GenerationResult(false, "Pre-solve input validation failed. Check input_validation_report.csv.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, 0.0);
+                double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                        SolverDiagnosticsService.buildFromInputValidation(inputChecks, recResult, config, elapsed);
+                return new GenerationResult(false, "Pre-solve input validation failed (" + failedAxioms + " blocking check(s)).",
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, elapsed,
+                        null, null, inputChecks, diag);
             }
 
             // Step 5: Solve CP-SAT Model
@@ -213,8 +243,12 @@ public class TimetableService {
             CpSatTimetableSolver.SolverResult solverResult = CpSatTimetableSolver.solve(recResult, config);
 
             if (solverResult.schedule() == null) {
+                SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                        "CP-SAT solver returned no schedule.", "UNKNOWN", solverResult.telemetry(), recResult, config, inputChecks, solverResult.solveTimeSeconds()
+                );
                 return new GenerationResult(false, "CP-SAT solver failed to find a valid schedule.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds());
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds(),
+                        solverResult.profiling(), solverResult.telemetry(), inputChecks, diag);
             }
 
             // Step 6: Independent Post-Solve Validation
@@ -236,6 +270,10 @@ public class TimetableService {
             ExcelTimetableExporter.export(solverResult.schedule(), recResult, valResult, config, excelFile.getAbsolutePath());
             PdfTimetableExporter.exportAllClasses(solverResult.schedule(), recResult, config, pdfDir);
 
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildSuccessDiagnostics(
+                    solverResult, recResult, valResult, inputChecks, config
+            );
+
             if (listener != null) listener.onProgress(7, 7, "Timetable generation complete with 0 hard constraint violations!");
 
             return new GenerationResult(
@@ -250,13 +288,35 @@ public class TimetableService {
                     studentCsv,
                     teacherCsv,
                     pdfDir,
-                    solverResult.solveTimeSeconds()
+                    solverResult.solveTimeSeconds(),
+                    solverResult.profiling(),
+                    solverResult.telemetry(),
+                    inputChecks,
+                    diag
             );
 
+        } catch (CpSatTimetableSolver.SolverFailedException sfe) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    sfe.getMessage(), sfe.getOutcomeClassification(), sfe.getTelemetry(),
+                    recResult, config, inputChecks, elapsed
+            );
+            return new GenerationResult(false, diag.summaryTitle() + ": " + diag.summaryExplanation(),
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    sfe.getProfiling(), sfe.getTelemetry(), inputChecks, diag);
         } catch (Exception e) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
             String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    errorMsg, "UNKNOWN", null, recResult, config, inputChecks, elapsed
+            );
             return new GenerationResult(false, "Timetable generation failed: " + errorMsg,
-                    null, null, null, null, null, null, null, null, null, 0.0);
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    null, null, inputChecks, diag);
         }
     }
 
@@ -264,34 +324,48 @@ public class TimetableService {
      * Primary entry point for GUI-driven manual input workflow.
      */
     public static GenerationResult generate(ManualTimetableModel manualModel, ProgressListener listener) {
+        AllocationReconciler.ReconciliationResult recResult = null;
+        SchoolConfig config = null;
+        List<InputValidator.ValidationCheckResult> inputChecks = null;
+        long startMs = System.currentTimeMillis();
+
         try {
             // Step 1: Pre-solve validation on manual model
             if (listener != null) listener.onProgress(1, 7, "Validating manual allocations and timetable structure...");
-            List<String> modelErrors = manualModel.validateAll();
+            ManualTimetableModel.ValidationReport report = manualModel.validate();
+            List<String> modelErrors = report.errors();
             if (!modelErrors.isEmpty()) {
+                double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                        SolverDiagnosticsService.buildFromModelValidation(modelErrors, report, elapsed);
                 return new GenerationResult(false, "Validation failed:\n • " + String.join("\n • ", modelErrors),
-                        null, null, null, null, null, null, null, null, null, 0.0);
+                        null, null, null, null, null, null, null, null, null, elapsed,
+                        null, null, null, diag);
             }
 
             // Step 2: Build SchoolConfig
             if (listener != null) listener.onProgress(2, 7, "Configuring dynamic academic parameters and periods...");
-            SchoolConfig config = manualModel.getStructureConfig();
+            config = manualModel.getStructureConfig();
 
             // Step 3: Reconcile / Convert to domain model
             if (listener != null) listener.onProgress(3, 7, "Reconciling atomic teaching allocations and teacher workloads...");
-            AllocationReconciler.ReconciliationResult recResult = manualModel.toReconciliationResult();
+            recResult = manualModel.toReconciliationResult();
 
             // Step 4: Pre-solve Axiom Validation
             if (listener != null) listener.onProgress(4, 7, "Checking scheduling feasibility axioms...");
             Files.createDirectories(Paths.get(config.getOutputDir()));
             IntermediateDataExporter.exportAll(recResult, config.getOutputDir());
-            List<InputValidator.ValidationCheckResult> inputChecks = InputValidator.validate(recResult, config);
+            inputChecks = InputValidator.validate(recResult, config);
             InputValidator.exportReport(inputChecks, config.getOutputDir() + "/input_validation_report.csv");
 
             long failedAxioms = inputChecks.stream().filter(c -> c.status().equals("FAIL")).count();
             if (failedAxioms > 0) {
-                return new GenerationResult(false, "Pre-solve feasibility check failed. Check input_validation_report.csv.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, 0.0);
+                double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                        SolverDiagnosticsService.buildFromInputValidation(inputChecks, recResult, config, elapsed);
+                return new GenerationResult(false, "Pre-solve feasibility check failed (" + failedAxioms + " blocking check(s)).",
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, elapsed,
+                        null, null, inputChecks, diag);
             }
 
             // Step 5: Solve CP-SAT Model
@@ -299,8 +373,12 @@ public class TimetableService {
             CpSatTimetableSolver.SolverResult solverResult = CpSatTimetableSolver.solve(recResult, config);
 
             if (solverResult.schedule() == null) {
+                SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                        "CP-SAT solver returned no schedule.", "UNKNOWN", solverResult.telemetry(), recResult, config, inputChecks, solverResult.solveTimeSeconds()
+                );
                 return new GenerationResult(false, "CP-SAT solver failed to find a feasible schedule within the time limit.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds());
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds(),
+                        solverResult.profiling(), solverResult.telemetry(), inputChecks, diag);
             }
 
             // Step 6: Post-Solve Validation
@@ -322,6 +400,10 @@ public class TimetableService {
             ExcelTimetableExporter.export(solverResult.schedule(), recResult, valResult, config, excelFile.getAbsolutePath());
             PdfTimetableExporter.exportAllClasses(solverResult.schedule(), recResult, config, pdfDir);
 
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildSuccessDiagnostics(
+                    solverResult, recResult, valResult, inputChecks, config
+            );
+
             if (listener != null) listener.onProgress(7, 7, "Timetable generation and PDF export completed successfully!");
 
             return new GenerationResult(
@@ -336,13 +418,35 @@ public class TimetableService {
                     studentCsv,
                     teacherCsv,
                     pdfDir,
-                    solverResult.solveTimeSeconds()
+                    solverResult.solveTimeSeconds(),
+                    solverResult.profiling(),
+                    solverResult.telemetry(),
+                    inputChecks,
+                    diag
             );
 
+        } catch (CpSatTimetableSolver.SolverFailedException sfe) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    sfe.getMessage(), sfe.getOutcomeClassification(), sfe.getTelemetry(),
+                    recResult, config, inputChecks, elapsed
+            );
+            return new GenerationResult(false, diag.summaryTitle() + ": " + diag.summaryExplanation(),
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    sfe.getProfiling(), sfe.getTelemetry(), inputChecks, diag);
         } catch (Exception e) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
             String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    errorMsg, "UNKNOWN", null, recResult, config, inputChecks, elapsed
+            );
             return new GenerationResult(false, "Timetable generation failed: " + errorMsg,
-                    null, null, null, null, null, null, null, null, null, 0.0);
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    null, null, inputChecks, diag);
         }
     }
 
