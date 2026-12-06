@@ -971,7 +971,14 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </p>
             {solveDiagnostics && solveDiagnostics.diagnostics.length > 0 && (
               <ul style={{ margin: '0.45rem 0 0', paddingLeft: '1.15rem', fontSize: '0.78rem' }}>
-                {solveDiagnostics.diagnostics.slice(0, 3).map((d, idx) => (
+                {[...solveDiagnostics.diagnostics]
+                  .sort(
+                    (a, b) =>
+                      (a.severity === 'ERROR' ? 0 : a.severity === 'WARNING' ? 1 : 2) -
+                      (b.severity === 'ERROR' ? 0 : b.severity === 'WARNING' ? 1 : 2)
+                  )
+                  .slice(0, 3)
+                  .map((d, idx) => (
                   <li key={idx} style={{ marginBottom: '0.2rem' }}>
                     <strong>[{d.constraintId}] {d.constraintName}:</strong> {d.explanation}
                     {d.suggestedAction ? ` (${d.suggestedAction})` : ''}

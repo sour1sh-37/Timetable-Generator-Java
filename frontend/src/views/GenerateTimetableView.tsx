@@ -610,7 +610,13 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
 
           {diagnostics && diagnostics.diagnostics.length > 0 && (
             <div className="solver-diagnostics-list">
-              {diagnostics.diagnostics.map((item, idx) => {
+              {[...diagnostics.diagnostics]
+                .sort(
+                  (a, b) =>
+                    (a.severity === 'ERROR' ? 0 : a.severity === 'WARNING' ? 1 : 2) -
+                    (b.severity === 'ERROR' ? 0 : b.severity === 'WARNING' ? 1 : 2)
+                )
+                .map((item, idx) => {
                 const isRuleItem = item.constraintId.startsWith('H') || item.constraintId === 'BELL';
                 return (
                   <div
