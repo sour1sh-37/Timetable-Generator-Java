@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Calendar,
   User,
@@ -27,7 +27,7 @@ import { Badge } from '../components/common/Badge';
 import { Card } from '../components/common/Card';
 import { LoadingSpinner, LoadingSkeleton } from '../components/common/LoadingSpinner';
 import { EmptyState } from '../components/common/EmptyState';
-import { TimetableApiClient } from '../api/client';
+import { ApiError, TimetableApiClient } from '../api/client';
 import type {
   ScheduleSummaryResponse,
   TimetableGrid,
@@ -36,7 +36,20 @@ import type {
   ScheduleValidationResult,
   ViolationDetailItem,
   ScheduleEditRequest,
+  EditPreview,
+  DestinationEvaluation,
+  SuggestionsResponse,
+  ReplacementSuggestion,
+  ExportStatus,
 } from '../api/types';
+import {
+  getPeriodNumber,
+  resolveClassIdFromList,
+  parseViolationTargets,
+  isCellHighlighted,
+  buildSlotKey,
+  type HighlightedSlotTarget,
+} from '../utils/studioUtils';
 import './studio.css';
 
 export interface TimetableStudioViewProps {
@@ -75,11 +88,17 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   // Loading & Diagnostics states
   const [isLoadingSummary, setIsLoadingSummary] = useState<boolean>(true);
   const [isLoadingGrid, setIsLoadingGrid] = useState<boolean>(false);
-  const [highlightedCell, setHighlightedCell] = useState<{ day: string; periodIndex: number } | null>(null);
+  const [highlightedCells, setHighlightedCells] = useState<HighlightedSlotTarget[]>([]);
+  const [violationContextBanner, setViolationContextBanner] = useState<{
+    constraintId: string;
+    title: string;
+    classIds: string[];
+    slots: HighlightedSlotTarget[];
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<'grid' | 'diagnostics'>('grid');
   const [folderOpenNotice, setFolderOpenNotice] = useState<string | null>(null);
 
-  // Manual Editing States (Batch 2)
+  // Manual & Smart Editing States (Phase 1)
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [selectedSourceSlot, setSelectedSourceSlot] = useState<{
     day: string;
@@ -99,23 +118,58 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     errors: string[];
     warnings: string[];
     qualityScore?: number;
+    preview?: EditPreview;
   } | null>(null);
+  const [destinationsMap, setDestinationsMap] = useState<Record<string, DestinationEvaluation>>({});
+  const [isLoadingDestinations, setIsLoadingDestinations] = useState<boolean>(false);
+  const [suggestionsOutcome, setSuggestionsOutcome] = useState<SuggestionsResponse | null>(null);
+  const [isLoadingSuggestions, setIsLoadingSuggestions] = useState<boolean>(false);
+  const [suggestionSubjectFilter, setSuggestionSubjectFilter] = useState<string>('');
+  const assistAbortRef = useRef<AbortController | null>(null);
+
   const [undoStack, setUndoStack] = useState<ScheduleEditRequest[]>([]);
   const [redoStack, setRedoStack] = useState<ScheduleEditRequest[]>([]);
   const [isApplyingEdit, setIsApplyingEdit] = useState<boolean>(false);
   const [editSuccessNotice, setEditSuccessNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
+  const [isSyncingExports, setIsSyncingExports] = useState<boolean>(false);
+
+  const showEditSuccessNotice = useCallback((message: string, durationMs = 7000) => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    setEditSuccessNotice(message);
+    noticeTimerRef.current = setTimeout(() => {
+      setEditSuccessNotice(null);
+      noticeTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
 
   // Clear slot selection when changing class or perspective
   useEffect(() => {
+    assistAbortRef.current?.abort();
     // oxlint-disable-next-line react/set-state-in-effect
     setSelectedSourceSlot(null);
     setSelectedTargetSlot(null);
     setEditValidation(null);
+    setDestinationsMap({});
+    setSuggestionsOutcome(null);
+    setSuggestionSubjectFilter('');
   }, [selectedClass, viewMode]);
 
   // Disable edit mode if switching to teacher perspective
   useEffect(() => {
     if (viewMode === 'teacher') {
+      assistAbortRef.current?.abort();
       // oxlint-disable-next-line react/set-state-in-effect
       setIsEditMode(false);
     }
@@ -129,12 +183,25 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       setSummary(sum);
 
       if (sum.available) {
-        if (sum.classes && sum.classes.length > 0 && !selectedClass) {
-          setSelectedClass(sum.classes[0]);
+        if (sum.classes && sum.classes.length > 0) {
+          const resolvedClass = resolveClassIdFromList(selectedClass, sum.classes);
+          if (!selectedClass || !resolvedClass) {
+            setSelectedClass(sum.classes[0]);
+          } else if (resolvedClass !== selectedClass) {
+            setSelectedClass(resolvedClass);
+          }
         }
         if (sum.teachers && sum.teachers.length > 0 && !selectedTeacher) {
           setSelectedTeacher(sum.teachers[0].code);
         }
+        setExportStatus({
+          available: true,
+          exportsSynced: Boolean(sum.exportsSynced ?? true),
+          syncing: Boolean(sum.exportSyncing ?? false),
+          currentRevision: sum.revision ?? 0,
+          exportedRevision: sum.exportsSynced ? (sum.revision ?? 0) : 0,
+          lastError: null,
+        });
       }
     } catch (e) {
       console.warn('Failed to fetch schedule summary:', e);
@@ -160,12 +227,11 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     }
   }, [client, summary, fetchSummary]);
 
-  // 3. Fetch Grid when entity changes
+  // 3. Fetch Grid when entity changes (do NOT clobber violation highlights set during navigation)
   const fetchGrid = useCallback(async () => {
     if (!summary?.available) return;
 
     setIsLoadingGrid(true);
-    setHighlightedCell(null);
     try {
       if (viewMode === 'class' && selectedClass) {
         const res = await client.getClassGrid(selectedClass);
@@ -246,50 +312,112 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     }
   };
 
-  // Navigate from diagnostic violation to cell
+  const handleSyncExports = async () => {
+    setIsSyncingExports(true);
+    try {
+      const res = await client.syncExports();
+      if (res.exportStatus) {
+        setExportStatus(res.exportStatus);
+      }
+      await fetchSummary();
+      showEditSuccessNotice('✓ All Excel, CSV, and PDF exports refreshed from the latest schedule.', 6000);
+    } catch (err: unknown) {
+      alert(`Failed to synchronize exports: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsSyncingExports(false);
+    }
+  };
+
+  // Navigate from diagnostic violation to exact class/teacher and slot(s)
   const handleNavigateToViolation = (v: ViolationDetailItem) => {
-    if (v.className) {
+    const nav = parseViolationTargets(
+      v,
+      summary?.classes ?? [],
+      summary?.teachers ?? []
+    );
+
+    if (nav.classIds.length > 0) {
       setViewMode('class');
-      setSelectedClass(v.className);
-    } else if (v.teacher) {
+      setSelectedClass(nav.classIds[0]);
+      setViolationContextBanner(
+        nav.classIds.length > 1
+          ? {
+              constraintId: v.constraintId,
+              title: v.constraintName,
+              classIds: nav.classIds,
+              slots: nav.slots,
+            }
+          : null
+      );
+    } else if (nav.teacherCodes.length > 0) {
       setViewMode('teacher');
-      setSelectedTeacher(v.teacher);
+      setSelectedTeacher(nav.teacherCodes[0]);
+      setViolationContextBanner(null);
+    } else {
+      setViolationContextBanner(null);
     }
 
-    // Try finding period index
-    let pIdx = -1;
-    if (v.period) {
-      const match = v.period.match(/\d+/);
-      if (match) pIdx = parseInt(match[0], 10);
-    }
-
-    setHighlightedCell({
-      day: v.day || '',
-      periodIndex: pIdx,
-    });
-
+    setHighlightedCells(nav.slots);
     setActiveTab('grid');
   };
 
-  // Manual Editing Slot Resolution & Operations (Batch 2)
-  const getPeriodNumber = (rowCells: TimetableCell[], cIdx: number): number | null => {
-    const recessCol = rowCells.findIndex((c) => c.isRecess);
-    if (recessCol === -1) return cIdx + 1;
-    if (cIdx < recessCol) return cIdx + 1;
-    if (cIdx === recessCol) return null;
-    return cIdx;
-  };
+  const loadSmartAssistForSource = useCallback(
+    async (dayUpper: string, period: number, subjectFilter: string) => {
+      if (!selectedClass) return;
+      assistAbortRef.current?.abort();
+      const controller = new AbortController();
+      assistAbortRef.current = controller;
 
+      setIsLoadingDestinations(true);
+      setIsLoadingSuggestions(true);
+      try {
+        const [destRes, suggRes] = await Promise.all([
+          client.evaluateEditDestinations(
+            { classId: selectedClass, source: { day: dayUpper, period } },
+            controller.signal
+          ),
+          client.getEditSuggestions(
+            {
+              classId: selectedClass,
+              source: { day: dayUpper, period },
+              preferredSubject: subjectFilter.trim() || undefined,
+              limit: 12,
+            },
+            controller.signal
+          ),
+        ]);
+
+        if (!controller.signal.aborted) {
+          const nextMap: Record<string, DestinationEvaluation> = {};
+          for (const d of destRes.destinations || []) {
+            nextMap[buildSlotKey(d.day, d.period)] = d;
+          }
+          setDestinationsMap(nextMap);
+          setSuggestionsOutcome(suggRes);
+        }
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        console.warn('Smart editor analysis failed:', err);
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingDestinations(false);
+          setIsLoadingSuggestions(false);
+        }
+      }
+    },
+    [client, selectedClass]
+  );
+
+  // Manual Editing Slot Resolution & Operations
   const handleCellClick = async (dayLabel: string, cIdx: number, cell: TimetableCell, rowCells: TimetableCell[]) => {
-    if (!isEditMode || viewMode !== 'class') return;
-    if (cell.isRecess) return;
+    if (!isEditMode || viewMode !== 'class' || !currentGrid) return;
 
-    const period = getPeriodNumber(rowCells, cIdx);
+    const period = getPeriodNumber(rowCells, cIdx, currentGrid.headers, summary?.dailyPeriods, dayLabel);
     if (period === null) return;
 
     const dayUpper = dayLabel.trim().toUpperCase();
 
-    // If no source slot selected yet: select source
+    // If no source slot selected yet: select source & load destination map + ranked suggestions
     if (!selectedSourceSlot) {
       setSelectedSourceSlot({
         day: dayUpper,
@@ -299,18 +427,24 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       });
       setSelectedTargetSlot(null);
       setEditValidation(null);
+      setDestinationsMap({});
+      setSuggestionsOutcome(null);
+      await loadSmartAssistForSource(dayUpper, period, suggestionSubjectFilter);
       return;
     }
 
     // If clicked on the exact same slot: deselect it
     if (selectedSourceSlot.day === dayUpper && selectedSourceSlot.period === period) {
+      assistAbortRef.current?.abort();
       setSelectedSourceSlot(null);
       setSelectedTargetSlot(null);
       setEditValidation(null);
+      setDestinationsMap({});
+      setSuggestionsOutcome(null);
       return;
     }
 
-    // Otherwise, select as target slot and trigger backend constraint validation
+    // Otherwise, select as target slot and trigger backend constraint validation + preview
     const target = {
       day: dayUpper,
       period,
@@ -325,6 +459,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         classId: selectedClass,
         source: { day: selectedSourceSlot.day, period: selectedSourceSlot.period },
         target: { day: target.day, period: target.period },
+        operation: selectedSourceSlot.cell.isFree || target.cell.isFree ? 'MOVE' : 'SWAP',
       });
 
       setEditValidation({
@@ -333,6 +468,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         errors: res.errors || [],
         warnings: res.warnings || [],
         qualityScore: res.qualityScore,
+        preview: res.preview,
       });
     } catch (err: unknown) {
       setEditValidation({
@@ -344,10 +480,64 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     }
   };
 
+  const handleSelectSuggestion = (sugg: ReplacementSuggestion) => {
+    if (!currentGrid || !selectedSourceSlot) return;
+
+    const targetRowIdx = currentGrid.rowLabels.findIndex(
+      (r) => r.trim().toUpperCase() === sugg.targetLocation.day.trim().toUpperCase()
+    );
+    const matchingCell: TimetableCell =
+      targetRowIdx >= 0
+        ? (currentGrid.cells[targetRowIdx] || []).find((_cell, idx) => {
+            const p = getPeriodNumber(
+              currentGrid.cells[targetRowIdx] || [],
+              idx,
+              currentGrid.headers,
+              summary?.dailyPeriods,
+              currentGrid.rowLabels[targetRowIdx]
+            );
+            return p === sugg.targetLocation.period;
+          }) || {
+            mainText: sugg.proposedAssignmentAtSource.subject,
+            subText: sugg.proposedAssignmentAtSource.teacherCode,
+            fullText: sugg.proposedAssignmentAtSource.subject,
+            isRecess: false,
+            isFree: sugg.proposedAssignmentAtSource.isFree,
+            category: 'CORE_ACADEMIC',
+          }
+        : {
+            mainText: sugg.proposedAssignmentAtSource.subject,
+            subText: sugg.proposedAssignmentAtSource.teacherCode,
+            fullText: sugg.proposedAssignmentAtSource.subject,
+            isRecess: false,
+            isFree: sugg.proposedAssignmentAtSource.isFree,
+            category: 'CORE_ACADEMIC',
+          };
+
+    setSelectedTargetSlot({
+      day: sugg.targetLocation.day.toUpperCase(),
+      period: sugg.targetLocation.period,
+      label: `${sugg.targetLocation.day} Period ${sugg.targetLocation.period} (${matchingCell.mainText})`,
+      cell: matchingCell,
+    });
+
+    setEditValidation({
+      isValid: sugg.isValid,
+      checking: false,
+      errors: [],
+      warnings: sugg.warnings || [],
+      qualityScore: sugg.qualityAfter,
+      preview: sugg.preview,
+    });
+  };
+
   const handleCancelSelection = () => {
+    assistAbortRef.current?.abort();
     setSelectedSourceSlot(null);
     setSelectedTargetSlot(null);
     setEditValidation(null);
+    setDestinationsMap({});
+    setSuggestionsOutcome(null);
   };
 
   const handleApplySwap = async () => {
@@ -355,33 +545,62 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
     setIsApplyingEdit(true);
     try {
+      const op: 'SWAP' | 'MOVE' =
+        selectedSourceSlot.cell.isFree || selectedTargetSlot.cell.isFree ? 'MOVE' : 'SWAP';
       const req: ScheduleEditRequest = {
         classId: selectedClass,
         source: { day: selectedSourceSlot.day, period: selectedSourceSlot.period },
         target: { day: selectedTargetSlot.day, period: selectedTargetSlot.period },
+        operation: op,
+        expectedRevision: summary?.revision,
       };
 
       const res = await client.applyScheduleEdit(req);
       if (res.status === 'SUCCESS') {
         // Record inverted action for Undo
-        setUndoStack((prev) => [...prev, { classId: selectedClass, source: req.target, target: req.source }]);
+        setUndoStack((prev) => [
+          ...prev,
+          { classId: selectedClass, source: req.target, target: req.source, operation: op },
+        ]);
         setRedoStack([]);
 
-        setEditSuccessNotice(
-          `✓ Successfully swapped ${selectedSourceSlot.day} P${selectedSourceSlot.period} and ${selectedTargetSlot.day} P${selectedTargetSlot.period}. Synchronized across all export files.`
-        );
-        setTimeout(() => setEditSuccessNotice(null), 6000);
+        setExportStatus((prev) => ({
+          available: true,
+          exportsSynced: Boolean(res.exportsSynced),
+          syncing: Boolean(res.exportsPending),
+          currentRevision: res.revision ?? (prev?.currentRevision ?? 0) + 1,
+          exportedRevision: res.exportsSynced ? (res.revision ?? 0) : (prev?.exportedRevision ?? 0),
+          lastError: null,
+        }));
+
+        const appliedSrcDay = selectedSourceSlot.day;
+        const appliedSrcPeriod = selectedSourceSlot.period;
+        const appliedTgtDay = selectedTargetSlot.day;
+        const appliedTgtPeriod = selectedTargetSlot.period;
 
         handleCancelSelection();
 
         await fetchGrid();
         await fetchSummary();
         await fetchValidation();
+
+        showEditSuccessNotice(
+          `✓ Applied edit (${appliedSrcDay} P${appliedSrcPeriod} ↔ ${appliedTgtDay} P${appliedTgtPeriod}, Rev ${res.revision ?? 'updated'}). Background export refresh queued.`,
+          7000
+        );
       } else {
         alert(`Failed to apply edit: ${res.error || 'Unknown error'}`);
       }
     } catch (err: unknown) {
-      alert(`Failed to apply edit: ${err instanceof Error ? err.message : String(err)}`);
+      if (err instanceof ApiError && err.statusCode === 409) {
+        alert(`Edit conflict detected: ${err.message}. Refreshing latest schedule so you can re-validate.`);
+        handleCancelSelection();
+        await fetchSummary();
+        await fetchGrid();
+        await fetchValidation();
+      } else {
+        alert(`Failed to apply edit: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
       setIsApplyingEdit(false);
     }
@@ -392,19 +611,29 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     const lastAction = undoStack[undoStack.length - 1];
     setIsApplyingEdit(true);
     try {
-      const res = await client.applyScheduleEdit(lastAction);
+      const res = await client.applyScheduleEdit({
+        ...lastAction,
+        expectedRevision: summary?.revision,
+      });
       if (res.status === 'SUCCESS') {
         setUndoStack((prev) => prev.slice(0, prev.length - 1));
         setRedoStack((prev) => [
           ...prev,
-          { classId: lastAction.classId, source: lastAction.target, target: lastAction.source },
+          {
+            classId: lastAction.classId,
+            source: lastAction.target,
+            target: lastAction.source,
+            operation: lastAction.operation,
+          },
         ]);
-        setEditSuccessNotice('✓ Undo applied: Slot positions reverted and exported files refreshed.');
-        setTimeout(() => setEditSuccessNotice(null), 5000);
         handleCancelSelection();
         await fetchGrid();
         await fetchSummary();
         await fetchValidation();
+        showEditSuccessNotice(
+          `✓ Undo applied (Rev ${res.revision ?? 'updated'}): Slot positions reverted. Background export refresh queued.`,
+          7000
+        );
       }
     } catch (err) {
       console.error('Undo failed:', err);
@@ -418,19 +647,29 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     const nextAction = redoStack[redoStack.length - 1];
     setIsApplyingEdit(true);
     try {
-      const res = await client.applyScheduleEdit(nextAction);
+      const res = await client.applyScheduleEdit({
+        ...nextAction,
+        expectedRevision: summary?.revision,
+      });
       if (res.status === 'SUCCESS') {
         setRedoStack((prev) => prev.slice(0, prev.length - 1));
         setUndoStack((prev) => [
           ...prev,
-          { classId: nextAction.classId, source: nextAction.target, target: nextAction.source },
+          {
+            classId: nextAction.classId,
+            source: nextAction.target,
+            target: nextAction.source,
+            operation: nextAction.operation,
+          },
         ]);
-        setEditSuccessNotice('✓ Redo applied: Slot positions reapplied and exported files refreshed.');
-        setTimeout(() => setEditSuccessNotice(null), 5000);
         handleCancelSelection();
         await fetchGrid();
         await fetchSummary();
         await fetchValidation();
+        showEditSuccessNotice(
+          `✓ Redo applied (Rev ${res.revision ?? 'updated'}): Slot positions reapplied. Background export refresh queued.`,
+          7000
+        );
       }
     } catch (err) {
       console.error('Redo failed:', err);
@@ -450,13 +689,21 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           <div className="view-mode-toggle">
             <button
               className={`view-mode-btn ${viewMode === 'class' ? 'is-active' : ''}`}
-              onClick={() => setViewMode('class')}
+              onClick={() => {
+                setViewMode('class');
+                setHighlightedCells([]);
+                setViolationContextBanner(null);
+              }}
             >
               <Users size={14} /> Class Timetable
             </button>
             <button
               className={`view-mode-btn ${viewMode === 'teacher' ? 'is-active' : ''}`}
-              onClick={() => setViewMode('teacher')}
+              onClick={() => {
+                setViewMode('teacher');
+                setHighlightedCells([]);
+                setViolationContextBanner(null);
+              }}
             >
               <User size={14} /> Faculty Timetable
             </button>
@@ -472,7 +719,11 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               {viewMode === 'class' ? (
                 <select
                   value={selectedClass}
-                  onChange={(e) => setSelectedClass(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedClass(e.target.value);
+                    setHighlightedCells([]);
+                    setViolationContextBanner(null);
+                  }}
                   className="studio-select"
                   aria-label="Select Class"
                 >
@@ -480,12 +731,16 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                     <option key={c} value={c}>
                       Class {c}
                     </option>
-                  )) ?? <option value="5-A">Class 5-A</option>}
+                  )) ?? <option value="VA">Class V/A</option>}
                 </select>
               ) : (
                 <select
                   value={selectedTeacher}
-                  onChange={(e) => setSelectedTeacher(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedTeacher(e.target.value);
+                    setHighlightedCells([]);
+                    setViolationContextBanner(null);
+                  }}
                   className="studio-select"
                   aria-label="Select Teacher"
                 >
@@ -673,20 +928,47 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
           {/* Edit success synchronization notice */}
           {editSuccessNotice && (
-            <div className="validation-alert-banner is-pass" style={{ marginBottom: '1rem' }}>
-              <CheckCircle2 size={18} className="text-jade" />
-              <span>{editSuccessNotice}</span>
+            <div
+              className="validation-alert-banner is-pass"
+              role="status"
+              data-testid="edit-success-notice"
+              style={{ marginBottom: '1rem', justifyContent: 'space-between' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <CheckCircle2 size={18} className="text-jade" />
+                <span>{editSuccessNotice}</span>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => setEditSuccessNotice(null)}>
+                <X size={14} />
+              </Button>
             </div>
           )}
 
           {/* Edit Mode Instruction Bar */}
           {isEditMode && (
             <div className="edit-mode-bar">
-              <div className="edit-mode-bar__info">
-                <Info size={16} className="text-gold" />
-                <span>
-                  <strong>Interactive Schedule Editing:</strong> Click an instructional cell to pick as slot 1, then click another cell to test swap feasibility against H1–H10 axioms. Applied edits immediately persist to disk exports; Undo/Redo is active for the current editing session.
-                </span>
+              <div className="edit-mode-bar__info" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '0.25rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <Info size={16} className="text-gold" />
+                  <span>
+                    <strong>Smart Schedule Editing:</strong> Select an instructional or free period as Slot 1 to inspect valid destinations, conflict warnings, and ranked suggestions. Changes are previewed before committing.
+                  </span>
+                </div>
+                {selectedSourceSlot && (
+                  <div className="dest-legend-row">
+                    <span>Destination Highlights:</span>
+                    <span className="dest-legend-chip">
+                      <span className="dest-swatch is-valid" /> Valid
+                    </span>
+                    <span className="dest-legend-chip">
+                      <span className="dest-swatch is-warning" /> Warning / Penalty
+                    </span>
+                    <span className="dest-legend-chip">
+                      <span className="dest-swatch is-invalid" /> Blocked (Hard Conflict)
+                    </span>
+                    {isLoadingDestinations && <LoadingSpinner size="sm" />}
+                  </div>
+                )}
               </div>
               <div className="edit-mode-bar__actions">
                 {undoStack.length > 0 && (
@@ -703,87 +985,371 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </div>
           )}
 
-          {/* Slot 1 Selection Prompt */}
-          {isEditMode && selectedSourceSlot && !selectedTargetSlot && (
-            <div className="validation-alert-banner" style={{ marginBottom: '1rem', borderColor: 'var(--color-gold)' }}>
-              <Info size={16} className="text-gold" />
-              <span>
-                Slot 1 selected: <strong>{selectedSourceSlot.label}</strong>. Now click another slot in this timetable to swap or move.
-              </span>
-              <Button variant="ghost" size="sm" onClick={handleCancelSelection} style={{ marginLeft: 'auto' }}>
-                Cancel
+          {/* Multi-Class Diagnostic Navigation Banner */}
+          {violationContextBanner && (
+            <div className="validation-alert-banner is-warning" style={{ margin: '0.5rem 1.25rem' }}>
+              <AlertTriangle size={16} className="text-gold" />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', flex: 1 }}>
+                <span>
+                  <strong>{violationContextBanner.constraintId} ({violationContextBanner.title}):</strong> Conflict spans multiple classes — inspect:
+                </span>
+                {violationContextBanner.classIds.map((cid) => (
+                  <Button
+                    key={cid}
+                    variant={selectedClass === cid ? 'primary' : 'outline'}
+                    size="sm"
+                    onClick={() => {
+                      setSelectedClass(cid);
+                      setHighlightedCells(violationContextBanner.slots);
+                    }}
+                  >
+                    Class {cid}
+                  </Button>
+                ))}
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setViolationContextBanner(null);
+                  setHighlightedCells([]);
+                }}
+              >
+                <X size={14} />
               </Button>
             </div>
           )}
 
-          {/* Swap Validation Review Card */}
+          {/* Slot 1 Selection Prompt + Smart Replacement Suggestions */}
+          {isEditMode && selectedSourceSlot && !selectedTargetSlot && (
+            <>
+              <div className="validation-alert-banner" style={{ margin: '0.5rem 1.25rem', borderColor: 'var(--color-gold)' }}>
+                <Info size={16} className="text-gold" />
+                <span>
+                  Slot 1 selected: <strong>{selectedSourceSlot.label}</strong>. Click any highlighted grid slot or choose a ranked suggestion below to preview before applying.
+                </span>
+                <Button variant="ghost" size="sm" onClick={handleCancelSelection} style={{ marginLeft: 'auto' }}>
+                  Cancel
+                </Button>
+              </div>
+
+              <div className="suggestions-panel">
+                <div className="suggestions-panel__header">
+                  <div className="suggestions-panel__title">
+                    <Sparkles size={15} className="text-gold" />
+                    <span>Smart Replacement Suggestions</span>
+                    {suggestionsOutcome && (
+                      <Badge variant="jade" size="sm">
+                        {suggestionsOutcome.totalValidCount} Valid / {suggestionsOutcome.totalEvaluatedCount} Evaluated
+                      </Badge>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      value={suggestionSubjectFilter}
+                      onChange={(e) => setSuggestionSubjectFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && selectedSourceSlot) {
+                          loadSmartAssistForSource(selectedSourceSlot.day, selectedSourceSlot.period, suggestionSubjectFilter);
+                        }
+                      }}
+                      placeholder="Filter by subject (e.g. ENGLISH)"
+                      className="suggestions-filter-input"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        if (selectedSourceSlot) {
+                          loadSmartAssistForSource(selectedSourceSlot.day, selectedSourceSlot.period, suggestionSubjectFilter);
+                        }
+                      }}
+                      isLoading={isLoadingSuggestions}
+                    >
+                      Refresh
+                    </Button>
+                  </div>
+                </div>
+
+                {suggestionsOutcome && Object.keys(suggestionsOutcome.rejectedCountsByRule || {}).length > 0 && (
+                  <div style={{ fontSize: '0.73rem', color: 'var(--color-text-tertiary)' }}>
+                    Hard-constraint filters excluded conflicting moves (
+                    {Object.entries(suggestionsOutcome.rejectedCountsByRule)
+                      .map(([rule, cnt]) => `${rule}: ${cnt}`)
+                      .join(', ')}
+                    ).
+                  </div>
+                )}
+
+                {isLoadingSuggestions ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem' }}>
+                    <LoadingSpinner size="sm" />
+                    <span>Evaluating hard constraints H1–H10 and soft objectives S1–S6...</span>
+                  </div>
+                ) : suggestionsOutcome && suggestionsOutcome.suggestions.length > 0 ? (
+                  <div className="suggestions-list">
+                    {suggestionsOutcome.suggestions.map((s) => (
+                      <button
+                        type="button"
+                        key={`${s.targetLocation.day}-${s.targetLocation.period}`}
+                        className="suggestion-card"
+                        onClick={() => handleSelectSuggestion(s)}
+                      >
+                        <div className="suggestion-card__top">
+                          <strong>
+                            #{s.rank} • {s.proposedAssignmentAtSource.isFree ? 'Free Period' : s.proposedAssignmentAtSource.subject}
+                            {s.proposedAssignmentAtSource.teacherCode ? ` (${s.proposedAssignmentAtSource.teacherCode})` : ''}
+                          </strong>
+                          <Badge
+                            variant={s.softPenaltyDelta <= 0 ? 'jade' : 'gold'}
+                            size="sm"
+                          >
+                            {s.softPenaltyDelta === 0
+                              ? 'Neutral'
+                              : s.softPenaltyDelta < 0
+                              ? `Improves (${s.qualityDelta >= 0 ? `+${s.qualityDelta.toFixed(1)}` : s.qualityDelta.toFixed(1)})`
+                              : `+${s.softPenaltyDelta} Penalty`}
+                          </Badge>
+                        </div>
+                        <div className="suggestion-card__meta">
+                          {s.operation === 'MOVE' ? 'Move' : 'Swap'} with <strong>{s.targetLocation.day} P{s.targetLocation.period}</strong>
+                          {s.targetLocation.timing ? ` (${s.targetLocation.timing})` : ''}
+                          {s.newWarnings.length > 0 && ` • ${s.newWarnings.length} new warning(s)`}
+                        </div>
+                        {s.reasons[0] && (
+                          <div className="suggestion-card__reason">{s.reasons[0]}</div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '0.76rem', color: 'var(--color-text-tertiary)' }}>
+                    {suggestionsOutcome?.contextNotes?.join(' ') ||
+                      'No feasible replacement suggestions match all H1–H10 constraints for this slot.'}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Swap / Move Before-and-After Validation Preview Card */}
           {isEditMode && selectedSourceSlot && selectedTargetSlot && (
             <div className="swap-preview-card">
               <div className="swap-preview-header">
                 <div className="swap-preview-title">
                   <ArrowLeftRight size={16} className="text-terracotta" />
-                  <span>Interactive Swap Validation Review</span>
+                  <span>Before &amp; After Edit Preview</span>
                 </div>
                 <Button variant="ghost" size="sm" onClick={handleCancelSelection}>
                   <X size={14} />
                 </Button>
               </div>
 
-              <div className="swap-slots-comparison">
-                <div className="swap-slot-box">
-                  <span className="swap-slot-label">Slot 1</span>
-                  <span className="swap-slot-time">{selectedSourceSlot.day} • Period {selectedSourceSlot.period}</span>
-                  <span className="swap-slot-detail">
-                    <strong>{selectedSourceSlot.cell.mainText}</strong> {selectedSourceSlot.cell.subText && `(${selectedSourceSlot.cell.subText})`}
-                  </span>
-                </div>
+              {editValidation?.preview ? (
+                <>
+                  <div className="swap-preview-diff-grid">
+                    {editValidation.preview.affectedEntries.map((entry, idx) => (
+                      <div key={idx} className="swap-diff-card">
+                        <div className="swap-diff-card__header">
+                          <span>{entry.day} • Period {entry.period}</span>
+                          {entry.timing && <span style={{ fontWeight: 400 }}>{entry.timing}</span>}
+                        </div>
+                        <div className="swap-diff-flow">
+                          <span className="swap-diff-before">
+                            Before: {entry.before.isFree ? 'FREE' : `${entry.before.subject} (${entry.before.teacherCode})`}
+                          </span>
+                          <span className="swap-diff-after">
+                            After: {entry.after.isFree ? 'FREE' : `${entry.after.subject} (${entry.after.teacherCode})`}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
 
-                <div className="swap-icon-divider">
-                  <ArrowLeftRight size={20} />
-                </div>
+                  <div className="swap-impact-metrics">
+                    <span>
+                      <strong>Quality:</strong> {editValidation.preview.qualityBefore.toFixed(1)} → {editValidation.preview.qualityAfter.toFixed(1)}{' '}
+                      ({editValidation.preview.qualityDelta >= 0 ? '+' : ''}{editValidation.preview.qualityDelta.toFixed(1)})
+                    </span>
+                    <span>•</span>
+                    <span>
+                      <strong>Soft Penalty Δ:</strong>{' '}
+                      {editValidation.preview.softPenaltyDelta > 0 ? '+' : ''}
+                      {editValidation.preview.softPenaltyDelta}
+                    </span>
+                    {editValidation.preview.affectedTeachers.length > 0 && (
+                      <>
+                        <span>•</span>
+                        <span>
+                          <strong>Teachers Touched:</strong>{' '}
+                          {editValidation.preview.affectedTeachers.map((t) => t.teacherCode).join(', ')}
+                        </span>
+                      </>
+                    )}
+                  </div>
 
-                <div className="swap-slot-box">
-                  <span className="swap-slot-label">Slot 2</span>
-                  <span className="swap-slot-time">{selectedTargetSlot.day} • Period {selectedTargetSlot.period}</span>
-                  <span className="swap-slot-detail">
-                    <strong>{selectedTargetSlot.cell.mainText}</strong> {selectedTargetSlot.cell.subText && `(${selectedTargetSlot.cell.subText})`}
-                  </span>
+                  {/* S1-S6 Soft Objective Impact Breakdown */}
+                  {editValidation.preview.softObjectiveImpacts &&
+                    editValidation.preview.softObjectiveImpacts.length > 0 && (
+                      <div className="soft-impacts-panel">
+                        <div className="soft-impacts-panel__header">
+                          <strong>Soft Objectives Breakdown (S1–S6)</strong>
+                          <span>Evaluated metrics drive Δ; unimplemented advisory stubs (S3, S5, S6) are excluded.</span>
+                        </div>
+                        <div className="soft-impacts-grid">
+                          {editValidation.preview.softObjectiveImpacts.map((imp) => {
+                            let statusLabel = 'Not Evaluated (Stub)';
+                            let statusClass = 'is-unevaluated';
+                            if (imp.evaluated) {
+                              if (imp.penaltyDelta > 0) {
+                                statusLabel = `+${imp.penaltyDelta} Penalty`;
+                                statusClass = 'is-violated';
+                              } else if (imp.penaltyDelta < 0) {
+                                statusLabel = `${imp.penaltyDelta} Improved`;
+                                statusClass = 'is-improved';
+                              } else {
+                                statusLabel = `Evaluated (0 Δ • ${imp.penaltyAfter} pen)`;
+                                statusClass = 'is-evaluated';
+                              }
+                            }
+                            return (
+                              <div key={imp.constraintId} className={`soft-impact-row ${statusClass}`} title={imp.note}>
+                                <div className="soft-impact-row__main">
+                                  <code>{imp.constraintId}</code>
+                                  <span>{imp.name}</span>
+                                </div>
+                                <span className={`soft-impact-badge ${statusClass}`}>{statusLabel}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                </>
+              ) : (
+                <div className="swap-slots-comparison">
+                  <div className="swap-slot-box">
+                    <span className="swap-slot-label">Slot 1</span>
+                    <span className="swap-slot-time">{selectedSourceSlot.day} • Period {selectedSourceSlot.period}</span>
+                    <span className="swap-slot-detail">
+                      <strong>{selectedSourceSlot.cell.mainText}</strong> {selectedSourceSlot.cell.subText && `(${selectedSourceSlot.cell.subText})`}
+                    </span>
+                  </div>
+
+                  <div className="swap-icon-divider">
+                    <ArrowLeftRight size={20} />
+                  </div>
+
+                  <div className="swap-slot-box">
+                    <span className="swap-slot-label">Slot 2</span>
+                    <span className="swap-slot-time">{selectedTargetSlot.day} • Period {selectedTargetSlot.period}</span>
+                    <span className="swap-slot-detail">
+                      <strong>{selectedTargetSlot.cell.mainText}</strong> {selectedTargetSlot.cell.subText && `(${selectedTargetSlot.cell.subText})`}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {editValidation && (
-                <div className={`swap-validation-result ${editValidation.checking ? '' : editValidation.isValid ? 'is-valid' : 'is-invalid'}`}>
-                  {editValidation.checking ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <LoadingSpinner size="sm" />
-                      <span>Checking OR-Tools CP-SAT H1–H10 hard constraints...</span>
-                    </div>
-                  ) : editValidation.isValid ? (
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600 }}>
-                        <Check size={16} className="text-jade" />
-                        <span>Hard Constraints Passed: Swap is mathematically and pedagogically feasible.</span>
+                <>
+                  <div className={`swap-validation-result ${editValidation.checking ? '' : editValidation.isValid ? 'is-valid' : 'is-invalid'}`}>
+                    {editValidation.checking ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <LoadingSpinner size="sm" />
+                        <span>Checking OR-Tools CP-SAT H1–H10 hard constraints...</span>
                       </div>
-                      {editValidation.qualityScore !== undefined && (
-                        <div style={{ marginTop: '0.25rem', fontSize: '0.75rem', opacity: 0.9 }}>
-                          Projected Schedule Quality Index: {editValidation.qualityScore.toFixed(1)} / 100
+                    ) : editValidation.isValid ? (
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600 }}>
+                          <Check size={16} className="text-jade" />
+                          <span>Hard Constraints Passed: Proposed edit satisfies all H1–H10 rules.</span>
                         </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
-                        <AlertTriangle size={16} className="text-crimson" />
-                        <span>Hard Constraint Violation: Swap violates axioms and cannot be applied.</span>
+                        {editValidation.qualityScore !== undefined && (
+                          <div style={{ marginTop: '0.25rem', fontSize: '0.75rem', opacity: 0.9 }}>
+                            Projected Schedule Quality Index: {editValidation.qualityScore.toFixed(1)} / 100
+                          </div>
+                        )}
                       </div>
-                      <ul className="swap-violation-list">
-                        {editValidation.errors.map((err, i) => (
-                          <li key={i}>{err}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
+                    ) : (
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
+                          <AlertTriangle size={16} className="text-crimson" />
+                          <span>Hard Constraint Violation: Edit cannot be applied.</span>
+                        </div>
+                        <ul className="swap-violation-list">
+                          {editValidation.errors.map((err, i) => (
+                            <li key={i}>{err}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Newly Introduced Soft Warnings Attributable to This Edit */}
+                  {!editValidation.checking &&
+                    ((editValidation.preview?.newWarnings && editValidation.preview.newWarnings.length > 0) ||
+                      (!editValidation.preview && editValidation.warnings && editValidation.warnings.length > 0)) && (
+                      <div className="swap-validation-warnings">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
+                          <AlertTriangle size={15} className="text-gold" />
+                          <span>
+                            New Edit Warnings (
+                            {editValidation.preview?.newWarnings?.length ?? editValidation.warnings.length})
+                          </span>
+                        </div>
+                        <ul className="swap-violation-list">
+                          {(editValidation.preview?.newWarnings ?? editValidation.warnings)
+                            .slice(0, 6)
+                            .map((warn, i) => (
+                              <li key={i}>{warn}</li>
+                            ))}
+                        </ul>
+                      </div>
+                    )}
+
+                  {/* Resolved Soft Warnings Summary */}
+                  {!editValidation.checking &&
+                    editValidation.preview?.resolvedWarnings &&
+                    editValidation.preview.resolvedWarnings.length > 0 && (
+                      <div className="swap-resolved-warnings">
+                        <Check size={15} className="text-jade" />
+                        <span>
+                          Resolves {editValidation.preview.resolvedWarnings.length} existing soft warning(s) involving affected slots.
+                        </span>
+                      </div>
+                    )}
+
+                  {/* Relevant Pre-Existing Warnings (Informational — not introduced by edit) */}
+                  {!editValidation.checking &&
+                    editValidation.preview &&
+                    ((editValidation.preview.relevantExistingWarnings &&
+                      editValidation.preview.relevantExistingWarnings.length > 0) ||
+                      (editValidation.preview.otherExistingWarningsCount ?? 0) > 0) && (
+                      <details className="swap-existing-warnings">
+                        <summary>
+                          <Info size={14} />
+                          <span>
+                            Pre-Existing Warnings (Not Introduced by This Edit):{' '}
+                            {editValidation.preview.relevantExistingWarnings?.length ?? 0} involving{' '}
+                            {editValidation.preview.classDisplayName || 'this class'}/touched teachers
+                            {(editValidation.preview.otherExistingWarningsCount ?? 0) > 0
+                              ? ` • ${editValidation.preview.otherExistingWarningsCount} unrelated across other classes`
+                              : ''}
+                          </span>
+                        </summary>
+                        {editValidation.preview.relevantExistingWarnings &&
+                          editValidation.preview.relevantExistingWarnings.length > 0 && (
+                            <ul className="swap-violation-list">
+                              {editValidation.preview.relevantExistingWarnings.slice(0, 6).map((warn, i) => (
+                                <li key={i}>{warn}</li>
+                              ))}
+                            </ul>
+                          )}
+                      </details>
+                    )}
+                </>
               )}
 
               <div className="swap-preview-actions">
@@ -798,7 +1364,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   disabled={!editValidation?.isValid || editValidation?.checking || isApplyingEdit}
                   isLoading={isApplyingEdit}
                 >
-                  Apply Swap & Sync Exports
+                  Confirm & Apply Edit
                 </Button>
               </div>
             </div>
@@ -837,11 +1403,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                         {rowCells.map((cell, cIdx) => {
                           const isRecess = cell.isRecess;
                           const isFree = cell.isFree;
-                          const isHighlighted =
-                            highlightedCell &&
-                            highlightedCell.day.toLowerCase() === dayLabel.toLowerCase();
+                          const periodNum = getPeriodNumber(
+                            rowCells,
+                            cIdx,
+                            currentGrid.headers,
+                            summary?.dailyPeriods,
+                            dayLabel
+                          );
+                          const isHighlighted = isCellHighlighted(highlightedCells, dayLabel, periodNum);
 
-                          const periodNum = getPeriodNumber(rowCells, cIdx);
                           const dayUpper = dayLabel.trim().toUpperCase();
                           const isSource =
                             selectedSourceSlot !== null &&
@@ -853,6 +1423,37 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                             selectedTargetSlot.period === periodNum;
 
                           const isEditable = isEditMode && viewMode === 'class' && !isRecess && periodNum !== null;
+                          const destEval =
+                            isEditMode &&
+                            selectedSourceSlot !== null &&
+                            !isSource &&
+                            !isTarget &&
+                            periodNum !== null
+                              ? destinationsMap[buildSlotKey(dayUpper, periodNum)]
+                              : undefined;
+
+                          let destClass = '';
+                          let destPillText: string | null = null;
+                          let destPillKind = '';
+                          if (destEval) {
+                            if (destEval.classification === 'VALID') {
+                              destClass = 'is-dest-valid';
+                              destPillKind = 'is-valid';
+                              destPillText = destEval.softPenaltyDelta < 0 ? `Valid (${destEval.qualityDelta >= 0 ? `+${destEval.qualityDelta.toFixed(1)}` : destEval.qualityDelta.toFixed(1)})` : 'Valid';
+                            } else if (destEval.classification === 'VALID_WITH_WARNING') {
+                              destClass = 'is-dest-warning';
+                              destPillKind = 'is-warning';
+                              destPillText = 'Warning';
+                            } else if (destEval.classification === 'VALID_WITH_PENALTY') {
+                              destClass = 'is-dest-penalty';
+                              destPillKind = 'is-penalty';
+                              destPillText = `+${destEval.softPenaltyDelta} Pen`;
+                            } else if (destEval.classification === 'INVALID') {
+                              destClass = 'is-dest-invalid';
+                              destPillKind = 'is-invalid';
+                              destPillText = 'Conflict';
+                            }
+                          }
 
                           let catClass = 'cell--core';
                           if (isRecess) catClass = 'cell--recess';
@@ -861,6 +1462,12 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           else if (cell.category === 'SPECIAL_CURRICULAR') catClass = 'cell--special';
                           else if (cell.category === 'LAB') catClass = 'cell--lab';
 
+                          const tooltipText = destEval
+                            ? `${cell.fullText}\n${destEval.summaryReason}`
+                            : isEditable
+                            ? `${cell.fullText}\n(Click to select for swap/move)`
+                            : cell.fullText;
+
                           return (
                             <td key={cIdx}>
                               <div
@@ -868,16 +1475,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                                   isEditable ? 'is-editable' : ''
                                 } ${isRecess ? 'is-recess-locked' : ''} ${isSource ? 'is-source-selected' : ''} ${
                                   isTarget ? 'is-target-selected' : ''
-                                }`}
-                                title={
-                                  isEditable
-                                    ? `${cell.fullText}\n(Click to select for swap/move)`
-                                    : cell.fullText
-                                }
+                                } ${destClass}`}
+                                title={tooltipText}
                                 onClick={() => handleCellClick(dayLabel, cIdx, cell, rowCells)}
                               >
                                 <span className="cell-main">{cell.mainText}</span>
                                 {cell.subText && <span className="cell-sub">{cell.subText}</span>}
+                                {destPillText && (
+                                  <span className={`cell-dest-pill ${destPillKind}`}>{destPillText}</span>
+                                )}
                               </div>
                             </td>
                           );
@@ -964,8 +1570,21 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                       </Badge>
                     </td>
                     <td>
-                      <Badge variant={chk.status === 'PASS' ? 'jade' : chk.status === 'DISABLED' ? 'neutral' : 'crimson'} size="sm">
-                        {chk.status}
+                      <Badge
+                        variant={
+                          chk.status === 'PASS'
+                            ? 'jade'
+                            : chk.status === 'OPTIMIZED'
+                            ? chk.penaltyScore === 0
+                              ? 'jade'
+                              : 'gold'
+                            : chk.status === 'NOT_EVALUATED' || chk.status === 'DISABLED'
+                            ? 'neutral'
+                            : 'crimson'
+                        }
+                        size="sm"
+                      >
+                        {chk.status === 'NOT_EVALUATED' ? 'NOT EVALUATED' : chk.status}
                       </Badge>
                     </td>
                     <td>{chk.violationCount}</td>
@@ -1028,11 +1647,30 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       {summary?.available && (
         <div className="exporters-action-bar">
           <div className="exporters-action-bar__info">
-            <strong>Production Document Exporters</strong>
-            <p>Download generated Excel workbooks, verified CSV datasets, or formatted class PDF timetables.</p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <strong>Production Document Exporters</strong>
+              <Badge
+                variant={exportStatus && !exportStatus.exportsSynced ? 'gold' : 'jade'}
+                size="sm"
+              >
+                {exportStatus && !exportStatus.exportsSynced
+                  ? 'Export Sync Pending'
+                  : `Exports Synced (Rev ${summary.revision ?? 1})`}
+              </Badge>
+            </div>
+            <p>Download generated Excel workbooks, verified CSV datasets, or formatted class PDF timetables. Downloads automatically reflect the latest committed edits.</p>
           </div>
 
           <div className="export-buttons-group">
+            <Button
+              variant={exportStatus && !exportStatus.exportsSynced ? 'primary' : 'outline'}
+              size="sm"
+              leftIcon={<RotateCcw size={14} />}
+              onClick={handleSyncExports}
+              isLoading={isSyncingExports}
+            >
+              Sync Exports Now
+            </Button>
             {/* Master Excel */}
             <a
               href={client.getExportDownloadUrl('excel')}

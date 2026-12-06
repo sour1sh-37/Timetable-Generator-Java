@@ -788,6 +788,7 @@ public class ManualTimetableModel {
                 cfg.getLabResources().put(s.getNormalizedName(), "COMPUTER_LAB");
             }
         }
+        cfg.recomputePeriodsFromConfig();
         return cfg;
     }
 

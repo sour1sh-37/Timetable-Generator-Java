@@ -32,6 +32,7 @@ import type {
   ProfessorSetupItem,
   ConstraintsSetupDto,
 } from '../api/types';
+import { computeDayBellTimeline } from '../utils/studioUtils';
 import './setup.css';
 
 export interface SchoolSetupViewProps {
@@ -1284,114 +1285,17 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setIsDirty(true);
   };
 
-  const formatMinutesToTime = (totalMinutes: number): string => {
-    const h = Math.floor(totalMinutes / 60) % 24;
-    const m = totalMinutes % 60;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  };
-
-  const parseTimeToMinutes = (timeStr: string): number => {
-    try {
-      const parts = (timeStr || '').trim().split(':');
-      if (parts.length >= 2) {
-        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
-      }
-    } catch {}
-    return 7 * 60 + 10;
-  };
-
   const getTimelineSlotsForDay = useCallback((day: string) => {
     if (!model) return [];
-    const bell = model.bellSchedule;
-    const isSat = (day === 'SATURDAY');
-    const startStr = (isSat && bell.saturdayStartTime) ? bell.saturdayStartTime : (bell.schoolStartTime || '07:10');
-    let currentMin = parseTimeToMinutes(startStr);
-    const periodsCount = bell.dailyPeriods[day] ?? (isSat ? 4 : 8);
-    const recessOn = bell.dailyRecessEnabled
-      ? (bell.dailyRecessEnabled[day] !== false)
-      : (day !== 'SATURDAY');
-    const recPeriod = bell.dailyRecessAfterPeriod?.[day] ?? bell.recessAfterPeriod ?? 4;
-    const recDur = bell.dailyRecessDurations?.[day] ?? bell.recessDuration ?? 20;
-    const defaultDur = bell.defaultPeriodDuration || 35;
-    const passTime = bell.passingTime || 0;
-    const shortBreakOn = Boolean(bell.shortBreakEnabled);
-    const shortBreakPeriod = bell.shortBreakAfterPeriod || 2;
-    const shortBreakDur = bell.shortBreakDuration || 10;
-
-    const slots: Array<{
-      type: 'period' | 'short_break' | 'recess';
-      periodNumber?: number;
-      label: string;
-      startTime: string;
-      endTime: string;
-      durationMinutes: number;
-      isOverridden: boolean;
-    }> = [];
-
-    for (let p = 1; p <= periodsCount; p++) {
-      const pKey = String(p);
-      const overrideTime = bell.periodTimeOverrides?.[pKey];
-      let pStart = '';
-      let pEnd = '';
-      const pDur = bell.periodDurationOverrides?.[pKey] ?? (p === 1 && defaultDur === 35 ? 40 : defaultDur);
-      let isOverridden = false;
-
-      if (overrideTime && overrideTime.includes('-')) {
-        const parts = overrideTime.split('-');
-        pStart = parts[0].trim();
-        pEnd = parts[1].trim();
-        currentMin = parseTimeToMinutes(pEnd);
-        isOverridden = true;
-      } else {
-        pStart = formatMinutesToTime(currentMin);
-        currentMin += pDur;
-        pEnd = formatMinutesToTime(currentMin);
-      }
-
-      slots.push({
-        type: 'period',
-        periodNumber: p,
-        label: `Period ${p}`,
-        startTime: pStart,
-        endTime: pEnd,
-        durationMinutes: pDur,
-        isOverridden,
-      });
-
-      // Short break
-      if (shortBreakOn && p === shortBreakPeriod && p < periodsCount) {
-        const sbStart = formatMinutesToTime(currentMin);
-        currentMin += shortBreakDur;
-        const sbEnd = formatMinutesToTime(currentMin);
-        slots.push({
-          type: 'short_break',
-          label: 'Short Break / Mid-Morning Pause',
-          startTime: sbStart,
-          endTime: sbEnd,
-          durationMinutes: shortBreakDur,
-          isOverridden: false,
-        });
-      }
-
-      // Recess
-      if (recessOn && p === recPeriod && p < periodsCount) {
-        const rStart = formatMinutesToTime(currentMin);
-        currentMin += recDur;
-        const rEnd = formatMinutesToTime(currentMin);
-        slots.push({
-          type: 'recess',
-          label: 'Recess Break',
-          startTime: rStart,
-          endTime: rEnd,
-          durationMinutes: recDur,
-          isOverridden: false,
-        });
-      } else if (passTime > 0 && p < periodsCount) {
-        currentMin += passTime;
-      }
-    }
-
-    return slots;
+    return computeDayBellTimeline(model.bellSchedule, day).map((slot) => ({
+      ...slot,
+      label:
+        slot.type === 'short_break'
+          ? 'Short Break / Mid-Morning Pause'
+          : slot.type === 'recess'
+          ? 'Recess Break'
+          : slot.label,
+    }));
   }, [model]);
 
   const handleOpenOverride = (p: number, currentStart: string, currentEnd: string, currentDur: number) => {

@@ -157,10 +157,20 @@ public class ScheduleValidator {
         // H9: Exact Granular Allotment Fulfillment (393 atomic matches)
         // -------------------------------------------------------------
         int h9Violations = 0;
+        Map<TeachingAllocation, Long> scheduledCountsByAlloc = new HashMap<>();
+        Set<TeachingAllocation> expectedAllocs = new HashSet<>(recResult.allocations());
+        List<ScheduleAssignment> unlinkedAssignments = new ArrayList<>();
+        for (ScheduleAssignment sa : schedule.getAssignments()) {
+            TeachingAllocation saAlloc = sa.allocation();
+            if (saAlloc == null || !expectedAllocs.contains(saAlloc)) {
+                unlinkedAssignments.add(sa);
+            } else {
+                scheduledCountsByAlloc.merge(saAlloc, 1L, Long::sum);
+            }
+        }
+
         for (TeachingAllocation alloc : recResult.allocations()) {
-            long scheduledCount = schedule.getAssignments().stream()
-                    .filter(a -> a.allocation().equals(alloc))
-                    .count();
+            long scheduledCount = scheduledCountsByAlloc.getOrDefault(alloc, 0L);
 
             if (scheduledCount != alloc.getPeriodCount()) {
                 h9Violations++;
@@ -179,6 +189,21 @@ public class ScheduleValidator {
                         0
                 ));
             }
+        }
+
+        for (ScheduleAssignment sa : unlinkedAssignments) {
+            h9Violations++;
+            String allocDesc = sa.allocation() == null ? "Missing TeachingAllocation reference" : "Unknown TeachingAllocation ID " + sa.allocation().getId();
+            violations.add(new ViolationDetail(
+                    "H9", "Unlinked Assignment Allotment", "HARD",
+                    sa.getDay().getDisplayName(), String.valueOf(sa.getPeriodIndex()),
+                    sa.schoolClass().getDisplayName(),
+                    sa.teacher().getFullName() + " (" + sa.teacher().getCode() + ")",
+                    sa.subject().getNormalizedName(), "",
+                    allocDesc,
+                    "Scheduled assignment is incomplete or does not reference an approved teaching allocation.",
+                    0
+            ));
         }
         checks.add(new ConstraintCheck("H9", "Exact Granular Allotment Fulfillment", "HARD",
                 h9Violations == 0 ? "PASS" : "FAIL", h9Violations, 0,
@@ -541,7 +566,7 @@ public class ScheduleValidator {
                     int targetMax = (k <= config.getDays().size()) ? 1 : 2;
                     for (Day d : config.getDays()) {
                         List<ScheduleAssignment> dAssigns = schedule.getAssignmentsForClassAndDay(sc, d).stream()
-                                .filter(sa -> sa.allocation().equals(a))
+                                .filter(sa -> Objects.equals(sa.allocation(), a))
                                 .toList();
 
                         if (dAssigns.size() > targetMax) {
@@ -581,7 +606,7 @@ public class ScheduleValidator {
             for (SchoolClass sc : recResult.classes()) {
                 for (TeachingAllocation a : recResult.allocations().stream().filter(al -> al.getSchoolClass().equals(sc) && al.getPeriodCount() == 2).toList()) {
                     List<ScheduleAssignment> aAssigns = schedule.getAssignmentsForClass(sc).stream()
-                            .filter(sa -> sa.allocation().equals(a))
+                            .filter(sa -> Objects.equals(sa.allocation(), a))
                             .toList();
 
                     Map<Day, ScheduleAssignment> dayMap = new HashMap<>();
@@ -619,13 +644,14 @@ public class ScheduleValidator {
                     "Consecutive day occurrences for 2-period subjects: " + s2Violations + " (Penalty: " + (s2Violations * wS2) + ")"));
         }
 
-        // S3: Core Subjects Morning Placement
+        // S3: Core Subjects Morning Placement (not scored by validator)
         if (!config.isSoftConstraintEnabled("S3") || config.getWeight("S3", 50) == 0) {
             checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
                     "DISABLED", 0, 0, "Optimization objective disabled."));
         } else {
             checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
-                    "OPTIMIZED", 0, 0, "Advisory soft preference (weight: " + config.getWeight("S3", 50) + ")."));
+                    "NOT_EVALUATED", 0, 0,
+                    "Advisory preference only — not scored by validator (weight: " + config.getWeight("S3", 50) + ")."));
         }
 
         // S4: Teacher Daily Workload Balance
@@ -668,22 +694,24 @@ public class ScheduleValidator {
             totalSoftPenalty += s4Penalty;
         }
 
-        // S5: Preferred Teacher Time Window
+        // S5: Preferred Teacher Time Window (not scored by validator)
         if (!config.isSoftConstraintEnabled("S5") || config.getWeight("S5", 30) == 0) {
             checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
                     "DISABLED", 0, 0, "Optimization objective disabled."));
         } else {
             checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
-                    "OPTIMIZED", 0, 0, "Advisory soft preference (weight: " + config.getWeight("S5", 30) + ")."));
+                    "NOT_EVALUATED", 0, 0,
+                    "Advisory preference only — not scored by validator (weight: " + config.getWeight("S5", 30) + ")."));
         }
 
-        // S6: Activity Subject Afternoon Placement
+        // S6: Activity Subject Afternoon Placement (not scored by validator)
         if (!config.isSoftConstraintEnabled("S6") || config.getWeight("S6", 20) == 0) {
             checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
                     "DISABLED", 0, 0, "Optimization objective disabled."));
         } else {
             checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
-                    "OPTIMIZED", 0, 0, "Advisory soft preference (weight: " + config.getWeight("S6", 20) + ")."));
+                    "NOT_EVALUATED", 0, 0,
+                    "Advisory preference only — not scored by validator (weight: " + config.getWeight("S6", 20) + ")."));
         }
 
         double qualityIndex = (totalHardViolations == 0) ? Math.max(50.0, 100.0 - (totalSoftPenalty / 500.0)) : 0.0;
