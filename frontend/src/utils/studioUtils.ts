@@ -505,3 +505,36 @@ export function formatObjectiveStatusLabel(implementationStatus?: string, status
   return { label: status || 'UNKNOWN', variant: 'neutral' };
 }
 
+export function buildProtectionKey(classId: string, day: string, period: number): string {
+  return `${classId.trim().toUpperCase()}|${day.trim().toUpperCase()}|P${period}`;
+}
+
+export function getSlotProtectionLevel(
+  protections: Record<string, string> | undefined,
+  classId: string,
+  day: string,
+  period: number | null
+): 'HARD_LOCK' | 'PROTECTED' | 'FLEXIBLE' {
+  if (!protections || period === null) return 'FLEXIBLE';
+  const raw = protections[buildProtectionKey(classId, day, period)];
+  if (raw === 'HARD_LOCK' || raw === 'PROTECTED') return raw;
+  return 'FLEXIBLE';
+}
+
+export function formatRepairStrategyLabel(strategy: string): string {
+  switch (strategy) {
+    case 'LOCAL_REPAIR':
+      return 'Strategy A — Local Repair';
+    case 'PROGRESSIVE_EXPANSION_RING_1':
+      return 'Strategy B (Ring 1) — Neighbour Expansion';
+    case 'PROGRESSIVE_EXPANSION_RING_2':
+      return 'Strategy B (Ring 2) — Connected Subgraph';
+    case 'GLOBAL_REOPTIMIZATION':
+      return 'Strategy C — Global Re-Optimization';
+    case 'NONE':
+      return 'Direct Verification';
+    default:
+      return strategy;
+  }
+}
+

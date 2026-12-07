@@ -321,6 +321,33 @@ fn copy_dir_contents(src: &Path, dst: &Path) {
     }
 }
 
+fn resolve_backend_jar(dir: &Path) -> Option<PathBuf> {
+    let preferred = dir.join("timetable-generator-1.3.0.jar");
+    if preferred.exists() {
+        return Some(preferred);
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut matches: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|name| {
+                            name.starts_with("timetable-generator-")
+                                && name.ends_with(".jar")
+                                && !name.starts_with("original-")
+                        })
+                        .unwrap_or(false)
+            })
+            .collect();
+        matches.sort();
+        return matches.pop();
+    }
+    None
+}
+
 fn locate_java_and_backend(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     // 1. Packaged installation resources
     if let Ok(res_dir) = app.path().resource_dir() {
@@ -329,27 +356,25 @@ fn locate_java_and_backend(app: &AppHandle) -> Result<(PathBuf, PathBuf), String
             .join("jre")
             .join("bin")
             .join("java.exe");
-        let bundled_jar = res_dir
-            .join("resources")
-            .join("backend")
-            .join("timetable-generator-1.0.0.jar");
-
-        if bundled_java.exists() && bundled_jar.exists() {
-            return Ok((bundled_java, bundled_jar));
+        let bundled_backend_dir = res_dir.join("resources").join("backend");
+        if bundled_java.exists() {
+            if let Some(bundled_jar) = resolve_backend_jar(&bundled_backend_dir) {
+                return Ok((bundled_java, bundled_jar));
+            }
         }
     }
 
     // 2. src-tauri local resources (staged during build/dev)
     let local_res = PathBuf::from("resources");
     let local_java = local_res.join("jre").join("bin").join("java.exe");
-    let local_jar = local_res.join("backend").join("timetable-generator-1.0.0.jar");
-    if local_java.exists() && local_jar.exists() {
-        return Ok((local_java, local_jar));
+    if local_java.exists() {
+        if let Some(local_jar) = resolve_backend_jar(&local_res.join("backend")) {
+            return Ok((local_java, local_jar));
+        }
     }
 
     // 3. Fallback to maven target jar
-    let target_jar = PathBuf::from("../target/timetable-generator-1.0.0.jar");
-    if target_jar.exists() {
+    if let Some(target_jar) = resolve_backend_jar(Path::new("../target")) {
         return Ok((PathBuf::from("java"), target_jar));
     }
 

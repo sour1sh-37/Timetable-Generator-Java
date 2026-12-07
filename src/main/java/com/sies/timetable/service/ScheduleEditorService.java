@@ -3,6 +3,7 @@ package com.sies.timetable.service;
 import com.sies.timetable.config.SchoolConfig;
 import com.sies.timetable.model.*;
 import com.sies.timetable.reconciliation.AllocationReconciler;
+import com.sies.timetable.solver.AdaptiveRepairSolver;
 import com.sies.timetable.validator.ScheduleValidator;
 
 import java.util.*;
@@ -10,6 +11,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 
 /**
  * Service layer coordinating interactive timetable editing, concurrency locking,
@@ -206,6 +208,91 @@ public class ScheduleEditorService {
             String lastError
     ) {}
 
+    public record ProtectionCounts(
+            int hardLockCount,
+            int protectedCount,
+            int totalConfigured
+    ) {}
+
+    public record ProtectionsOutcome(
+            long revision,
+            ProtectionCounts counts,
+            Map<String, String> protections
+    ) {}
+
+    public record RepairPreviewOutcome(
+            String proposalId,
+            long baseRevision,
+            AdaptiveRepairSolver.RepairResult repair
+    ) {}
+
+    public record RepairApplyOutcome(
+            boolean accepted,
+            String message,
+            long revision,
+            double qualityScore,
+            boolean exportsSynced,
+            boolean exportsPending,
+            String strategyUsed,
+            int changedAssignmentsCount,
+            List<String> violations,
+            boolean canUndo,
+            boolean canRedo,
+            int undoDepth,
+            int redoDepth,
+            Map<String, String> protections
+    ) {}
+
+    public record RepairRejectOutcome(
+            boolean rejected,
+            String proposalId,
+            String message,
+            long currentRevision
+    ) {}
+
+    public record RepairCancelOutcome(
+            boolean cancelSignaled,
+            boolean repairRunning,
+            String message
+    ) {}
+
+    public record HistoryStatus(
+            boolean canUndo,
+            boolean canRedo,
+            int undoDepth,
+            int redoDepth,
+            String lastUndoSummary,
+            String lastRedoSummary
+    ) {}
+
+    public record HistoryActionOutcome(
+            boolean accepted,
+            String action, // UNDO or REDO
+            String message,
+            String appliedSummary,
+            long revision,
+            double qualityScore,
+            boolean exportsSynced,
+            boolean exportsPending,
+            HistoryStatus history,
+            Map<String, String> protections
+    ) {}
+
+    private record HistoryEntry(
+            Schedule schedule,
+            ScheduleValidator.ScheduleValidationResult validationResult,
+            Map<SlotKey, ProtectionLevel> protectionsSnapshot,
+            String summary,
+            String entryType
+    ) {}
+
+    private record PendingRepairProposal(
+            String proposalId,
+            long baseRevision,
+            AdaptiveRepairSolver.RepairResult result,
+            long createdAtMs
+    ) {}
+
     private record SwapEvaluation(
             SchoolClass targetClass,
             Day d1,
@@ -220,7 +307,9 @@ public class ScheduleEditorService {
             ScheduleValidator.ScheduleValidationResult candidateValidation,
             AllocationReconciler.ReconciliationResult recResult,
             SchoolConfig config,
-            long baseRevision
+            long baseRevision,
+            boolean hardLockBlocked,
+            String hardLockMessage
     ) {}
 
     private final Object scheduleLock = new Object();
@@ -240,6 +329,16 @@ public class ScheduleEditorService {
     private volatile long exportedRevision = 0L;
     private final AtomicBoolean exportSyncRunning = new AtomicBoolean(false);
     private volatile String lastExportError = null;
+
+    // Unified protection store, pending repair proposals, and transactional undo/redo history
+    private static final int MAX_HISTORY_DEPTH = 50;
+    private static final int MAX_PENDING_PROPOSALS = 24;
+    private final Map<SlotKey, ProtectionLevel> slotProtections = new LinkedHashMap<>();
+    private final Deque<HistoryEntry> undoStack = new ArrayDeque<>();
+    private final Deque<HistoryEntry> redoStack = new ArrayDeque<>();
+    private final Map<String, PendingRepairProposal> pendingRepairProposals = new LinkedHashMap<>();
+    private final AtomicBoolean repairInProgress = new AtomicBoolean(false);
+    private volatile BiFunction<Schedule, TimetableService.GenerationResult, ScheduleValidator.ScheduleValidationResult> preApplyValidatorOverride = null;
 
     public void setGenerationInProgress(boolean inProgress) {
         synchronized (scheduleLock) {
@@ -264,6 +363,10 @@ public class ScheduleEditorService {
             this.currentRevision++;
             this.exportedRevision = (result != null && result.isSuccess()) ? this.currentRevision : 0L;
             this.lastExportError = null;
+            this.slotProtections.clear();
+            this.undoStack.clear();
+            this.redoStack.clear();
+            this.pendingRepairProposals.clear();
         }
     }
 
@@ -288,6 +391,10 @@ public class ScheduleEditorService {
             this.currentRevision++;
             this.exportedRevision = (result != null && result.isSuccess()) ? this.currentRevision : 0L;
             this.lastExportError = null;
+            this.slotProtections.clear();
+            this.undoStack.clear();
+            this.redoStack.clear();
+            this.pendingRepairProposals.clear();
         }
     }
 
@@ -455,6 +562,19 @@ public class ScheduleEditorService {
             }
 
             eval = evaluateSwapOnSnapshot(latestResult, currentRevision, classId, sourceDay, sourcePeriod, targetDay, targetPeriod);
+            if (eval.hardLockBlocked()) {
+                EditPreview preview = buildPreview(eval);
+                return new EditApplyOutcome(
+                        false,
+                        eval.hardLockMessage(),
+                        currentRevision,
+                        eval.baselineValidation().overallQualityIndex(),
+                        exportedRevision >= currentRevision,
+                        false,
+                        List.of(eval.hardLockMessage()),
+                        preview
+                );
+            }
             if (!eval.candidateValidation().allHardConstraintsPassed()) {
                 List<String> errors = eval.candidateValidation().getHardViolations().stream()
                         .map(ScheduleValidator.ViolationDetail::getFormattedSummary)
@@ -472,6 +592,18 @@ public class ScheduleEditorService {
                 );
             }
 
+            String summaryDesc = String.format("Manual swap in %s: %s P%d <-> %s P%d",
+                    eval.targetClass().getDisplayName(), eval.d1().getDisplayName(), eval.p1().getIndex(),
+                    eval.d2().getDisplayName(), eval.p2().getIndex());
+            pushUndoSnapshotLocked(summaryDesc, "MANUAL_SWAP");
+
+            SlotKey sk1 = SlotKey.of(eval.targetClass(), eval.d1(), eval.p1().getIndex());
+            SlotKey sk2 = SlotKey.of(eval.targetClass(), eval.d2(), eval.p2().getIndex());
+            ProtectionLevel prot1 = slotProtections.getOrDefault(sk1, ProtectionLevel.FLEXIBLE);
+            ProtectionLevel prot2 = slotProtections.getOrDefault(sk2, ProtectionLevel.FLEXIBLE);
+            setProtectionEntryLocked(sk1, prot2);
+            setProtectionEntryLocked(sk2, prot1);
+
             TimetableService.GenerationResult updatedResult = new TimetableService.GenerationResult(
                     true, null, eval.candidateSchedule(), latestResult.reconciliationResult(),
                     eval.candidateValidation(), latestResult.config(), latestResult.outputDir(),
@@ -484,6 +616,7 @@ public class ScheduleEditorService {
             this.cachedAnalytics = null;
             this.currentRevision++;
             newRevision = this.currentRevision;
+            pruneStaleProposalsLocked();
         }
 
         // Decoupled background export synchronization: edit returns immediately without blocking on 26 PDFs.
@@ -505,12 +638,14 @@ public class ScheduleEditorService {
     public DestinationsOutcome evaluateDestinations(String classId, String sourceDay, int sourcePeriod) {
         TimetableService.GenerationResult snapshot;
         long rev;
+        Map<SlotKey, ProtectionLevel> protSnapshot;
         synchronized (scheduleLock) {
             if (generationInProgress) {
                 throw new ConcurrentEditException("Timetable generation is currently in progress.");
             }
             snapshot = requireActiveSnapshot(latestResult);
             rev = currentRevision;
+            protSnapshot = new LinkedHashMap<>(slotProtections);
         }
 
         SchoolConfig config = snapshot.config();
@@ -522,7 +657,7 @@ public class ScheduleEditorService {
         Day d1 = parseDay(sourceDay);
         Period p1 = resolveActivePeriod(config, d1, sourcePeriod);
         ScheduleAssignment sa1 = baseline.getAssignment(targetClass, d1, p1);
-
+        ProtectionLevel srcProtection = protSnapshot.getOrDefault(SlotKey.of(targetClass, d1, p1.getIndex()), ProtectionLevel.FLEXIBLE);
         Set<String> baseWarningKeys = extractSoftWarningKeys(baseVal);
         int baseSoftPenalty = baseVal.totalSoftPenalty();
         double baseQuality = baseVal.overallQualityIndex();
@@ -567,6 +702,22 @@ public class ScheduleEditorService {
                             baseQuality, 0.0, currentSummary,
                             Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                             "Same subject and teacher as selected slot (produces no net timetable change)."
+                    ));
+                    continue;
+                }
+
+                ProtectionLevel tgtProtection = protSnapshot.getOrDefault(SlotKey.of(targetClass, d2, p2Num), ProtectionLevel.FLEXIBLE);
+                if (srcProtection == ProtectionLevel.HARD_LOCK || tgtProtection == ProtectionLevel.HARD_LOCK) {
+                    String lockMsg = srcProtection == ProtectionLevel.HARD_LOCK
+                            ? "Selected source slot is HARD_LOCKED and cannot be moved unless unlocked."
+                            : "Destination slot is HARD_LOCKED and cannot be modified unless unlocked.";
+                    evaluations.add(new DestinationEvaluation(
+                            d2.name(), p2Num, timing, "INVALID", false, false, false,
+                            1, baseSoftPenalty, baseSoftPenalty, 0,
+                            baseQuality, 0.0, currentSummary,
+                            List.of(lockMsg),
+                            Collections.emptyList(), Collections.emptyList(),
+                            lockMsg
                     ));
                     continue;
                 }
@@ -670,12 +821,14 @@ public class ScheduleEditorService {
     ) {
         TimetableService.GenerationResult snapshot;
         long rev;
+        Map<SlotKey, ProtectionLevel> protSnapshot;
         synchronized (scheduleLock) {
             if (generationInProgress) {
                 throw new ConcurrentEditException("Timetable generation is currently in progress.");
             }
             snapshot = requireActiveSnapshot(latestResult);
             rev = currentRevision;
+            protSnapshot = new LinkedHashMap<>(slotProtections);
         }
 
         SchoolConfig config = snapshot.config();
@@ -688,6 +841,17 @@ public class ScheduleEditorService {
         Period p1 = resolveActivePeriod(config, d1, sourcePeriod);
         ScheduleAssignment sa1 = baseline.getAssignment(targetClass, d1, p1);
         String sourceTiming = formatPeriodTiming(config, d1, p1.getIndex(), p1);
+        ProtectionLevel srcProtection = protSnapshot.getOrDefault(SlotKey.of(targetClass, d1, p1.getIndex()), ProtectionLevel.FLEXIBLE);
+        if (srcProtection == ProtectionLevel.HARD_LOCK) {
+            return new SuggestionsOutcome(
+                    targetClass.getCanonicalName(), targetClass.getDisplayName(),
+                    new SlotCoordinate(d1.name(), p1.getIndex(), sourceTiming),
+                    toAssignmentSummary(targetClass, sa1), rev, 0, 0, 0, 0, 0,
+                    Map.of("HARD_LOCK", 1),
+                    List.of("Selected slot is HARD_LOCKED. Change protection level to PROTECTED or FLEXIBLE before replacing."),
+                    Collections.emptyList()
+            );
+        }
 
         Set<String> baseWarningKeys = extractSoftWarningKeys(baseVal);
         Map<String, String> baseWarningMap = extractSoftWarningSummaryMap(baseVal);
@@ -717,6 +881,10 @@ public class ScheduleEditorService {
                 }
                 if (isSameEffectiveAssignment(sa1, sa2)) {
                     noOpExcludedCount++;
+                    continue;
+                }
+                if (protSnapshot.getOrDefault(SlotKey.of(targetClass, d2, p2Num), ProtectionLevel.FLEXIBLE) == ProtectionLevel.HARD_LOCK) {
+                    rejectedByRule.merge("HARD_LOCK", 1, Integer::sum);
                     continue;
                 }
 
@@ -770,7 +938,8 @@ public class ScheduleEditorService {
 
                 SwapEvaluation eval = new SwapEvaluation(
                         targetClass, d1, p1, d2, p2, sa1, sa2,
-                        baseline, baseVal, candidate, candVal, recResult, config, rev
+                        baseline, baseVal, candidate, candVal, recResult, config, rev,
+                        false, null
                 );
                 EditPreview preview = buildPreview(eval);
 
@@ -961,15 +1130,35 @@ public class ScheduleEditorService {
                 candidate, recResult, config, Collections.emptyList()
         );
 
+        ProtectionLevel p1Level;
+        ProtectionLevel p2Level;
+        synchronized (scheduleLock) {
+            p1Level = slotProtections.getOrDefault(SlotKey.of(targetClass, d1, p1.getIndex()), ProtectionLevel.FLEXIBLE);
+            p2Level = slotProtections.getOrDefault(SlotKey.of(targetClass, d2, p2.getIndex()), ProtectionLevel.FLEXIBLE);
+        }
+        boolean lockBlocked = (p1Level == ProtectionLevel.HARD_LOCK || p2Level == ProtectionLevel.HARD_LOCK);
+        String lockMsg = null;
+        if (p1Level == ProtectionLevel.HARD_LOCK && p2Level == ProtectionLevel.HARD_LOCK) {
+            lockMsg = "Both selected slots are HARD_LOCKED and cannot be modified.";
+        } else if (p1Level == ProtectionLevel.HARD_LOCK) {
+            lockMsg = String.format("Source slot (%s P%d) is HARD_LOCKED and cannot be moved.", d1.getDisplayName(), p1.getIndex());
+        } else if (p2Level == ProtectionLevel.HARD_LOCK) {
+            lockMsg = String.format("Target slot (%s P%d) is HARD_LOCKED and cannot be moved.", d2.getDisplayName(), p2.getIndex());
+        }
+
         return new SwapEvaluation(
                 targetClass, d1, p1, d2, p2, sa1, sa2,
-                baseline, baseVal, candidate, candVal, recResult, config, revision
+                baseline, baseVal, candidate, candVal, recResult, config, revision,
+                lockBlocked, lockMsg
         );
     }
 
     private EditValidationOutcome toValidationOutcome(SwapEvaluation eval) {
-        boolean isValid = eval.candidateValidation().allHardConstraintsPassed();
+        boolean isValid = !eval.hardLockBlocked() && eval.candidateValidation().allHardConstraintsPassed();
         List<String> errors = new ArrayList<>();
+        if (eval.hardLockBlocked() && eval.hardLockMessage() != null) {
+            errors.add(eval.hardLockMessage());
+        }
         for (ScheduleValidator.ViolationDetail v : eval.candidateValidation().violations()) {
             if ("HARD".equalsIgnoreCase(v.severity())) {
                 errors.add(v.getFormattedSummary());
@@ -978,7 +1167,7 @@ public class ScheduleEditorService {
         EditPreview preview = buildPreview(eval);
         return new EditValidationOutcome(
                 isValid,
-                eval.candidateValidation().totalHardViolations(),
+                errors.size(),
                 errors,
                 preview.newWarnings(),
                 round2(eval.candidateValidation().overallQualityIndex()),
@@ -1531,5 +1720,511 @@ public class ScheduleEditorService {
             }
         }
         return result;
+    }
+
+    // =========================================================================
+    // Assignment Protection, Adaptive Conflict Repair, and Undo / Redo Engine
+    // =========================================================================
+
+    public void setPreApplyValidatorOverrideForTesting(
+            BiFunction<Schedule, TimetableService.GenerationResult, ScheduleValidator.ScheduleValidationResult> override
+    ) {
+        this.preApplyValidatorOverride = override;
+    }
+
+    public ProtectionsOutcome getProtectionsOutcome(String classIdFilter) {
+        synchronized (scheduleLock) {
+            String filterNorm = (classIdFilter != null && !classIdFilter.isBlank())
+                    ? resolveClass(requireActiveSnapshot(latestResult).reconciliationResult(), classIdFilter).getCanonicalName().toUpperCase()
+                    : null;
+            return new ProtectionsOutcome(
+                    currentRevision,
+                    buildProtectionCountsLocked(),
+                    buildProtectionsStringMapLocked(filterNorm)
+            );
+        }
+    }
+
+    public ProtectionsOutcome setSlotProtection(String classId, String dayStr, int periodNum, String levelStr) {
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Cannot modify slot protection while timetable generation is running.");
+            }
+            TimetableService.GenerationResult active = requireActiveSnapshot(latestResult);
+            SchoolClass sc = resolveClass(active.reconciliationResult(), classId);
+            Day day = parseDay(dayStr);
+            Period p = resolveActivePeriod(active.config(), day, periodNum);
+            ProtectionLevel level = ProtectionLevel.parseOrDefault(levelStr, ProtectionLevel.FLEXIBLE);
+            SlotKey key = SlotKey.of(sc, day, p.getIndex());
+            setProtectionEntryLocked(key, level);
+            pruneStaleProposalsLocked();
+            return new ProtectionsOutcome(
+                    currentRevision,
+                    buildProtectionCountsLocked(),
+                    buildProtectionsStringMapLocked(null)
+            );
+        }
+    }
+
+    public ProtectionCounts getProtectionCounts() {
+        synchronized (scheduleLock) {
+            return buildProtectionCountsLocked();
+        }
+    }
+
+    public HistoryStatus getHistoryStatus() {
+        synchronized (scheduleLock) {
+            return buildHistoryStatusLocked();
+        }
+    }
+
+    public RepairPreviewOutcome previewRepair(
+            String classId,
+            String triggerStr,
+            String sourceDayStr,
+            Integer sourcePeriod,
+            String targetDayStr,
+            Integer targetPeriod,
+            Integer targetAllocationId,
+            Integer timeLimitSeconds
+    ) {
+        AdaptiveRepairSolver.RepairTrigger trigger = parseRepairTrigger(triggerStr);
+        if (!repairInProgress.compareAndSet(false, true)) {
+            throw new ConcurrentEditException("An adaptive conflict repair calculation is already running. Cancel or wait before starting another.");
+        }
+
+        try {
+            TimetableService.GenerationResult snapshot;
+            long baseRev;
+            Map<SlotKey, ProtectionLevel> protSnapshot;
+            synchronized (scheduleLock) {
+                if (generationInProgress) {
+                    throw new ConcurrentEditException("Timetable generation is currently in progress. Wait before repairing.");
+                }
+                snapshot = requireActiveSnapshot(latestResult);
+                baseRev = currentRevision;
+                protSnapshot = new LinkedHashMap<>(slotProtections);
+            }
+
+            SchoolConfig cfg = snapshot.config();
+            Day srcDay = (sourceDayStr != null && !sourceDayStr.isBlank()) ? parseDay(sourceDayStr) : null;
+            Day tgtDay = (targetDayStr != null && !targetDayStr.isBlank()) ? parseDay(targetDayStr) : null;
+            int budget = (timeLimitSeconds != null && timeLimitSeconds > 0)
+                    ? Math.min(30, timeLimitSeconds)
+                    : AdaptiveRepairSolver.DEFAULT_TIME_LIMIT_SECONDS;
+
+            AdaptiveRepairSolver.RepairRequest request = new AdaptiveRepairSolver.RepairRequest(
+                    trigger, classId, srcDay, sourcePeriod, tgtDay, targetPeriod, targetAllocationId, budget
+            );
+
+            AdaptiveRepairSolver.RepairResult result = AdaptiveRepairSolver.repair(
+                    snapshot.schedule(), snapshot.reconciliationResult(), cfg, protSnapshot, request
+            );
+
+            String proposalId = null;
+            if (result.canApply() && result.repairedSchedule() != null) {
+                synchronized (scheduleLock) {
+                    if (currentRevision != baseRev) {
+                        throw new ConcurrentEditException(
+                                "Timetable revision changed while repair was solving (started at rev " + baseRev
+                                        + ", now rev " + currentRevision + "). Please run preview again."
+                        );
+                    }
+                    proposalId = "rp-" + UUID.randomUUID().toString().substring(0, 12);
+                    pendingRepairProposals.put(proposalId, new PendingRepairProposal(
+                            proposalId, baseRev, result, System.currentTimeMillis()
+                    ));
+                    while (pendingRepairProposals.size() > MAX_PENDING_PROPOSALS) {
+                        String oldest = pendingRepairProposals.keySet().iterator().next();
+                        pendingRepairProposals.remove(oldest);
+                    }
+                }
+            }
+
+            return new RepairPreviewOutcome(proposalId, baseRev, result);
+        } finally {
+            repairInProgress.set(false);
+        }
+    }
+
+    public RepairCancelOutcome cancelRepair() {
+        boolean signaled = AdaptiveRepairSolver.cancelActiveRepair();
+        boolean running = AdaptiveRepairSolver.isRepairRunning();
+        return new RepairCancelOutcome(
+                signaled,
+                running,
+                signaled ? "Cancellation requested for active adaptive repair solve." : "No active repair solve in progress."
+        );
+    }
+
+    public RepairRejectOutcome rejectRepair(String proposalId) {
+        synchronized (scheduleLock) {
+            boolean removed = proposalId != null && pendingRepairProposals.remove(proposalId) != null;
+            return new RepairRejectOutcome(
+                    removed,
+                    proposalId,
+                    removed ? "Repair proposal dismissed; active timetable untouched." : "Proposal not found or already dismissed.",
+                    currentRevision
+            );
+        }
+    }
+
+    public RepairApplyOutcome applyRepair(String proposalId, Long expectedRevision) {
+        if (proposalId == null || proposalId.isBlank()) {
+            throw new IllegalArgumentException("proposalId is required to apply a repair proposal.");
+        }
+
+        PendingRepairProposal proposal;
+        TimetableService.GenerationResult currentSnapshot;
+        Map<SlotKey, ProtectionLevel> currentProts;
+        long applyBaseRev;
+
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Cannot apply repair while full timetable generation is running.");
+            }
+            if (expectedRevision != null && !expectedRevision.equals(currentRevision)) {
+                throw new ConcurrentEditException(String.format(
+                        "Stale repair proposal: timetable is at revision %d, but request expected revision %d. Please preview repair again.",
+                        currentRevision, expectedRevision
+                ));
+            }
+            proposal = pendingRepairProposals.get(proposalId);
+            if (proposal == null) {
+                throw new ConcurrentEditException(
+                        "Repair proposal '" + proposalId + "' is no longer active or already applied/dismissed. Please preview repair again."
+                );
+            }
+            if (proposal.baseRevision() != currentRevision) {
+                pendingRepairProposals.remove(proposalId);
+                throw new ConcurrentEditException(String.format(
+                        "Repair proposal '%s' was computed against revision %d, but active timetable is at revision %d.",
+                        proposalId, proposal.baseRevision(), currentRevision
+                ));
+            }
+            currentSnapshot = requireActiveSnapshot(latestResult);
+            currentProts = new LinkedHashMap<>(slotProtections);
+            applyBaseRev = currentRevision;
+        }
+
+        AdaptiveRepairSolver.RepairResult repairRes = proposal.result();
+        if (!repairRes.canApply() || repairRes.repairedSchedule() == null) {
+            return new RepairApplyOutcome(
+                    false,
+                    "Repair proposal does not contain a valid applyable schedule.",
+                    applyBaseRev,
+                    currentSnapshot.validationResult() != null ? currentSnapshot.validationResult().overallQualityIndex() : 0.0,
+                    exportedRevision >= applyBaseRev,
+                    false,
+                    repairRes.strategyUsed().name(),
+                    0,
+                    List.of("Repair status is " + repairRes.status().name()),
+                    false, false, 0, 0, Collections.emptyMap()
+            );
+        }
+
+        ScheduleValidator.ScheduleValidationResult baseVal = resolveBaselineValidation(currentSnapshot);
+        Schedule candidate = repairRes.repairedSchedule();
+        ScheduleValidator.ScheduleValidationResult immediateVal = (preApplyValidatorOverride != null)
+                ? preApplyValidatorOverride.apply(candidate, currentSnapshot)
+                : ScheduleValidator.validate(candidate, currentSnapshot.reconciliationResult(), currentSnapshot.config(), Collections.emptyList());
+
+        List<ScheduleValidator.ViolationDetail> baseHard = baseVal.getHardViolations();
+        List<ScheduleValidator.ViolationDetail> candHard = immediateVal.getHardViolations();
+        boolean validForApply = baseHard.isEmpty()
+                ? immediateVal.allHardConstraintsPassed()
+                : (candHard.size() <= baseHard.size());
+
+        long newRevision;
+        HistoryStatus histAfter;
+        Map<String, String> protsAfterMap;
+
+        synchronized (scheduleLock) {
+            if (currentRevision != applyBaseRev || (expectedRevision != null && !expectedRevision.equals(currentRevision))) {
+                throw new ConcurrentEditException(
+                        "Concurrent timetable modification detected during repair commit. Re-preview repair on latest revision."
+                );
+            }
+
+            if (!validForApply) {
+                List<String> errs = candHard.stream().map(ScheduleValidator.ViolationDetail::getFormattedSummary).toList();
+                HistoryStatus hNow = buildHistoryStatusLocked();
+                return new RepairApplyOutcome(
+                        false,
+                        "Immediate pre-apply validation failed; candidate rejected to preserve timetable integrity.",
+                        currentRevision,
+                        baseVal.overallQualityIndex(),
+                        exportedRevision >= currentRevision,
+                        false,
+                        repairRes.strategyUsed().name(),
+                        0,
+                        errs,
+                        hNow.canUndo(), hNow.canRedo(), hNow.undoDepth(), hNow.redoDepth(),
+                        buildProtectionsStringMapLocked(null)
+                );
+            }
+
+            for (AdaptiveRepairSolver.AssignmentDelta delta : repairRes.movedAssignments()) {
+                Day d = Day.valueOf(delta.day());
+                SlotKey sk = new SlotKey(delta.classId(), d, delta.period());
+                if (slotProtections.getOrDefault(sk, ProtectionLevel.FLEXIBLE) == ProtectionLevel.HARD_LOCK) {
+                    throw new ConcurrentEditException(String.format(
+                            "Slot %s %s P%d was set to HARD_LOCK after repair preview; re-run preview repair.",
+                            delta.classDisplayName(), d.getDisplayName(), delta.period()
+                    ));
+                }
+            }
+
+            String summaryDesc = String.format("Adaptive repair (%s): %d slot(s) adjusted across %d class(es)",
+                    repairRes.strategyUsed().name(),
+                    repairRes.movedAssignments().size(),
+                    repairRes.affectedClasses().size());
+            pushUndoSnapshotLocked(summaryDesc, "ADAPTIVE_REPAIR");
+
+            Map<SlotKey, ProtectionLevel> remappedProts = remapProtectionsAfterRepair(
+                    currentSnapshot.schedule(), candidate, repairRes.movedAssignments(), currentProts
+            );
+            slotProtections.clear();
+            slotProtections.putAll(remappedProts);
+
+            TimetableService.GenerationResult updatedResult = new TimetableService.GenerationResult(
+                    true, null, candidate, currentSnapshot.reconciliationResult(),
+                    immediateVal, currentSnapshot.config(), currentSnapshot.outputDir(),
+                    currentSnapshot.excelFile(), currentSnapshot.studentCsvFile(), currentSnapshot.teacherCsvFile(),
+                    currentSnapshot.pdfDir(), currentSnapshot.solveTimeSeconds(),
+                    currentSnapshot.profiling(), currentSnapshot.telemetry(), currentSnapshot.inputChecks(),
+                    currentSnapshot.diagnosticsReport()
+            );
+            this.latestResult = updatedResult;
+            this.cachedAnalytics = null;
+            this.currentRevision++;
+            newRevision = this.currentRevision;
+            pendingRepairProposals.clear();
+            histAfter = buildHistoryStatusLocked();
+            protsAfterMap = buildProtectionsStringMapLocked(null);
+        }
+
+        triggerAsyncExportSync();
+
+        return new RepairApplyOutcome(
+                true,
+                "Adaptive conflict repair applied transactionally; background export sync queued.",
+                newRevision,
+                round2(immediateVal.overallQualityIndex()),
+                false,
+                true,
+                repairRes.strategyUsed().name(),
+                repairRes.movedAssignments().size(),
+                Collections.emptyList(),
+                histAfter.canUndo(),
+                histAfter.canRedo(),
+                histAfter.undoDepth(),
+                histAfter.redoDepth(),
+                protsAfterMap
+        );
+    }
+
+    public HistoryActionOutcome undoLastEdit(Long expectedRevision) {
+        return applyHistoryStep(true, expectedRevision);
+    }
+
+    public HistoryActionOutcome redoLastEdit(Long expectedRevision) {
+        return applyHistoryStep(false, expectedRevision);
+    }
+
+    private HistoryActionOutcome applyHistoryStep(boolean isUndo, Long expectedRevision) {
+        HistoryStatus histAfter;
+        Map<String, String> protsAfter;
+        long newRevision;
+        double qAfter;
+        String summaryApplied;
+
+        synchronized (scheduleLock) {
+            if (generationInProgress) {
+                throw new ConcurrentEditException("Cannot " + (isUndo ? "undo" : "redo") + " while generation is running.");
+            }
+            if (expectedRevision != null && !expectedRevision.equals(currentRevision)) {
+                throw new ConcurrentEditException(String.format(
+                        "Cannot %s: active revision is %d, expected revision %d.",
+                        isUndo ? "undo" : "redo", currentRevision, expectedRevision
+                ));
+            }
+            TimetableService.GenerationResult current = requireActiveSnapshot(latestResult);
+            Deque<HistoryEntry> sourceStack = isUndo ? undoStack : redoStack;
+            Deque<HistoryEntry> inverseStack = isUndo ? redoStack : undoStack;
+
+            if (sourceStack.isEmpty()) {
+                HistoryStatus status = buildHistoryStatusLocked();
+                return new HistoryActionOutcome(
+                        false, isUndo ? "UNDO" : "REDO",
+                        isUndo ? "No changes available to undo." : "No undone changes available to redo.",
+                        null, currentRevision,
+                        current.validationResult() != null ? round2(current.validationResult().overallQualityIndex()) : 0.0,
+                        exportedRevision >= currentRevision, false, status,
+                        buildProtectionsStringMapLocked(null)
+                );
+            }
+
+            HistoryEntry entry = sourceStack.pop();
+            HistoryEntry inverse = new HistoryEntry(
+                    current.schedule(),
+                    current.validationResult(),
+                    new LinkedHashMap<>(slotProtections),
+                    entry.summary(),
+                    entry.entryType()
+            );
+            inverseStack.push(inverse);
+            while (inverseStack.size() > MAX_HISTORY_DEPTH) {
+                inverseStack.removeLast();
+            }
+
+            ScheduleValidator.ScheduleValidationResult restoredVal = entry.validationResult() != null
+                    ? entry.validationResult()
+                    : ScheduleValidator.validate(entry.schedule(), current.reconciliationResult(), current.config(), Collections.emptyList());
+
+            slotProtections.clear();
+            if (entry.protectionsSnapshot() != null) {
+                slotProtections.putAll(entry.protectionsSnapshot());
+            }
+
+            TimetableService.GenerationResult restoredResult = new TimetableService.GenerationResult(
+                    true, null, entry.schedule(), current.reconciliationResult(),
+                    restoredVal, current.config(), current.outputDir(),
+                    current.excelFile(), current.studentCsvFile(), current.teacherCsvFile(),
+                    current.pdfDir(), current.solveTimeSeconds(),
+                    current.profiling(), current.telemetry(), current.inputChecks(),
+                    current.diagnosticsReport()
+            );
+            this.latestResult = restoredResult;
+            this.cachedAnalytics = null;
+            this.currentRevision++;
+            newRevision = this.currentRevision;
+            qAfter = round2(restoredVal.overallQualityIndex());
+            summaryApplied = entry.summary();
+            pendingRepairProposals.clear();
+            histAfter = buildHistoryStatusLocked();
+            protsAfter = buildProtectionsStringMapLocked(null);
+        }
+
+        triggerAsyncExportSync();
+
+        return new HistoryActionOutcome(
+                true,
+                isUndo ? "UNDO" : "REDO",
+                (isUndo ? "Reverted: " : "Re-applied: ") + summaryApplied,
+                summaryApplied,
+                newRevision,
+                qAfter,
+                false,
+                true,
+                histAfter,
+                protsAfter
+        );
+    }
+
+    private void pushUndoSnapshotLocked(String summary, String entryType) {
+        if (latestResult == null || latestResult.schedule() == null) return;
+        undoStack.push(new HistoryEntry(
+                latestResult.schedule(),
+                latestResult.validationResult(),
+                new LinkedHashMap<>(slotProtections),
+                summary,
+                entryType
+        ));
+        while (undoStack.size() > MAX_HISTORY_DEPTH) {
+            undoStack.removeLast();
+        }
+        redoStack.clear();
+    }
+
+    private void pruneStaleProposalsLocked() {
+        pendingRepairProposals.entrySet().removeIf(e -> e.getValue().baseRevision() != currentRevision);
+    }
+
+    private void setProtectionEntryLocked(SlotKey key, ProtectionLevel level) {
+        if (level == null || level == ProtectionLevel.FLEXIBLE) {
+            slotProtections.remove(key);
+        } else {
+            slotProtections.put(key, level);
+        }
+    }
+
+    private ProtectionCounts buildProtectionCountsLocked() {
+        int hard = 0;
+        int prot = 0;
+        for (ProtectionLevel lvl : slotProtections.values()) {
+            if (lvl == ProtectionLevel.HARD_LOCK) hard++;
+            else if (lvl == ProtectionLevel.PROTECTED) prot++;
+        }
+        return new ProtectionCounts(hard, prot, hard + prot);
+    }
+
+    private Map<String, String> buildProtectionsStringMapLocked(String canonicalClassUpperOrNull) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (Map.Entry<SlotKey, ProtectionLevel> entry : slotProtections.entrySet()) {
+            SlotKey k = entry.getKey();
+            if (canonicalClassUpperOrNull == null || k.classId().equals(canonicalClassUpperOrNull)) {
+                map.put(k.toCompactString(), entry.getValue().name());
+            }
+        }
+        return map;
+    }
+
+    private HistoryStatus buildHistoryStatusLocked() {
+        HistoryEntry topUndo = undoStack.peek();
+        HistoryEntry topRedo = redoStack.peek();
+        return new HistoryStatus(
+                !undoStack.isEmpty(),
+                !redoStack.isEmpty(),
+                undoStack.size(),
+                redoStack.size(),
+                topUndo != null ? topUndo.summary() : null,
+                topRedo != null ? topRedo.summary() : null
+        );
+    }
+
+    private Map<SlotKey, ProtectionLevel> remapProtectionsAfterRepair(
+            Schedule before,
+            Schedule after,
+            List<AdaptiveRepairSolver.AssignmentDelta> deltas,
+            Map<SlotKey, ProtectionLevel> prior
+    ) {
+        Map<SlotKey, ProtectionLevel> next = new LinkedHashMap<>(prior);
+        if (deltas == null || deltas.isEmpty()) return next;
+
+        List<Map.Entry<String, Integer>> displacedProtectedAllocs = new ArrayList<>();
+        for (AdaptiveRepairSolver.AssignmentDelta delta : deltas) {
+            SlotKey sk = new SlotKey(delta.classId(), Day.valueOf(delta.day()), delta.period());
+            ProtectionLevel prevLvl = prior.getOrDefault(sk, ProtectionLevel.FLEXIBLE);
+            if (prevLvl == ProtectionLevel.PROTECTED && delta.previousAssignment() != null && delta.previousAssignment().allocationId() != null) {
+                displacedProtectedAllocs.add(Map.entry(delta.classId(), delta.previousAssignment().allocationId()));
+                next.remove(sk);
+            }
+        }
+
+        for (AdaptiveRepairSolver.AssignmentDelta delta : deltas) {
+            if (delta.proposedAssignment() == null || delta.proposedAssignment().allocationId() == null) continue;
+            Map.Entry<String, Integer> match = Map.entry(delta.classId(), delta.proposedAssignment().allocationId());
+            if (displacedProtectedAllocs.remove(match)) {
+                SlotKey sk = new SlotKey(delta.classId(), Day.valueOf(delta.day()), delta.period());
+                next.put(sk, ProtectionLevel.PROTECTED);
+            }
+        }
+        return next;
+    }
+
+    private AdaptiveRepairSolver.RepairTrigger parseRepairTrigger(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return AdaptiveRepairSolver.RepairTrigger.SWAP;
+        }
+        String norm = raw.trim().toUpperCase().replace('-', '_').replace(' ', '_');
+        return switch (norm) {
+            case "SWAP" -> AdaptiveRepairSolver.RepairTrigger.SWAP;
+            case "PLACE", "ASSIGN", "REASSIGN" -> AdaptiveRepairSolver.RepairTrigger.PLACE;
+            case "REPAIR_CONFLICTS", "REPAIR_EXISTING", "CONFLICTS" -> AdaptiveRepairSolver.RepairTrigger.REPAIR_CONFLICTS;
+            default -> throw new IllegalArgumentException(
+                    "Invalid repair trigger '" + raw + "'. Supported: SWAP, PLACE, REPAIR_CONFLICTS."
+            );
+        };
     }
 }

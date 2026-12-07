@@ -1244,3 +1244,164 @@
   background-color: var(--color-gold-subtle);
   border-color: var(--color-gold-border);
 }
+
+/* =========================================================================
+   Phase 3: Assignment Protection Levels & Adaptive Conflict Repair UI
+   ========================================================================= */
+.timetable-cell.is-hard-locked {
+  box-shadow: inset 0 0 0 1.5px var(--color-crimson);
+}
+
+.timetable-cell.is-protected {
+  box-shadow: inset 0 0 0 1.5px var(--color-gold);
+}
+
+.cell-prot-badge {
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  line-height: 1.2;
+}
+
+.cell-prot-badge.is-hard-lock {
+  background-color: rgba(185, 28, 28, 0.14);
+  color: var(--color-crimson);
+  border: 1px solid rgba(185, 28, 28, 0.35);
+}
+
+.cell-prot-badge.is-protected {
+  background-color: rgba(180, 83, 9, 0.14);
+  color: var(--color-gold);
+  border: 1px solid rgba(180, 83, 9, 0.35);
+}
+
+.protection-selector-bar {
+  margin: 0.5rem 1.25rem;
+  padding: 0.65rem 0.9rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.protection-selector-group {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.protection-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.3rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  background-color: var(--bg-canvas);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.protection-pill-btn:hover {
+  border-color: var(--color-brand);
+}
+
+.protection-pill-btn.is-active-flexible {
+  background-color: var(--color-jade-subtle);
+  border-color: var(--color-jade);
+  color: var(--color-jade);
+}
+
+.protection-pill-btn.is-active-protected {
+  background-color: var(--color-gold-subtle);
+  border-color: var(--color-gold);
+  color: var(--color-gold);
+}
+
+.protection-pill-btn.is-active-hard-lock {
+  background-color: rgba(185, 28, 28, 0.12);
+  border-color: var(--color-crimson);
+  color: var(--color-crimson);
+}
+
+.repair-preview-panel {
+  margin: 0.75rem 1.25rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--color-brand);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.repair-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.repair-conflict-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+}
+
+.repair-stat-tile {
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  background-color: var(--bg-canvas);
+}
+
+.repair-stat-tile__label {
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
+  font-weight: 600;
+}
+
+.repair-stat-tile__value {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin-top: 0.15rem;
+}
+
+.repair-delta-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+}
+
+.repair-delta-table th {
+  text-align: left;
+  padding: 0.45rem 0.6rem;
+  background-color: var(--bg-canvas);
+  border-bottom: 1px solid var(--surface-border);
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.repair-delta-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--surface-border);
+  vertical-align: middle;
+}

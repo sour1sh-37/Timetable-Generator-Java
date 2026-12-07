@@ -8,7 +8,14 @@ Write-Host "================================================================="
 # Step 1: Maven Backend Compilation & Dependency Bundling
 Write-Host ""
 Write-Host "[Step 1/4] Building Java backend and copying runtime dependencies..."
-mvn package -DskipTests
+if (Test-Path ".\mvnw.cmd") {
+    & ".\mvnw.cmd" clean package -DskipTests
+} else {
+    mvn clean package -DskipTests
+}
+if ($LASTEXITCODE -ne 0) {
+    throw "Maven backend package failed with exit code $LASTEXITCODE"
+}
 
 # Step 2: Resource Staging & Private JRE Creation
 Write-Host ""

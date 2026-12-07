@@ -242,6 +242,8 @@ export interface ScheduleSummaryResponse {
   dailyPeriods?: Record<string, number>;
   dayPeriodTimings?: Record<string, Record<string, string>>;
   dayRecessTimings?: Record<string, string>;
+  history?: ScheduleHistoryStatus;
+  protectionCounts?: ProtectionCounts;
 }
 
 export type SubjectCategory = 'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR' | 'LAB' | 'OTHER';
@@ -269,6 +271,9 @@ export interface ClassGridResponse {
   grid: TimetableGrid;
   revision?: number;
   dailyPeriods?: Record<string, number>;
+  protections?: Record<string, ProtectionLevel>;
+  protectionCounts?: ProtectionCounts;
+  history?: ScheduleHistoryStatus;
   error?: string;
 }
 
@@ -927,6 +932,230 @@ export interface AnalyticsWorkloadResponse {
   revision?: number;
   workload?: WorkloadDistributionMetrics;
   error?: string;
+}
+
+// =========================================================================
+// Assignment Protection Levels, Adaptive Conflict Repair, and Undo/Redo (v1.3)
+// =========================================================================
+
+export type ProtectionLevel = 'HARD_LOCK' | 'PROTECTED' | 'FLEXIBLE';
+
+export interface ProtectionCounts {
+  hardLockCount: number;
+  protectedCount: number;
+  totalConfigured: number;
+}
+
+export interface ProtectionsResponse {
+  status: 'SUCCESS' | 'ERROR';
+  revision: number;
+  counts: ProtectionCounts;
+  protections: Record<string, ProtectionLevel>;
+  error?: string;
+}
+
+export interface SetProtectionRequest {
+  classId: string;
+  day: string;
+  period: number;
+  protectionLevel: ProtectionLevel;
+}
+
+export interface ScheduleHistoryStatus {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoDepth: number;
+  redoDepth: number;
+  lastUndoSummary: string | null;
+  lastRedoSummary: string | null;
+}
+
+export interface HistoryActionResponse {
+  status: 'SUCCESS' | 'BAD_REQUEST' | 'CONFLICT' | 'ERROR';
+  action?: 'UNDO' | 'REDO';
+  message?: string;
+  appliedSummary?: string;
+  revision?: number;
+  qualityScore?: number;
+  exportsSynced?: boolean;
+  exportsPending?: boolean;
+  history?: ScheduleHistoryStatus;
+  protections?: Record<string, ProtectionLevel>;
+  error?: string;
+}
+
+export type RepairStatus =
+  | 'OPTIMAL'
+  | 'FEASIBLE'
+  | 'INFEASIBLE'
+  | 'TIMEOUT'
+  | 'UNKNOWN'
+  | 'MODEL_INVALID'
+  | 'CANCELLED'
+  | 'INVALID_INPUT';
+
+export type RepairStrategy =
+  | 'NONE'
+  | 'LOCAL_REPAIR'
+  | 'PROGRESSIVE_EXPANSION_RING_1'
+  | 'PROGRESSIVE_EXPANSION_RING_2'
+  | 'GLOBAL_REOPTIMIZATION';
+
+export type RepairTrigger = 'SWAP' | 'PLACE' | 'REPAIR_CONFLICTS';
+
+export interface RepairAssignmentDelta {
+  classId: string;
+  classDisplayName: string;
+  day: string;
+  period: number;
+  timing: string;
+  previousAssignment: EditAssignmentSummary;
+  proposedAssignment: EditAssignmentSummary;
+  protectionLevel: ProtectionLevel | string;
+  role: 'REQUESTED_EDIT' | 'REPAIR_MOVE' | 'SIDE_EFFECT_SWAP' | string;
+}
+
+export interface RepairConflictEntry {
+  constraintId: string;
+  constraintName: string;
+  severity: string;
+  day: string;
+  period: string;
+  className: string;
+  teacher: string;
+  subject: string;
+  conflictingAssignments: string;
+  reason: string;
+}
+
+export interface RepairConflictClassification {
+  preExistingCount: number;
+  introducedByEditCount: number;
+  resolvedCount: number;
+  resolvedPreExistingCount: number;
+  resolvedIntroducedCount: number;
+  remainingCount: number;
+  remainingPreExistingCount: number;
+  remainingIntroducedCount: number;
+  preExistingConflicts: RepairConflictEntry[];
+  introducedByEditConflicts: RepairConflictEntry[];
+  resolvedConflicts: RepairConflictEntry[];
+  remainingConflicts: RepairConflictEntry[];
+}
+
+export interface RepairTeacherWorkloadChange {
+  teacherCode: string;
+  teacherName: string;
+  slotsMovedCount: number;
+  dailyDelta: Record<string, number>;
+}
+
+export interface RepairObjectiveMetrics {
+  changedAssignmentsCount: number;
+  protectedAssignmentsMovedCount: number;
+  flexibleAssignmentsMovedCount: number;
+  affectedTeachersCount: number;
+  affectedClassesCount: number;
+  softPenaltyBefore: number;
+  softPenaltyAfter: number;
+  softPenaltyDelta: number;
+  qualityBefore: number;
+  qualityAfter: number;
+  qualityDelta: number;
+  s1Delta: number;
+  s2Delta: number;
+  s4Delta: number;
+  softObjectiveImpacts: Array<{
+    constraintId: string;
+    name: string;
+    evaluated: boolean;
+    penaltyBefore: number;
+    penaltyAfter: number;
+    penaltyDelta: number;
+    statusAfter: string;
+    note: string;
+  }>;
+  teacherWorkloadChanges: RepairTeacherWorkloadChange[];
+  objectiveHierarchy: Array<{
+    name: string;
+    weight: number;
+    priority: string;
+    rationale: string;
+  }>;
+}
+
+export interface RepairAttemptLog {
+  strategy: RepairStrategy;
+  status: RepairStatus;
+  elapsedMs: number;
+  variablesCount: number;
+  constraintsCount: number;
+  unlockedSlotsCount: number;
+  detail: string;
+}
+
+export interface RepairPreviewRequest {
+  trigger: RepairTrigger;
+  classId?: string;
+  source?: { day: string; period: number };
+  target?: { day: string; period: number };
+  targetAllocationId?: number;
+  timeLimitSeconds?: number;
+}
+
+export interface RepairPreviewResponse {
+  status: 'SUCCESS' | 'ERROR';
+  proposalId: string | null;
+  baseRevision: number;
+  repairStatus: RepairStatus;
+  strategyUsed: RepairStrategy;
+  canApply: boolean;
+  independentValidationPassed: boolean;
+  message: string;
+  trigger: RepairTrigger | null;
+  classId: string | null;
+  source: EditSlotCoordinate | null;
+  target: EditSlotCoordinate | null;
+  movedAssignments: RepairAssignmentDelta[];
+  affectedTeachers: string[];
+  affectedClasses: string[];
+  affectedPeriods: string[];
+  conflicts: RepairConflictClassification;
+  metrics: RepairObjectiveMetrics;
+  attemptHistory: RepairAttemptLog[];
+  totalElapsedMs: number;
+  modelValidationError?: string | null;
+  error?: string;
+}
+
+export interface RepairApplyResponse {
+  status: 'SUCCESS' | 'REJECTED' | 'ERROR';
+  message?: string;
+  error?: string;
+  revision?: number;
+  qualityScore?: number;
+  exportsSynced?: boolean;
+  exportsPending?: boolean;
+  strategyUsed?: RepairStrategy | string;
+  changedAssignmentsCount?: number;
+  violations?: string[];
+  protections?: Record<string, ProtectionLevel>;
+  history?: ScheduleHistoryStatus;
+}
+
+export interface RepairRejectResponse {
+  status: 'SUCCESS' | 'ERROR';
+  rejected: boolean;
+  proposalId: string | null;
+  message: string;
+  revision: number;
+}
+
+export interface RepairCancelResponse {
+  status: 'SUCCESS' | 'ERROR';
+  cancelSignaled: boolean;
+  repairRunning: boolean;
+  message: string;
 }
 
 

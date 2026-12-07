@@ -10,6 +10,9 @@ import {
   sortTeacherAnalytics,
   filterSubjectAnalytics,
   formatObjectiveStatusLabel,
+  buildProtectionKey,
+  getSlotProtectionLevel,
+  formatRepairStrategyLabel,
 } from '../src/utils/studioUtils.ts';
 
 function makeCell(mainText, { isRecess = false, isFree = false, subText = '', fullText } = {}) {
@@ -198,4 +201,20 @@ test('sortTeacherAnalytics, filterSubjectAnalytics, and formatObjectiveStatusLab
   assert.equal(formatObjectiveStatusLabel('NOT_IMPLEMENTED', 'NOT_EVALUATED').label, 'NOT EVALUATED');
   assert.equal(formatObjectiveStatusLabel('DISABLED', 'DISABLED').label, 'DISABLED');
   assert.equal(formatObjectiveStatusLabel('IMPLEMENTED_AND_EVALUATED', 'OPTIMIZED').label, 'IMPLEMENTED');
+});
+
+test('buildProtectionKey, getSlotProtectionLevel, and formatRepairStrategyLabel normalize Phase 3 protection and strategy state', () => {
+  assert.equal(buildProtectionKey('5-A', 'monday', 2), '5-A|MONDAY|P2');
+  const map = {
+    'VA|MONDAY|P1': 'HARD_LOCK',
+    'VA|TUESDAY|P3': 'PROTECTED',
+  };
+  assert.equal(getSlotProtectionLevel(map, 'va', 'Monday', 1), 'HARD_LOCK');
+  assert.equal(getSlotProtectionLevel(map, 'VA', 'tuesday', 3), 'PROTECTED');
+  assert.equal(getSlotProtectionLevel(map, 'VA', 'Wednesday', 2), 'FLEXIBLE');
+  assert.equal(getSlotProtectionLevel(map, 'VA', 'Monday', null), 'FLEXIBLE');
+
+  assert.match(formatRepairStrategyLabel('LOCAL_REPAIR'), /Strategy A/i);
+  assert.match(formatRepairStrategyLabel('PROGRESSIVE_EXPANSION_RING_1'), /Strategy B/i);
+  assert.match(formatRepairStrategyLabel('GLOBAL_REOPTIMIZATION'), /Strategy C/i);
 });

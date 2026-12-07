@@ -22,6 +22,10 @@ import {
   X,
   Info,
   BarChart3,
+  Lock,
+  Unlock,
+  Shield,
+  Wrench,
 } from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
@@ -44,6 +48,11 @@ import type {
   SuggestionsResponse,
   ReplacementSuggestion,
   ExportStatus,
+  ProtectionLevel,
+  ProtectionCounts,
+  ScheduleHistoryStatus,
+  RepairPreviewResponse,
+  RepairTrigger,
 } from '../api/types';
 import {
   getPeriodNumber,
@@ -51,6 +60,8 @@ import {
   parseViolationTargets,
   isCellHighlighted,
   buildSlotKey,
+  getSlotProtectionLevel,
+  formatRepairStrategyLabel,
   type HighlightedSlotTarget,
 } from '../utils/studioUtils';
 import './studio.css';
@@ -135,8 +146,27 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   const [suggestionSubjectFilter, setSuggestionSubjectFilter] = useState<string>('');
   const assistAbortRef = useRef<AbortController | null>(null);
 
-  const [undoStack, setUndoStack] = useState<ScheduleEditRequest[]>([]);
-  const [redoStack, setRedoStack] = useState<ScheduleEditRequest[]>([]);
+  // Unified Assignment Protection, Adaptive Conflict Repair & Transactional Undo/Redo (Phase 2/3)
+  const [protectionsMap, setProtectionsMap] = useState<Record<string, ProtectionLevel>>({});
+  const [protectionCounts, setProtectionCounts] = useState<ProtectionCounts>({
+    hardLockCount: 0,
+    protectedCount: 0,
+    totalConfigured: 0,
+  });
+  const [historyStatus, setHistoryStatus] = useState<ScheduleHistoryStatus>({
+    canUndo: false,
+    canRedo: false,
+    undoDepth: 0,
+    redoDepth: 0,
+    lastUndoSummary: null,
+    lastRedoSummary: null,
+  });
+  const [repairPreview, setRepairPreview] = useState<RepairPreviewResponse | null>(null);
+  const [isRunningRepair, setIsRunningRepair] = useState<boolean>(false);
+  const [isApplyingRepair, setIsApplyingRepair] = useState<boolean>(false);
+  const [lastAppliedWasRepair, setLastAppliedWasRepair] = useState<boolean>(false);
+  const repairAbortRef = useRef<AbortController | null>(null);
+
   const [isApplyingEdit, setIsApplyingEdit] = useState<boolean>(false);
   const [editSuccessNotice, setEditSuccessNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -172,6 +202,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     setDestinationsMap({});
     setSuggestionsOutcome(null);
     setSuggestionSubjectFilter('');
+    setRepairPreview(null);
   }, [selectedClass, viewMode]);
 
   // Disable edit mode if switching to teacher perspective
@@ -210,6 +241,8 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           exportedRevision: sum.exportsSynced ? (sum.revision ?? 0) : 0,
           lastError: null,
         });
+        if (sum.history) setHistoryStatus(sum.history);
+        if (sum.protectionCounts) setProtectionCounts(sum.protectionCounts);
       }
     } catch (e) {
       console.warn('Failed to fetch schedule summary:', e);
@@ -259,6 +292,9 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       if (viewMode === 'class' && selectedClass) {
         const res = await client.getClassGrid(selectedClass);
         if (res.grid) setCurrentGrid(res.grid);
+        if (res.protections) setProtectionsMap(res.protections);
+        if (res.protectionCounts) setProtectionCounts(res.protectionCounts);
+        if (res.history) setHistoryStatus(res.history);
       } else if (viewMode === 'teacher' && selectedTeacher) {
         const res = await client.getTeacherGrid(selectedTeacher);
         if (res.grid) setCurrentGrid(res.grid);
@@ -590,6 +626,141 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     setEditValidation(null);
     setDestinationsMap({});
     setSuggestionsOutcome(null);
+    setRepairPreview(null);
+  };
+
+  const handleSetSlotProtection = async (dayUpper: string, period: number, level: ProtectionLevel) => {
+    if (!selectedClass) return;
+    try {
+      const res = await client.setSlotProtection({
+        classId: selectedClass,
+        day: dayUpper,
+        period,
+        protectionLevel: level,
+      });
+      setProtectionCounts(res.counts);
+      const classPrefix = `${selectedClass.trim().toUpperCase()}|`;
+      const filteredForClass: Record<string, ProtectionLevel> = {};
+      for (const [k, v] of Object.entries(res.protections || {})) {
+        if (k.startsWith(classPrefix)) {
+          filteredForClass[k] = v;
+        }
+      }
+      setProtectionsMap(filteredForClass);
+      setRepairPreview(null);
+      if (selectedSourceSlot) {
+        await loadSmartAssistForSource(selectedSourceSlot.day, selectedSourceSlot.period, suggestionSubjectFilter);
+      }
+      showEditSuccessNotice(
+        `Updated protection at ${dayUpper} P${period} to ${level.replace('_', ' ')}.`,
+        4000
+      );
+    } catch (err: unknown) {
+      alert(`Failed to update slot protection: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handlePreviewRepair = async (trigger: RepairTrigger) => {
+    repairAbortRef.current?.abort();
+    const controller = new AbortController();
+    repairAbortRef.current = controller;
+    setIsRunningRepair(true);
+    setRepairPreview(null);
+    try {
+      const payload =
+        trigger === 'REPAIR_CONFLICTS'
+          ? { trigger: 'REPAIR_CONFLICTS' as RepairTrigger, timeLimitSeconds: 12 }
+          : {
+              trigger,
+              classId: selectedClass,
+              source: selectedSourceSlot
+                ? { day: selectedSourceSlot.day, period: selectedSourceSlot.period }
+                : undefined,
+              target: selectedTargetSlot
+                ? { day: selectedTargetSlot.day, period: selectedTargetSlot.period }
+                : undefined,
+              timeLimitSeconds: 12,
+            };
+      const res = await client.previewRepair(payload, controller.signal);
+      if (!controller.signal.aborted) {
+        setRepairPreview(res);
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      alert(`Adaptive repair preview failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsRunningRepair(false);
+      }
+    }
+  };
+
+  const handleCancelRepair = async () => {
+    repairAbortRef.current?.abort();
+    setIsRunningRepair(false);
+    try {
+      await client.cancelRepair();
+    } catch (err) {
+      console.warn('Cancel repair error:', err);
+    }
+  };
+
+  const handleRejectRepair = async () => {
+    const pid = repairPreview?.proposalId;
+    setRepairPreview(null);
+    if (pid) {
+      try {
+        await client.rejectRepair(pid);
+      } catch (err) {
+        console.warn('Reject repair cleanup failed:', err);
+      }
+    }
+    showEditSuccessNotice('Repair proposal dismissed. Active timetable remains unchanged.', 4000);
+  };
+
+  const handleApplyRepair = async () => {
+    if (!repairPreview?.proposalId || !repairPreview.canApply || !repairPreview.independentValidationPassed) {
+      return;
+    }
+    setIsApplyingRepair(true);
+    try {
+      const res = await client.applyRepair({
+        proposalId: repairPreview.proposalId,
+        expectedRevision: repairPreview.baseRevision,
+      });
+      if (res.status === 'SUCCESS') {
+        setLastAppliedWasRepair(true);
+        if (res.history) setHistoryStatus(res.history);
+        setExportStatus((prev) => ({
+          available: true,
+          exportsSynced: Boolean(res.exportsSynced),
+          syncing: Boolean(res.exportsPending),
+          currentRevision: res.revision ?? (prev?.currentRevision ?? 0) + 1,
+          exportedRevision: res.exportsSynced ? (res.revision ?? 0) : (prev?.exportedRevision ?? 0),
+          lastError: null,
+        }));
+        const stratLabel = formatRepairStrategyLabel(String(res.strategyUsed ?? repairPreview.strategyUsed));
+        const movedCount = res.changedAssignmentsCount ?? repairPreview.movedAssignments.length;
+        handleCancelSelection();
+        await Promise.all([fetchGrid(), fetchSummary(), fetchValidation()]);
+        showEditSuccessNotice(
+          `Applied adaptive repair (${stratLabel}, ${movedCount} slot change(s), Rev ${res.revision ?? 'updated'}). Background export sync queued.`,
+          9000
+        );
+      } else {
+        alert(`Repair could not be applied: ${res.error || res.message || 'Validation failed'}`);
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiError && err.statusCode === 409) {
+        alert(`Repair proposal is stale: ${err.message}. Refreshing latest schedule.`);
+        handleCancelSelection();
+        await Promise.all([fetchSummary(), fetchGrid(), fetchValidation()]);
+      } else {
+        alert(`Failed to apply repair: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      setIsApplyingRepair(false);
+    }
   };
 
   const handleApplySwap = async () => {
@@ -609,13 +780,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
       const res = await client.applyScheduleEdit(req);
       if (res.status === 'SUCCESS') {
-        // Record inverted action for Undo
-        setUndoStack((prev) => [
-          ...prev,
-          { classId: selectedClass, source: req.target, target: req.source, operation: op },
-        ]);
-        setRedoStack([]);
-
+        setLastAppliedWasRepair(false);
         setExportStatus((prev) => ({
           available: true,
           exportsSynced: Boolean(res.exportsSynced),
@@ -659,72 +824,43 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   };
 
   const handleUndo = async () => {
-    if (undoStack.length === 0 || isApplyingEdit) return;
-    const lastAction = undoStack[undoStack.length - 1];
+    if (!historyStatus.canUndo || isApplyingEdit || isApplyingRepair) return;
     setIsApplyingEdit(true);
     try {
-      const res = await client.applyScheduleEdit({
-        ...lastAction,
-        expectedRevision: summary?.revision,
-      });
+      const res = await client.undoScheduleEdit(summary?.revision);
       if (res.status === 'SUCCESS') {
-        setUndoStack((prev) => prev.slice(0, prev.length - 1));
-        setRedoStack((prev) => [
-          ...prev,
-          {
-            classId: lastAction.classId,
-            source: lastAction.target,
-            target: lastAction.source,
-            operation: lastAction.operation,
-          },
-        ]);
+        if (res.history) setHistoryStatus(res.history);
+        setLastAppliedWasRepair(false);
         handleCancelSelection();
-        await fetchGrid();
-        await fetchSummary();
-        await fetchValidation();
+        await Promise.all([fetchGrid(), fetchSummary(), fetchValidation()]);
         showEditSuccessNotice(
-          `✓ Undo applied (Rev ${res.revision ?? 'updated'}): Slot positions reverted. Background export refresh queued.`,
+          `✓ ${res.message || 'Undo applied'} (Rev ${res.revision ?? 'updated'}). Background export refresh queued.`,
           7000
         );
       }
-    } catch (err) {
-      console.error('Undo failed:', err);
+    } catch (err: unknown) {
+      alert(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsApplyingEdit(false);
     }
   };
 
   const handleRedo = async () => {
-    if (redoStack.length === 0 || isApplyingEdit) return;
-    const nextAction = redoStack[redoStack.length - 1];
+    if (!historyStatus.canRedo || isApplyingEdit || isApplyingRepair) return;
     setIsApplyingEdit(true);
     try {
-      const res = await client.applyScheduleEdit({
-        ...nextAction,
-        expectedRevision: summary?.revision,
-      });
+      const res = await client.redoScheduleEdit(summary?.revision);
       if (res.status === 'SUCCESS') {
-        setRedoStack((prev) => prev.slice(0, prev.length - 1));
-        setUndoStack((prev) => [
-          ...prev,
-          {
-            classId: nextAction.classId,
-            source: nextAction.target,
-            target: nextAction.source,
-            operation: nextAction.operation,
-          },
-        ]);
+        if (res.history) setHistoryStatus(res.history);
         handleCancelSelection();
-        await fetchGrid();
-        await fetchSummary();
-        await fetchValidation();
+        await Promise.all([fetchGrid(), fetchSummary(), fetchValidation()]);
         showEditSuccessNotice(
-          `✓ Redo applied (Rev ${res.revision ?? 'updated'}): Slot positions reapplied. Background export refresh queued.`,
+          `✓ ${res.message || 'Redo applied'} (Rev ${res.revision ?? 'updated'}). Background export refresh queued.`,
           7000
         );
       }
-    } catch (err) {
-      console.error('Redo failed:', err);
+    } catch (err: unknown) {
+      alert(`Redo failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsApplyingEdit(false);
     }
@@ -846,24 +982,24 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               </Button>
 
               {isEditMode && (
-                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center' }}>
                   <Button
                     variant="secondary"
                     size="sm"
                     leftIcon={<Undo2 size={13} />}
                     onClick={handleUndo}
-                    disabled={undoStack.length === 0 || isApplyingEdit}
-                    title={`Undo (${undoStack.length} actions)`}
+                    disabled={!historyStatus.canUndo || isApplyingEdit || isApplyingRepair}
+                    title={historyStatus.lastUndoSummary ? `Undo: ${historyStatus.lastUndoSummary}` : 'Nothing to undo'}
                   >
-                    Undo
+                    {lastAppliedWasRepair && historyStatus.canUndo ? 'Undo Applied Repair' : 'Undo'}
                   </Button>
                   <Button
                     variant="secondary"
                     size="sm"
                     leftIcon={<Redo2 size={13} />}
                     onClick={handleRedo}
-                    disabled={redoStack.length === 0 || isApplyingEdit}
-                    title={`Redo (${redoStack.length} actions)`}
+                    disabled={!historyStatus.canRedo || isApplyingEdit || isApplyingRepair}
+                    title={historyStatus.lastRedoSummary ? `Redo: ${historyStatus.lastRedoSummary}` : 'Nothing to redo'}
                   >
                     Redo
                   </Button>
@@ -1060,9 +1196,22 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 <CheckCircle2 size={18} className="text-jade" />
                 <span>{editSuccessNotice}</span>
               </div>
-              <Button variant="ghost" size="sm" onClick={() => setEditSuccessNotice(null)}>
-                <X size={14} />
-              </Button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                {lastAppliedWasRepair && historyStatus.canUndo && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    leftIcon={<Undo2 size={13} />}
+                    onClick={handleUndo}
+                    disabled={isApplyingEdit}
+                  >
+                    Undo Applied Repair
+                  </Button>
+                )}
+                <Button variant="ghost" size="sm" onClick={() => setEditSuccessNotice(null)}>
+                  <X size={14} />
+                </Button>
+              </div>
             </div>
           )}
 
@@ -1093,10 +1242,26 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 )}
               </div>
               <div className="edit-mode-bar__actions">
-                {undoStack.length > 0 && (
-                  <Badge variant="gold" size="sm">
-                    {undoStack.length} Edit{undoStack.length > 1 ? 's' : ''} in Session
+                {protectionCounts.totalConfigured > 0 && (
+                  <Badge variant="neutral" size="sm">
+                    {protectionCounts.hardLockCount} Locked · {protectionCounts.protectedCount} Protected
                   </Badge>
+                )}
+                {historyStatus.undoDepth > 0 && (
+                  <Badge variant="gold" size="sm">
+                    {historyStatus.undoDepth} Edit{historyStatus.undoDepth > 1 ? 's' : ''} in History
+                  </Badge>
+                )}
+                {(summary?.totalHardViolations ?? 0) > 0 && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leftIcon={<Wrench size={13} />}
+                    onClick={() => handlePreviewRepair('REPAIR_CONFLICTS')}
+                    isLoading={isRunningRepair}
+                  >
+                    Repair Existing Conflicts
+                  </Button>
                 )}
                 {selectedSourceSlot && (
                   <Button variant="outline" size="sm" leftIcon={<X size={12} />} onClick={handleCancelSelection}>
@@ -1154,6 +1319,59 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   Cancel
                 </Button>
               </div>
+
+              {/* Assignment Protection Level Selector for Selected Slot */}
+              {(() => {
+                const currentProt = getSlotProtectionLevel(
+                  protectionsMap,
+                  selectedClass,
+                  selectedSourceSlot.day,
+                  selectedSourceSlot.period
+                );
+                return (
+                  <div className="protection-selector-bar">
+                    <div style={{ fontSize: '0.77rem', color: 'var(--color-text-secondary)' }}>
+                      <strong>Assignment Protection ({selectedSourceSlot.day} P{selectedSourceSlot.period}):</strong>{' '}
+                      <span>
+                        {currentProt === 'HARD_LOCK'
+                          ? 'Hard Lock — cannot move during manual edits or adaptive repair.'
+                          : currentProt === 'PROTECTED'
+                          ? 'Protected — repair moves this slot only when strictly necessary (50x penalty).'
+                          : 'Flexible — standard minimal-disruption priority.'}
+                      </span>
+                    </div>
+                    <div className="protection-selector-group">
+                      <button
+                        type="button"
+                        className={`protection-pill-btn ${currentProt === 'FLEXIBLE' ? 'is-active-flexible' : ''}`}
+                        onClick={() =>
+                          handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'FLEXIBLE')
+                        }
+                      >
+                        <Unlock size={12} /> Flexible
+                      </button>
+                      <button
+                        type="button"
+                        className={`protection-pill-btn ${currentProt === 'PROTECTED' ? 'is-active-protected' : ''}`}
+                        onClick={() =>
+                          handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'PROTECTED')
+                        }
+                      >
+                        <Shield size={12} /> Protected
+                      </button>
+                      <button
+                        type="button"
+                        className={`protection-pill-btn ${currentProt === 'HARD_LOCK' ? 'is-active-hard-lock' : ''}`}
+                        onClick={() =>
+                          handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'HARD_LOCK')
+                        }
+                      >
+                        <Lock size={12} /> Hard Lock
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="suggestions-panel">
                 <div className="suggestions-panel__header">
@@ -1401,9 +1619,33 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                       </div>
                     ) : (
                       <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
-                          <AlertTriangle size={16} className="text-crimson" />
-                          <span>Hard Constraint Violation: Edit cannot be applied.</span>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
+                            <AlertTriangle size={16} className="text-crimson" />
+                            <span>Hard Constraint Violation: Direct swap cannot be applied.</span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                            {isRunningRepair ? (
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                leftIcon={<StopCircle size={13} />}
+                                onClick={handleCancelRepair}
+                              >
+                                Cancel Repair
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                leftIcon={<Wrench size={13} />}
+                                onClick={() => handlePreviewRepair('SWAP')}
+                                disabled={isApplyingRepair}
+                              >
+                                Preview Repair
+                              </Button>
+                            )}
+                          </div>
                         </div>
                         <ul className="swap-violation-list">
                           {editValidation.errors.map((err, i) => (
@@ -1480,7 +1722,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               )}
 
               <div className="swap-preview-actions">
-                <Button variant="outline" size="sm" onClick={handleCancelSelection} disabled={isApplyingEdit}>
+                <Button variant="outline" size="sm" onClick={handleCancelSelection} disabled={isApplyingEdit || isRunningRepair}>
                   Cancel
                 </Button>
                 <Button
@@ -1488,12 +1730,268 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   size="sm"
                   leftIcon={<Check size={14} />}
                   onClick={handleApplySwap}
-                  disabled={!editValidation?.isValid || editValidation?.checking || isApplyingEdit}
+                  disabled={!editValidation?.isValid || editValidation?.checking || isApplyingEdit || isRunningRepair}
                   isLoading={isApplyingEdit}
                 >
                   Confirm & Apply Edit
                 </Button>
               </div>
+            </div>
+          )}
+
+          {/* Adaptive Conflict Repair Preview & Approval Panel */}
+          {isEditMode && (isRunningRepair || repairPreview) && (
+            <div className="repair-preview-panel" data-testid="adaptive-repair-preview-panel">
+              {isRunningRepair && !repairPreview ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                    <LoadingSpinner size="sm" />
+                    <div>
+                      <strong>Running Hybrid Adaptive Conflict Repair...</strong>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--color-text-tertiary)' }}>
+                        Executing Strategy A (Local Repair) → Strategy B (Neighbour Expansion) → Strategy C (Global Re-Optimization) with independent H1–H10 check.
+                      </div>
+                    </div>
+                  </div>
+                  <Button variant="danger" size="sm" leftIcon={<StopCircle size={13} />} onClick={handleCancelRepair}>
+                    Cancel Repair
+                  </Button>
+                </div>
+              ) : repairPreview ? (
+                <>
+                  <div className="repair-preview-header">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <Wrench size={17} className="text-terracotta" />
+                      <strong>Adaptive Conflict Repair Proposal</strong>
+                      <Badge
+                        variant={
+                          repairPreview.repairStatus === 'OPTIMAL' || repairPreview.repairStatus === 'FEASIBLE'
+                            ? 'jade'
+                            : repairPreview.repairStatus === 'CANCELLED'
+                            ? 'gold'
+                            : 'crimson'
+                        }
+                        size="sm"
+                      >
+                        {repairPreview.repairStatus}
+                      </Badge>
+                      <Badge variant="neutral" size="sm">
+                        {formatRepairStrategyLabel(repairPreview.strategyUsed)}
+                      </Badge>
+                      {repairPreview.independentValidationPassed && (
+                        <Badge variant="jade" size="sm">
+                          Independently Validated (H1–H10)
+                        </Badge>
+                      )}
+                    </div>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--color-text-tertiary)' }}>
+                      {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision}
+                    </span>
+                  </div>
+
+                  <div
+                    className={`validation-alert-banner ${
+                      repairPreview.canApply ? 'is-pass' : 'is-fail'
+                    }`}
+                    style={{ margin: 0 }}
+                  >
+                    {repairPreview.canApply ? (
+                      <CheckCircle2 size={16} className="text-jade" />
+                    ) : (
+                      <AlertTriangle size={16} className="text-crimson" />
+                    )}
+                    <span>{repairPreview.message}</span>
+                  </div>
+
+                  {/* Conflict Classification Record (Pre-Existing vs Introduced vs Resolved vs Remaining) */}
+                  <div className="repair-conflict-summary-grid">
+                    <div className="repair-stat-tile">
+                      <div className="repair-stat-tile__label">Pre-Existing Conflicts</div>
+                      <div className="repair-stat-tile__value">
+                        {repairPreview.conflicts.preExistingCount}
+                      </div>
+                    </div>
+                    <div className="repair-stat-tile">
+                      <div className="repair-stat-tile__label">Introduced By Edit</div>
+                      <div className="repair-stat-tile__value text-crimson">
+                        {repairPreview.conflicts.introducedByEditCount}
+                      </div>
+                    </div>
+                    <div className="repair-stat-tile">
+                      <div className="repair-stat-tile__label">Resolved By Repair</div>
+                      <div className="repair-stat-tile__value text-jade">
+                        {repairPreview.conflicts.resolvedCount}
+                      </div>
+                    </div>
+                    <div className="repair-stat-tile">
+                      <div className="repair-stat-tile__label">Remaining After Repair</div>
+                      <div
+                        className={`repair-stat-tile__value ${
+                          repairPreview.conflicts.remainingCount === 0 ? 'text-jade' : 'text-crimson'
+                        }`}
+                      >
+                        {repairPreview.conflicts.remainingCount}
+                      </div>
+                    </div>
+                    <div className="repair-stat-tile">
+                      <div className="repair-stat-tile__label">Changed Assignments</div>
+                      <div className="repair-stat-tile__value">
+                        {repairPreview.metrics.changedAssignmentsCount}
+                        <span style={{ fontSize: '0.7rem', fontWeight: 400, marginLeft: '0.3rem', color: 'var(--color-text-tertiary)' }}>
+                          ({repairPreview.metrics.protectedAssignmentsMovedCount} Prot / {repairPreview.metrics.flexibleAssignmentsMovedCount} Flex)
+                        </span>
+                      </div>
+                    </div>
+                    <div className="repair-stat-tile">
+                      <div className="repair-stat-tile__label">Quality Impact</div>
+                      <div className="repair-stat-tile__value text-gold">
+                        {repairPreview.metrics.qualityBefore.toFixed(1)} → {repairPreview.metrics.qualityAfter.toFixed(1)}
+                        <span style={{ fontSize: '0.72rem', marginLeft: '0.25rem' }}>
+                          ({repairPreview.metrics.qualityDelta >= 0 ? '+' : ''}
+                          {repairPreview.metrics.qualityDelta.toFixed(1)})
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Scope & Soft Objectives Summary */}
+                  <div className="swap-impact-metrics">
+                    <span>
+                      <strong>Affected Classes ({repairPreview.affectedClasses.length}):</strong>{' '}
+                      {repairPreview.affectedClasses.join(', ') || 'None'}
+                    </span>
+                    <span>•</span>
+                    <span>
+                      <strong>Affected Teachers ({repairPreview.affectedTeachers.length}):</strong>{' '}
+                      {repairPreview.affectedTeachers.join(', ') || 'None'}
+                    </span>
+                    <span>•</span>
+                    <span>
+                      <strong>Soft Δ (S1/S2/S4):</strong>{' '}
+                      {repairPreview.metrics.softPenaltyDelta > 0 ? '+' : ''}
+                      {repairPreview.metrics.softPenaltyDelta} (S1 {repairPreview.metrics.s1Delta >= 0 ? `+${repairPreview.metrics.s1Delta}` : repairPreview.metrics.s1Delta}, S2 {repairPreview.metrics.s2Delta >= 0 ? `+${repairPreview.metrics.s2Delta}` : repairPreview.metrics.s2Delta}, S4 {repairPreview.metrics.s4Delta >= 0 ? `+${repairPreview.metrics.s4Delta}` : repairPreview.metrics.s4Delta}; S3/S5/S6 Not Evaluated)
+                    </span>
+                  </div>
+
+                  {/* All Moved Assignments Table (Before & After across all affected classes) */}
+                  {repairPreview.movedAssignments.length > 0 && (
+                    <div style={{ overflowX: 'auto' }}>
+                      <table className="repair-delta-table">
+                        <thead>
+                          <tr>
+                            <th>Class</th>
+                            <th>Slot</th>
+                            <th>Before</th>
+                            <th>After</th>
+                            <th>Protection</th>
+                            <th>Role</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {repairPreview.movedAssignments.map((delta, idx) => (
+                            <tr key={idx}>
+                              <td><strong>{delta.classDisplayName}</strong></td>
+                              <td>
+                                {delta.day} P{delta.period}
+                                {delta.timing ? (
+                                  <span style={{ display: 'block', fontSize: '0.69rem', color: 'var(--color-text-tertiary)' }}>
+                                    {delta.timing}
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td>
+                                {delta.previousAssignment.isFree
+                                  ? 'FREE'
+                                  : `${delta.previousAssignment.subject} (${delta.previousAssignment.teacherCode})`}
+                              </td>
+                              <td>
+                                <strong>
+                                  {delta.proposedAssignment.isFree
+                                    ? 'FREE'
+                                    : `${delta.proposedAssignment.subject} (${delta.proposedAssignment.teacherCode})`}
+                                </strong>
+                              </td>
+                              <td>
+                                <Badge
+                                  variant={
+                                    delta.protectionLevel === 'HARD_LOCK'
+                                      ? 'crimson'
+                                      : delta.protectionLevel === 'PROTECTED'
+                                      ? 'gold'
+                                      : 'neutral'
+                                  }
+                                  size="sm"
+                                >
+                                  {delta.protectionLevel}
+                                </Badge>
+                              </td>
+                              <td>
+                                <Badge variant={delta.role === 'REQUESTED_EDIT' ? 'jade' : 'neutral'} size="sm">
+                                  {delta.role === 'REQUESTED_EDIT' ? 'Requested Edit' : 'Repair Move'}
+                                </Badge>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Conflict & Solver Diagnostic Details */}
+                  {(repairPreview.conflicts.introducedByEditConflicts.length > 0 ||
+                    repairPreview.conflicts.preExistingConflicts.length > 0 ||
+                    repairPreview.attemptHistory.length > 0) && (
+                    <details className="swap-existing-warnings">
+                      <summary>
+                        <Info size={14} />
+                        <span>
+                          Inspect Conflict Classification &amp; Solver Strategy Trace ({repairPreview.attemptHistory.length} stage(s))
+                        </span>
+                      </summary>
+                      <div style={{ marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                        {repairPreview.conflicts.introducedByEditConflicts.map((c, i) => (
+                          <div key={`intro-${i}`}>
+                            <strong>[Introduced • {c.constraintId}]</strong> {c.day} P{c.period} • {c.className} • {c.teacher}: {c.reason}
+                          </div>
+                        ))}
+                        {repairPreview.conflicts.preExistingConflicts.map((c, i) => (
+                          <div key={`pre-${i}`}>
+                            <strong>[Pre-Existing • {c.constraintId}]</strong> {c.day} P{c.period} • {c.className}: {c.reason}
+                          </div>
+                        ))}
+                        {repairPreview.attemptHistory.map((att, i) => (
+                          <div key={`att-${i}`} style={{ color: 'var(--color-text-tertiary)' }}>
+                            <strong>{formatRepairStrategyLabel(att.strategy)}:</strong> {att.status} ({att.elapsedMs} ms, {att.unlockedSlotsCount} unlocked slots, {att.variablesCount} vars) — {att.detail}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+
+                  {/* Explicit Approval Controls */}
+                  <div className="swap-preview-actions">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      leftIcon={<X size={14} />}
+                      onClick={handleRejectRepair}
+                      disabled={isApplyingRepair}
+                    >
+                      Reject Repair
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      leftIcon={<Check size={14} />}
+                      onClick={handleApplyRepair}
+                      disabled={!repairPreview.canApply || !repairPreview.independentValidationPassed || isApplyingRepair}
+                      isLoading={isApplyingRepair}
+                    >
+                      Apply Repair
+                    </Button>
+                  </div>
+                </>
+              ) : null}
             </div>
           )}
 
@@ -1592,10 +2090,21 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           else if (cell.category === 'SPECIAL_CURRICULAR') catClass = 'cell--special';
                           else if (cell.category === 'LAB') catClass = 'cell--lab';
 
+                          const protLevel =
+                            viewMode === 'class' && periodNum !== null
+                              ? getSlotProtectionLevel(protectionsMap, selectedClass, dayUpper, periodNum)
+                              : 'FLEXIBLE';
+                          const protClass =
+                            protLevel === 'HARD_LOCK'
+                              ? 'is-hard-locked'
+                              : protLevel === 'PROTECTED'
+                              ? 'is-protected'
+                              : '';
+
                           const tooltipText = destEval
-                            ? `${cell.fullText}\n${destEval.summaryReason}`
+                            ? `${cell.fullText}\nProtection: ${protLevel}\n${destEval.summaryReason}`
                             : isEditable
-                            ? `${cell.fullText}\n(Click to select for swap/move)`
+                            ? `${cell.fullText}\nProtection: ${protLevel}\n(Click to select for swap/move or change protection)`
                             : cell.fullText;
 
                           return (
@@ -1605,12 +2114,22 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                                   isEditable ? 'is-editable' : ''
                                 } ${isRecess ? 'is-recess-locked' : ''} ${isSource ? 'is-source-selected' : ''} ${
                                   isTarget ? 'is-target-selected' : ''
-                                } ${destClass}`}
+                                } ${destClass} ${protClass}`}
                                 title={tooltipText}
                                 onClick={() => handleCellClick(dayLabel, cIdx, cell, rowCells)}
                               >
                                 <span className="cell-main">{cell.mainText}</span>
                                 {cell.subText && <span className="cell-sub">{cell.subText}</span>}
+                                {protLevel === 'HARD_LOCK' && (
+                                  <span className="cell-prot-badge is-hard-lock">
+                                    <Lock size={9} /> Hard Lock
+                                  </span>
+                                )}
+                                {protLevel === 'PROTECTED' && (
+                                  <span className="cell-prot-badge is-protected">
+                                    <Shield size={9} /> Protected
+                                  </span>
+                                )}
                                 {destPillText && (
                                   <span className={`cell-dest-pill ${destPillKind}`}>{destPillText}</span>
                                 )}

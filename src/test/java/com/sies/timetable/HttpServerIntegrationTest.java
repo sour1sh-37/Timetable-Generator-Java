@@ -66,6 +66,7 @@ public class HttpServerIntegrationTest {
 
         JsonNode json = mapper.readTree(response.body());
         assertEquals("UP", json.get("status").asText());
+        assertEquals("1.3.0", json.get("apiVersion").asText());
         assertEquals("Google OR-Tools CP-SAT", json.get("solver").get("engine").asText());
         assertTrue(json.get("jvm").get("pid").asLong() > 0);
     }
@@ -696,6 +697,232 @@ public class HttpServerIntegrationTest {
                 assertTrue(firstV.has("affectedTeacherCodes"));
                 assertTrue(firstV.has("affectedSlots"));
             }
+        } finally {
+            server.setLatestResultForTesting(null);
+        }
+    }
+
+    @Test
+    public void testProtectionAndAdaptiveRepairAndUndoRedoHttpLifecycle() throws Exception {
+        com.sies.timetable.model.ManualTimetableModel model = new com.sies.timetable.model.ManualTimetableModel();
+        model.setStandardsRange(5, 5);
+        model.setDivisionCount(5, 2); // V-A, V-B
+        for (com.sies.timetable.model.Day d : com.sies.timetable.model.Day.values()) {
+            model.setDailyPeriods(d, d == com.sies.timetable.model.Day.SATURDAY ? 5 : 8);
+            model.setDailyRecessEnabled(d, d != com.sies.timetable.model.Day.SATURDAY);
+        }
+        model.setWeeklyRequiredPeriodsPerClass(45);
+
+        com.sies.timetable.model.Subject math = new com.sies.timetable.model.Subject("MATHS", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject hindi = new com.sies.timetable.model.Subject("HINDI", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject eng = new com.sies.timetable.model.Subject("ENGLISH", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject sci = new com.sies.timetable.model.Subject("SCIENCE", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject soc = new com.sies.timetable.model.Subject("SOCIAL", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        com.sies.timetable.model.Subject mar = new com.sies.timetable.model.Subject("MARATHI", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
+        model.addSubject(math);
+        model.addSubject(hindi);
+        model.addSubject(eng);
+        model.addSubject(sci);
+        model.addSubject(soc);
+        model.addSubject(mar);
+
+        List<com.sies.timetable.model.SchoolClass> cls = model.getGeneratedClasses();
+        com.sies.timetable.model.SchoolClass cA = cls.get(0);
+        com.sies.timetable.model.SchoolClass cB = cls.get(1);
+
+        var pMa = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Math A", "TMA", false);
+        pMa.setClassTeacherOf(cA);
+        pMa.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(math, List.of(cA), 6));
+        model.addProfessor(pMa);
+        var pMb = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Math B", "TMB", false);
+        pMb.setClassTeacherOf(cB);
+        pMb.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(math, List.of(cB), 6));
+        model.addProfessor(pMb);
+
+        var pHin = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Hindi Shared", "THN", false);
+        pHin.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(hindi, List.of(cA), 3));
+        pHin.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(hindi, List.of(cB), 3));
+        model.addProfessor(pHin);
+
+        var pEa = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Eng A", "TEA", false);
+        pEa.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(eng, List.of(cA), 8));
+        model.addProfessor(pEa);
+        var pEb = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Eng B", "TEB", false);
+        pEb.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(eng, List.of(cB), 8));
+        model.addProfessor(pEb);
+        var pSa = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Sci A", "TSA", false);
+        pSa.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(sci, List.of(cA), 11));
+        model.addProfessor(pSa);
+        var pSb = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Sci B", "TSB", false);
+        pSb.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(sci, List.of(cB), 11));
+        model.addProfessor(pSb);
+        var pSoa = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Soc A", "TOA", false);
+        pSoa.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(soc, List.of(cA), 11));
+        model.addProfessor(pSoa);
+        var pSob = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Soc B", "TOB", false);
+        pSob.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(soc, List.of(cB), 11));
+        model.addProfessor(pSob);
+        var pMra = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Mar A", "TRA", false);
+        pMra.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(mar, List.of(cA), 6));
+        model.addProfessor(pMra);
+        var pMrb = new com.sies.timetable.model.ManualTimetableModel.ProfessorEntry("Mar B", "TRB", false);
+        pMrb.addAllocation(new com.sies.timetable.model.ManualTimetableModel.AllocationEntry(mar, List.of(cB), 6));
+        model.addProfessor(pMrb);
+
+        com.sies.timetable.config.SchoolConfig cfg = model.getStructureConfig();
+        cfg.setOutputDir("target/test-output-phase3-http");
+        com.sies.timetable.reconciliation.AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfg);
+
+        List<com.sies.timetable.model.ScheduleAssignment> assigns = new ArrayList<>();
+        for (int ci = 0; ci < 2; ci++) {
+            com.sies.timetable.model.SchoolClass sc = cls.get(ci);
+            var aMath = rec.allocations().stream().filter(a -> a.getSchoolClass().equals(sc) && a.getSubject().equals(math)).findFirst().orElseThrow();
+            var aHin = rec.allocations().stream().filter(a -> a.getSchoolClass().equals(sc) && a.getSubject().equals(hindi)).findFirst().orElseThrow();
+            var aEng = rec.allocations().stream().filter(a -> a.getSchoolClass().equals(sc) && a.getSubject().equals(eng)).findFirst().orElseThrow();
+            var aSci = rec.allocations().stream().filter(a -> a.getSchoolClass().equals(sc) && a.getSubject().equals(sci)).findFirst().orElseThrow();
+            var aSoc = rec.allocations().stream().filter(a -> a.getSchoolClass().equals(sc) && a.getSubject().equals(soc)).findFirst().orElseThrow();
+            var aMar = rec.allocations().stream().filter(a -> a.getSchoolClass().equals(sc) && a.getSubject().equals(mar)).findFirst().orElseThrow();
+            for (com.sies.timetable.model.Day d : cfg.getDays()) {
+                int maxP = cfg.getDailyPeriods(d);
+                boolean mwf = (d == com.sies.timetable.model.Day.MONDAY || d == com.sies.timetable.model.Day.WEDNESDAY || d == com.sies.timetable.model.Day.FRIDAY);
+                for (int p = 1; p <= maxP; p++) {
+                    var period = cfg.getPeriods().get(p);
+                    var ts = new com.sies.timetable.model.TimeSlot(d, period);
+                    var pick = switch (p) {
+                        case 1 -> aMath;
+                        case 2 -> (ci == 1 ? !mwf : mwf) ? aHin : aEng;
+                        case 3, 7 -> aSci;
+                        case 4, 8 -> aSoc;
+                        case 5 -> aMar;
+                        default -> aEng;
+                    };
+                    assigns.add(new com.sies.timetable.model.ScheduleAssignment(sc, ts, pick.getTeacher(), pick.getSubject(), pick));
+                }
+            }
+        }
+        var sched = new com.sies.timetable.model.Schedule(assigns);
+        var val = com.sies.timetable.validator.ScheduleValidator.validate(sched, rec, cfg, Collections.emptyList());
+        assertTrue(val.allHardConstraintsPassed());
+
+        try {
+            File outDir = new File(cfg.getOutputDir());
+            outDir.mkdirs();
+            com.sies.timetable.service.TimetableService.exportAll(sched, rec, val, cfg);
+            server.setLatestResultForTesting(new com.sies.timetable.service.TimetableService.GenerationResult(
+                    true, null, sched, rec, val, cfg, outDir,
+                    new File(outDir, "timetable.xlsx"), new File(outDir, "student_timetable.csv"),
+                    new File(outDir, "teacher_timetable.csv"), new File(outDir, "pdf"), 0.5
+            ));
+
+            // 1. Set slot protection via POST /api/schedule/protections & verify GET /api/schedule/protections
+            String protBody = """
+                    { "classId": "%s", "day": "MONDAY", "period": 1, "protectionLevel": "HARD_LOCK" }
+                    """.formatted(cA.getCanonicalName());
+            HttpResponse<String> protResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/protections"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(protBody)).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, protResp.statusCode());
+            JsonNode protJson = mapper.readTree(protResp.body());
+            assertEquals(1, protJson.get("counts").get("hardLockCount").asInt());
+
+            // 2. Preview repair over HTTP: VA Mon P2 <-> VA Tue P2 (causes H4 clash with VB Tue P2)
+            String repairReq = """
+                    { "trigger": "SWAP", "classId": "%s", "source": { "day": "MONDAY", "period": 2 }, "target": { "day": "TUESDAY", "period": 2 } }
+                    """.formatted(cA.getCanonicalName());
+            HttpResponse<String> prevResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/repair/preview"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(repairReq)).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, prevResp.statusCode());
+            JsonNode prevJson = mapper.readTree(prevResp.body());
+            assertTrue(prevJson.get("canApply").asBoolean());
+            assertTrue(prevJson.get("independentValidationPassed").asBoolean());
+            assertEquals("LOCAL_REPAIR", prevJson.get("strategyUsed").asText());
+            assertEquals(1, prevJson.get("conflicts").get("introducedByEditCount").asInt());
+            assertEquals(1, prevJson.get("conflicts").get("resolvedCount").asInt());
+            String proposalId = prevJson.get("proposalId").asText();
+            long baseRev = prevJson.get("baseRevision").asLong();
+
+            // 3. Stale expectedRevision apply returns 409 Conflict
+            String staleApply = """
+                    { "proposalId": "%s", "expectedRevision": %d }
+                    """.formatted(proposalId, baseRev + 50);
+            HttpResponse<String> staleResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/repair/apply"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(staleApply)).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(409, staleResp.statusCode());
+
+            // 4. Reject proposal cleanly without mutating schedule
+            HttpResponse<String> rejResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/repair/reject"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"proposalId\":\"" + proposalId + "\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, rejResp.statusCode());
+            assertTrue(mapper.readTree(rejResp.body()).get("rejected").asBoolean());
+
+            // 5. Re-preview & Apply cleanly
+            HttpResponse<String> prev2Resp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/repair/preview"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(repairReq)).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            JsonNode prev2Json = mapper.readTree(prev2Resp.body());
+            String pid2 = prev2Json.get("proposalId").asText();
+            long rev2 = prev2Json.get("baseRevision").asLong();
+
+            HttpResponse<String> appResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/repair/apply"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"proposalId\":\"" + pid2 + "\",\"expectedRevision\":" + rev2 + "}")).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, appResp.statusCode());
+            JsonNode appJson = mapper.readTree(appResp.body());
+            assertEquals("SUCCESS", appJson.get("status").asText());
+            assertTrue(appJson.get("history").get("canUndo").asBoolean());
+            long postApplyRev = appJson.get("revision").asLong();
+
+            // 6. Undo & Redo over HTTP
+            HttpResponse<String> undoResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/undo"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"expectedRevision\":" + postApplyRev + "}")).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, undoResp.statusCode());
+            JsonNode undoJson = mapper.readTree(undoResp.body());
+            assertEquals("UNDO", undoJson.get("action").asText());
+            assertTrue(undoJson.get("history").get("canRedo").asBoolean());
+            long postUndoRev = undoJson.get("revision").asLong();
+
+            HttpResponse<String> redoResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/edit/redo"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"expectedRevision\":" + postUndoRev + "}")).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, redoResp.statusCode());
+            assertEquals("REDO", mapper.readTree(redoResp.body()).get("action").asText());
+
+            // 7. Cancel endpoint responds cleanly
+            HttpResponse<String> cancelResp = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/schedule/repair/cancel"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{}")).build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(200, cancelResp.statusCode());
         } finally {
             server.setLatestResultForTesting(null);
         }

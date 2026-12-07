@@ -29,6 +29,14 @@ import type {
   AnalyticsTeachersResponse,
   AnalyticsSubjectsResponse,
   AnalyticsWorkloadResponse,
+  ProtectionsResponse,
+  SetProtectionRequest,
+  RepairPreviewRequest,
+  RepairPreviewResponse,
+  RepairApplyResponse,
+  RepairRejectResponse,
+  RepairCancelResponse,
+  HistoryActionResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -445,6 +453,80 @@ export class TimetableApiClient {
 
   async getAnalyticsWorkload(): Promise<AnalyticsWorkloadResponse> {
     return this.request<AnalyticsWorkloadResponse>('/api/analytics/workload', { method: 'GET' });
+  }
+
+  async getProtections(classId?: string): Promise<ProtectionsResponse> {
+    const url = classId
+      ? `/api/schedule/protections?classId=${encodeURIComponent(classId)}`
+      : '/api/schedule/protections';
+    return this.request<ProtectionsResponse>(url, { method: 'GET' });
+  }
+
+  async setSlotProtection(payload: SetProtectionRequest): Promise<ProtectionsResponse> {
+    return this.request<ProtectionsResponse>('/api/schedule/protections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async previewRepair(
+    payload: RepairPreviewRequest,
+    signal?: AbortSignal
+  ): Promise<RepairPreviewResponse> {
+    return this.request<RepairPreviewResponse>(
+      '/api/schedule/repair/preview',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      35000
+    );
+  }
+
+  async cancelRepair(): Promise<RepairCancelResponse> {
+    return this.request<RepairCancelResponse>('/api/schedule/repair/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  }
+
+  async applyRepair(payload: {
+    proposalId: string;
+    expectedRevision?: number;
+  }): Promise<RepairApplyResponse> {
+    return this.request<RepairApplyResponse>('/api/schedule/repair/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async rejectRepair(proposalId?: string | null): Promise<RepairRejectResponse> {
+    return this.request<RepairRejectResponse>('/api/schedule/repair/reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(proposalId ? { proposalId } : {}),
+    });
+  }
+
+  async undoScheduleEdit(expectedRevision?: number): Promise<HistoryActionResponse> {
+    return this.request<HistoryActionResponse>('/api/schedule/edit/undo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
+    });
+  }
+
+  async redoScheduleEdit(expectedRevision?: number): Promise<HistoryActionResponse> {
+    return this.request<HistoryActionResponse>('/api/schedule/edit/redo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
+    });
   }
 }
 

@@ -1,4 +1,5 @@
 import type { HealthResponse, BackendLifecycleState } from '../../api/types';
+import pkg from '../../../package.json';
 import './layout.css';
 
 export interface FooterBarProps {
@@ -25,7 +26,7 @@ export const FooterBar: React.FC<FooterBarProps> = ({ health, lifecycleState, la
   return (
     <footer className="app-footer" aria-label="Application status footer">
       <div className="app-footer__brand">
-        <span>SIES High School & Junior College • Academic Timetable Management</span>
+        <span>SIES High School &amp; Junior College • Academic Timetable Management • v{pkg.version}</span>
       </div>
 
       <div className="app-footer__telemetry">

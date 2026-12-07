@@ -15,7 +15,7 @@ School timetabling is a high-dimensional combinatorial optimization problem. Coo
 - **Authoritative Mathematical Formulation**: Formulates physical invariants as strict CP-SAT hard constraints (H1–H10) and pedagogical preferences as weighted soft objectives (S1–S6).
 - **Structured Administrative Workflow**: Reorganized into **5 primary destinations** designed around how school administrators actually work (Home, School Setup, Timetable Rules, Generate Timetable, Timetable Studio).
 - **Custom Appearance System**: Full-spectrum 2D saturation/brightness colour picker, hue slider, and independent Light, Dark, and System display modes.
-- **Interactive Schedule Studio**: Visual Day $\times$ Period weekly grids for every class and teacher, in-place manual slot swapping with live constraint verification, and full undo/redo history.
+- **Interactive Schedule Studio & Smart Editor**: Visual Day $\times$ Period weekly grids for every class and teacher, conflict-aware destination overlays, deduplicated Smart Replacement suggestions, **Assignment Protection Levels (`HARD_LOCK`, `PROTECTED`, `FLEXIBLE`)**, **Hybrid Adaptive Conflict Repair (`LOCAL_REPAIR` $\rightarrow$ Progressive Expansion $\rightarrow$ Global Re-Optimization)** with before-and-after preview approval workflow, and transactional backend Undo/Redo history (**v1.3.0**).
 - **Publication-Ready Exporters**: One-click generation of Excel master workbooks (`.xlsx`), individual printable PDF schedules (`.pdf`), and detailed CSV audit reports.
 - **100% Local & Self-Contained**: Runs entirely offline on the desktop with a private bundled JRE and native OR-Tools DLLs. Zero cloud or telemetry dependencies.
 
@@ -229,7 +229,9 @@ mvn test
 | `DynamicStructureSolverTest` | Tests dynamic division counts and standard configurations | 2 | Pass |
 | `EndToEndSolverTest` | Solves full 26-class dataset and validates output constraints | 1 | Pass |
 | `ExcelTimetableExporterTest` | Verifies Apache POI workbook structure and color styling | 1 | Pass |
-| `HttpServerIntegrationTest` | Tests all REST endpoints, CORS, preflight, and shutdown | 15 | Pass |
+| `AdaptiveRepairSolverTest` | Verifies Hybrid Strategies A/B/C, protection levels, conflict origin classification, undo/redo & 26-class repair benchmark | 8 | Pass |
+| `HttpServerIntegrationTest` | Tests all REST endpoints, CORS, repair/protection/undo/redo API, and shutdown | 17 | Pass |
+| `ScheduleEditorServiceTest` | Verifies destination evaluation, no-op/duplicate replacement filtering, and preview immutability | 8 | Pass |
 | `NormalizationTest` | Verifies teacher alias and code resolution dictionary | 2 | Pass |
 | `ReconciliationTest` | Validates dual-source allotment demand vs supply matching | 5 | Pass |
 | `ScheduleValidatorTest` | Audits H1–H10 hard rules and S1–S6 soft penalty calculations | 3 | Pass |
@@ -256,10 +258,10 @@ powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
 ```
 
 ### Packaging Steps Under the Hood
-1. **Maven Package**: Builds `timetable-generator-1.0.0.jar` and copies runtime dependencies into `target/lib`.
+1. **Maven Package (`v1.3.0`)**: Builds `timetable-generator-1.3.0.jar` and copies runtime dependencies into `target/lib`.
 2. **Resource Preparation (`scripts/prepare_resources.py`)**:
-   - Invokes `jlink` to build a minimal 48 MB private JRE containing required modules (`java.base`, `java.desktop`, `java.logging`, `java.management`, `java.naming`, `java.xml`, `java.sql`, `jdk.unsupported`, `jdk.crypto.ec`, `jdk.httpserver`, and `jdk.zipfs`).
-   - Copies the backend JAR and native OR-Tools Windows binaries (`ortools-win32-x86-64`) into `src-tauri/resources/backend`.
+   - Invokes `jlink` to build a minimal ~48 MB private JRE containing required modules (`java.base`, `java.desktop`, `java.logging`, `java.management`, `java.naming`, `java.xml`, `java.sql`, `jdk.unsupported`, `jdk.crypto.ec`, `jdk.httpserver`, and `jdk.zipfs`).
+   - Copies `timetable-generator-1.3.0.jar` and native OR-Tools Windows binaries (`ortools-win32-x86-64`) into `src-tauri/resources/backend`.
    - Stages default configurations and sample datasets into `src-tauri/resources/defaults`.
 3. **Frontend Production Build**: Executes `npm run build` in `frontend/` to produce static assets in `frontend/dist`.
 4. **Tauri NSIS Bundling**: Executes `npx @tauri-apps/cli build` to compile the Rust binary and generate the NSIS installer.
@@ -267,7 +269,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
 ### Output Executable
 The installer will be generated at:
 ```
-src-tauri/target/release/bundle/nsis/SIES Timetable Generator_1.0.0_x64-setup.exe
+src-tauri/target/release/bundle/nsis/SIES Timetable Generator_1.3.0_x64-setup.exe
 ```
 - **Size**: ~58.5 MB
 - **Installation Mode**: `currentUser` (installs to `%LOCALAPPDATA%\SIES Timetable Generator` without requiring UAC administrator privileges).

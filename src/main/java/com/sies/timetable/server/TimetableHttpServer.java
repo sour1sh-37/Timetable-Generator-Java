@@ -200,8 +200,17 @@ public class TimetableHttpServer {
         // Smart Timetable Editing Endpoints
         server.createContext("/api/schedule/edit/validate", new ScheduleEditValidateHandler());
         server.createContext("/api/schedule/edit/apply", new ScheduleEditApplyHandler());
+        server.createContext("/api/schedule/edit/undo", new ScheduleEditUndoHandler());
+        server.createContext("/api/schedule/edit/redo", new ScheduleEditRedoHandler());
         server.createContext("/api/schedule/edit/destinations", new ScheduleEditDestinationsHandler());
         server.createContext("/api/schedule/edit/suggestions", new ScheduleEditSuggestionsHandler());
+
+        // Assignment Protection & Adaptive Conflict Repair Endpoints
+        server.createContext("/api/schedule/protections", new ScheduleProtectionsHandler());
+        server.createContext("/api/schedule/repair/preview", new ScheduleRepairPreviewHandler());
+        server.createContext("/api/schedule/repair/cancel", new ScheduleRepairCancelHandler());
+        server.createContext("/api/schedule/repair/apply", new ScheduleRepairApplyHandler());
+        server.createContext("/api/schedule/repair/reject", new ScheduleRepairRejectHandler());
     }
 
     // =========================================================================
@@ -242,7 +251,7 @@ public class TimetableHttpServer {
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "UP");
                 response.put("service", "SIES APJ School Timetable Generator Engine");
-                response.put("apiVersion", "1.0.0");
+                response.put("apiVersion", "1.3.0");
                 response.put("port", getPort());
                 response.put("timestamp", System.currentTimeMillis());
                 response.put("jvm", jvmStats);
@@ -761,6 +770,8 @@ public class TimetableHttpServer {
                 response.put("revision", editorService.getCurrentRevision());
                 response.put("exportsSynced", exportStatus.exportsSynced());
                 response.put("exportSyncing", exportStatus.syncing());
+                response.put("history", editorService.getHistoryStatus());
+                response.put("protectionCounts", editorService.getProtectionCounts());
                 response.put("dailyPeriods", dailyPeriodsMap);
                 response.put("dayPeriodTimings", dayPeriodTimingsMap);
                 response.put("dayRecessTimings", dayRecessTimingsMap);
@@ -853,6 +864,14 @@ public class TimetableHttpServer {
             response.put("revision", editorService.getCurrentRevision());
             response.put("dailyPeriods", dailyPeriodsMap);
             response.put("grid", grid);
+            try {
+                ScheduleEditorService.ProtectionsOutcome protOut = editorService.getProtectionsOutcome(targetClass.getCanonicalName());
+                response.put("protections", protOut.protections());
+                response.put("protectionCounts", protOut.counts());
+            } catch (Exception ignored) {
+                response.put("protections", Collections.emptyMap());
+            }
+            response.put("history", editorService.getHistoryStatus());
 
             sendJsonResponse(exchange, 200, response);
         }
@@ -2351,6 +2370,7 @@ public class TimetableHttpServer {
                 resp.put("revision", outcome.revision());
                 resp.put("exportsSynced", outcome.exportsSynced());
                 resp.put("exportsPending", outcome.exportsPending());
+                resp.put("history", editorService.getHistoryStatus());
                 resp.put("preview", outcome.preview());
 
                 sendJsonResponse(exchange, 200, resp);
@@ -2461,6 +2481,298 @@ public class TimetableHttpServer {
                 LOGGER.log(Level.SEVERE, "Error in /api/schedule/edit/suggestions", e);
                 sendInternalError(exchange, e.getMessage());
             }
+        }
+    }
+
+    private class ScheduleProtectionsHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            String method = exchange.getRequestMethod();
+            if ("GET".equalsIgnoreCase(method)) {
+                try {
+                    String classId = extractQueryParam(exchange, "classId");
+                    ScheduleEditorService.ProtectionsOutcome out = editorService.getProtectionsOutcome(classId);
+                    Map<String, Object> resp = new LinkedHashMap<>();
+                    resp.put("status", "SUCCESS");
+                    resp.put("revision", out.revision());
+                    resp.put("counts", out.counts());
+                    resp.put("protections", out.protections());
+                    sendJsonResponse(exchange, 200, resp);
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    sendBadRequest(exchange, e.getMessage());
+                } catch (Exception e) {
+                    LOGGER.log(Level.SEVERE, "Error in GET /api/schedule/protections", e);
+                    sendInternalError(exchange, e.getMessage());
+                }
+                return;
+            }
+            if ("POST".equalsIgnoreCase(method)) {
+                try {
+                    String body = readBody(exchange);
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> req = objectMapper.readValue(body, Map.class);
+                    String classId = req.get("classId") != null ? req.get("classId").toString() : null;
+                    String day = req.get("day") != null ? req.get("day").toString() : null;
+                    if (!(req.get("period") instanceof Number pNum)) {
+                        throw new IllegalArgumentException("period must be an integer.");
+                    }
+                    String level = req.get("protectionLevel") != null ? req.get("protectionLevel").toString() : "FLEXIBLE";
+
+                    ScheduleEditorService.ProtectionsOutcome out = editorService.setSlotProtection(classId, day, pNum.intValue(), level);
+                    Map<String, Object> resp = new LinkedHashMap<>();
+                    resp.put("status", "SUCCESS");
+                    resp.put("revision", out.revision());
+                    resp.put("counts", out.counts());
+                    resp.put("protections", out.protections());
+                    sendJsonResponse(exchange, 200, resp);
+                } catch (ScheduleEditorService.ConcurrentEditException e) {
+                    sendConflict(exchange, e.getMessage());
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    sendBadRequest(exchange, e.getMessage());
+                } catch (Exception e) {
+                    LOGGER.log(Level.SEVERE, "Error in POST /api/schedule/protections", e);
+                    sendInternalError(exchange, e.getMessage());
+                }
+                return;
+            }
+            sendMethodNotAllowed(exchange, "GET, POST");
+        }
+    }
+
+    private class ScheduleRepairPreviewHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+
+            try {
+                String body = readBody(exchange);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = (body == null || body.isBlank()) ? Collections.emptyMap() : objectMapper.readValue(body, Map.class);
+
+                String trigger = req.get("trigger") != null ? req.get("trigger").toString() : "SWAP";
+                String classId = req.get("classId") != null ? req.get("classId").toString() : null;
+
+                @SuppressWarnings("unchecked")
+                Map<String, Object> srcMap = (Map<String, Object>) req.get("source");
+                @SuppressWarnings("unchecked")
+                Map<String, Object> tgtMap = (Map<String, Object>) req.get("target");
+                ParsedSlotInput src = srcMap != null ? parseSlotInput(srcMap, "source") : null;
+                ParsedSlotInput tgt = tgtMap != null ? parseSlotInput(tgtMap, "target") : null;
+
+                Integer targetAllocId = (req.get("targetAllocationId") instanceof Number n) ? n.intValue() : null;
+                Integer timeLimitSec = (req.get("timeLimitSeconds") instanceof Number n) ? n.intValue() : null;
+
+                ScheduleEditorService.RepairPreviewOutcome out = editorService.previewRepair(
+                        classId,
+                        trigger,
+                        src != null ? src.day() : null,
+                        src != null ? src.period() : null,
+                        tgt != null ? tgt.day() : null,
+                        tgt != null ? tgt.period() : null,
+                        targetAllocId,
+                        timeLimitSec
+                );
+                com.sies.timetable.solver.AdaptiveRepairSolver.RepairResult r = out.repair();
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("status", "SUCCESS");
+                resp.put("proposalId", out.proposalId());
+                resp.put("baseRevision", out.baseRevision());
+                resp.put("repairStatus", r.status().name());
+                resp.put("strategyUsed", r.strategyUsed().name());
+                resp.put("canApply", r.canApply());
+                resp.put("independentValidationPassed", r.independentValidationPassed());
+                resp.put("message", r.message());
+                resp.put("trigger", r.trigger() != null ? r.trigger().name() : null);
+                resp.put("classId", r.classId());
+                resp.put("source", r.source());
+                resp.put("target", r.target());
+                resp.put("movedAssignments", r.movedAssignments());
+                resp.put("affectedTeachers", r.affectedTeachers());
+                resp.put("affectedClasses", r.affectedClasses());
+                resp.put("affectedPeriods", r.affectedPeriods());
+                resp.put("conflicts", r.conflicts());
+                resp.put("metrics", r.metrics());
+                resp.put("attemptHistory", r.attemptHistory());
+                resp.put("totalElapsedMs", r.totalElapsedMs());
+                resp.put("modelValidationError", r.modelValidationError());
+
+                sendJsonResponse(exchange, 200, resp);
+            } catch (ScheduleEditorService.ConcurrentEditException e) {
+                sendConflict(exchange, e.getMessage());
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                sendBadRequest(exchange, e.getMessage());
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/schedule/repair/preview", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ScheduleRepairCancelHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+            try {
+                ScheduleEditorService.RepairCancelOutcome out = editorService.cancelRepair();
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("status", "SUCCESS");
+                resp.put("cancelSignaled", out.cancelSignaled());
+                resp.put("repairRunning", out.repairRunning());
+                resp.put("message", out.message());
+                sendJsonResponse(exchange, 200, resp);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/schedule/repair/cancel", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ScheduleRepairApplyHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+
+            try {
+                String body = readBody(exchange);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = objectMapper.readValue(body, Map.class);
+                String proposalId = req.get("proposalId") != null ? req.get("proposalId").toString() : null;
+                Long expectedRev = (req.get("expectedRevision") instanceof Number n) ? n.longValue() : null;
+
+                ScheduleEditorService.RepairApplyOutcome outcome = editorService.applyRepair(proposalId, expectedRev);
+                if (!outcome.accepted()) {
+                    Map<String, Object> rejected = new LinkedHashMap<>();
+                    rejected.put("status", "REJECTED");
+                    rejected.put("error", outcome.message());
+                    rejected.put("revision", outcome.revision());
+                    rejected.put("violations", outcome.violations());
+                    sendJsonResponse(exchange, 400, rejected);
+                    return;
+                }
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("status", "SUCCESS");
+                resp.put("message", outcome.message());
+                resp.put("revision", outcome.revision());
+                resp.put("qualityScore", outcome.qualityScore());
+                resp.put("exportsSynced", outcome.exportsSynced());
+                resp.put("exportsPending", outcome.exportsPending());
+                resp.put("strategyUsed", outcome.strategyUsed());
+                resp.put("changedAssignmentsCount", outcome.changedAssignmentsCount());
+                resp.put("protections", outcome.protections());
+                resp.put("history", editorService.getHistoryStatus());
+                sendJsonResponse(exchange, 200, resp);
+            } catch (ScheduleEditorService.ConcurrentEditException e) {
+                sendConflict(exchange, e.getMessage());
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                sendBadRequest(exchange, e.getMessage());
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/schedule/repair/apply", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ScheduleRepairRejectHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (handleCorsPreflight(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendMethodNotAllowed(exchange, "POST");
+                return;
+            }
+
+            try {
+                String body = readBody(exchange);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = (body == null || body.isBlank()) ? Collections.emptyMap() : objectMapper.readValue(body, Map.class);
+                String proposalId = req.get("proposalId") != null ? req.get("proposalId").toString() : null;
+                ScheduleEditorService.RepairRejectOutcome out = editorService.rejectRepair(proposalId);
+
+                Map<String, Object> resp = new LinkedHashMap<>();
+                resp.put("status", "SUCCESS");
+                resp.put("rejected", out.rejected());
+                resp.put("proposalId", out.proposalId());
+                resp.put("message", out.message());
+                resp.put("revision", out.currentRevision());
+                sendJsonResponse(exchange, 200, resp);
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Error in /api/schedule/repair/reject", e);
+                sendInternalError(exchange, e.getMessage());
+            }
+        }
+    }
+
+    private class ScheduleEditUndoHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            handleHistoryHttp(exchange, true);
+        }
+    }
+
+    private class ScheduleEditRedoHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            handleHistoryHttp(exchange, false);
+        }
+    }
+
+    private void handleHistoryHttp(HttpExchange exchange, boolean isUndo) throws IOException {
+        if (handleCorsPreflight(exchange)) return;
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendMethodNotAllowed(exchange, "POST");
+            return;
+        }
+        try {
+            String body = readBody(exchange);
+            Long expectedRev = null;
+            if (body != null && !body.isBlank()) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> req = objectMapper.readValue(body, Map.class);
+                if (req.get("expectedRevision") instanceof Number n) {
+                    expectedRev = n.longValue();
+                }
+            }
+            ScheduleEditorService.HistoryActionOutcome out = isUndo
+                    ? editorService.undoLastEdit(expectedRev)
+                    : editorService.redoLastEdit(expectedRev);
+            if (!out.accepted()) {
+                sendBadRequest(exchange, out.message());
+                return;
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("status", "SUCCESS");
+            resp.put("action", out.action());
+            resp.put("message", out.message());
+            resp.put("appliedSummary", out.appliedSummary());
+            resp.put("revision", out.revision());
+            resp.put("qualityScore", out.qualityScore());
+            resp.put("exportsSynced", out.exportsSynced());
+            resp.put("exportsPending", out.exportsPending());
+            resp.put("history", out.history());
+            resp.put("protections", out.protections());
+            sendJsonResponse(exchange, 200, resp);
+        } catch (ScheduleEditorService.ConcurrentEditException e) {
+            sendConflict(exchange, e.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            sendBadRequest(exchange, e.getMessage());
+        } catch (Exception e) {
+            LOGGER.log(Level.SEVERE, "Error in history action", e);
+            sendInternalError(exchange, e.getMessage());
         }
     }
 
