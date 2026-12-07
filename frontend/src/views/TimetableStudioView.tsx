@@ -1204,6 +1204,11 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                     ).
                   </div>
                 )}
+                {suggestionsOutcome && suggestionsOutcome.contextNotes && suggestionsOutcome.contextNotes.length > 0 && (
+                  <div style={{ fontSize: '0.73rem', color: 'var(--color-text-secondary)' }}>
+                    {suggestionsOutcome.contextNotes.join(' ')}
+                  </div>
+                )}
 
                 {isLoadingSuggestions ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem' }}>
@@ -1574,6 +1579,9 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                               destClass = 'is-dest-invalid';
                               destPillKind = 'is-invalid';
                               destPillText = 'Conflict';
+                            } else if (destEval.classification === 'NO_OP') {
+                              destPillKind = 'is-neutral';
+                              destPillText = 'Same';
                             }
                           }
 

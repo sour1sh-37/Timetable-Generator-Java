@@ -566,4 +566,135 @@ public class ScheduleEditorServiceTest {
         assertTrue(grid.headers()[6].contains("10:15 - 10:50"), "Header P5 must show 10:15 - 10:50");
         assertEquals("NO BREAK", grid.cells()[5][4].fullText(), "Saturday recess column must render NO BREAK");
     }
+
+    @Test
+    public void testSmartReplacementExcludesSelfAndNoOpsAndDeduplicatesCombinations() {
+        // Build fixture explicitly containing SANSKRIT (3x/week) alongside other multi-period subjects
+        ManualTimetableModel model = new ManualTimetableModel();
+        model.setStandardsRange(5, 5);
+        model.setDivisionCount(5, 1);
+        for (Day d : Day.values()) {
+            model.setDailyPeriods(d, d == Day.SATURDAY ? 4 : 8);
+            model.setDailyRecessEnabled(d, d != Day.SATURDAY);
+        }
+        model.setWeeklyRequiredPeriodsPerClass(44);
+
+        Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
+        Subject sanskrit = new Subject("SANSKRIT", SubjectCategory.CORE_ACADEMIC, false);
+        Subject english = new Subject("ENGLISH", SubjectCategory.CORE_ACADEMIC, false);
+        Subject science = new Subject("SCIENCE", SubjectCategory.CORE_ACADEMIC, false);
+        Subject history = new Subject("HISTORY", SubjectCategory.CORE_ACADEMIC, false);
+        model.addSubject(math);
+        model.addSubject(sanskrit);
+        model.addSubject(english);
+        model.addSubject(science);
+        model.addSubject(history);
+
+        SchoolClass c5a = model.getGeneratedClasses().get(0);
+        ManualTimetableModel.ProfessorEntry tCt = new ManualTimetableModel.ProfessorEntry("Prof CT", "TCT", false);
+        tCt.setClassTeacherOf(c5a);
+        tCt.addAllocation(new ManualTimetableModel.AllocationEntry(math, List.of(c5a), 11));
+        ManualTimetableModel.ProfessorEntry tSan = new ManualTimetableModel.ProfessorEntry("Prof Sanskrit", "TSAN", false);
+        tSan.addAllocation(new ManualTimetableModel.AllocationEntry(sanskrit, List.of(c5a), 3));
+        ManualTimetableModel.ProfessorEntry tEng = new ManualTimetableModel.ProfessorEntry("Prof Eng", "TENG", false);
+        tEng.addAllocation(new ManualTimetableModel.AllocationEntry(english, List.of(c5a), 10));
+        ManualTimetableModel.ProfessorEntry tSci = new ManualTimetableModel.ProfessorEntry("Prof Sci", "TSCI", false);
+        tSci.addAllocation(new ManualTimetableModel.AllocationEntry(science, List.of(c5a), 10));
+        ManualTimetableModel.ProfessorEntry tHis = new ManualTimetableModel.ProfessorEntry("Prof His", "THIS", false);
+        tHis.addAllocation(new ManualTimetableModel.AllocationEntry(history, List.of(c5a), 10));
+        model.addProfessor(tCt);
+        model.addProfessor(tSan);
+        model.addProfessor(tEng);
+        model.addProfessor(tSci);
+        model.addProfessor(tHis);
+
+        SchoolConfig cfg = model.getStructureConfig();
+        cfg.setOutputDir(tempDir.toAbsolutePath().toString());
+        AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfg);
+
+        TeachingAllocation aMath = findAlloc(rec, c5a, math);
+        TeachingAllocation aSan = findAlloc(rec, c5a, sanskrit);
+        TeachingAllocation aEng = findAlloc(rec, c5a, english);
+        TeachingAllocation aSci = findAlloc(rec, c5a, science);
+        TeachingAllocation aHis = findAlloc(rec, c5a, history);
+
+        // Place SANSKRIT at Mon P2, Wed P2, Fri P2; fill remaining 41 slots with exact allocation totals (44 total)
+        List<ScheduleAssignment> assigns = new ArrayList<>();
+        for (Day d : cfg.getDays()) {
+            int maxP = cfg.getDailyPeriods(d);
+            boolean mwf = (d == Day.MONDAY || d == Day.WEDNESDAY || d == Day.FRIDAY);
+            for (int p = 1; p <= maxP; p++) {
+                Period period = cfg.getPeriods().get(p);
+                TimeSlot ts = new TimeSlot(d, period);
+                TeachingAllocation pick = switch (p) {
+                    case 1 -> aMath; // 6 periods
+                    case 2 -> mwf ? aSan : aEng; // 3 San + 3 Eng
+                    case 3 -> aSci; // 6 Sci
+                    case 4 -> aHis; // 6 His
+                    case 5 -> aEng; // 5 Eng (total 8)
+                    case 6 -> (d == Day.FRIDAY) ? aHis : aSci; // 4 Sci (total 10) + 1 His (total 7)
+                    case 7 -> {
+                        if (d == Day.THURSDAY) yield aMath; // +1 Math (total 7)
+                        if (d == Day.FRIDAY) yield aEng;    // +1 Eng (total 9)
+                        yield aHis;                         // M/Tu/W = 3 His (total 10)
+                    }
+                    default -> (d == Day.THURSDAY) ? aEng : aMath; // Th P8 = 1 Eng (total 10), M/Tu/W/Fri P8 = 4 Math (total 11)
+                };
+                assigns.add(new ScheduleAssignment(c5a, ts, pick.getTeacher(), pick.getSubject(), pick));
+            }
+        }
+
+        Schedule sched = new Schedule(assigns);
+        ScheduleValidator.ScheduleValidationResult val = ScheduleValidator.validate(sched, rec, cfg, Collections.emptyList());
+        assertTrue(val.allHardConstraintsPassed());
+
+        ScheduleEditorService svc = new ScheduleEditorService();
+        servicesToClose.add(svc);
+        svc.setLatestResult(new TimetableService.GenerationResult(
+                true, null, sched, rec, val, cfg, tempDir.toFile(), null, null, null, null, 0.1
+        ));
+
+        // 1. Default suggestions for MONDAY P2 (SANSKRIT) must NEVER recommend SANSKRIT (self/no-op)
+        ScheduleEditorService.SuggestionsOutcome outcome = svc.suggestReplacements(
+                c5a.getCanonicalName(), "MONDAY", 2, null, null, 20
+        );
+        assertFalse(outcome.suggestions().isEmpty());
+        assertTrue(outcome.noOpExcludedCount() >= 2, "Other 2 SANSKRIT slots must be excluded as no-op self-swaps");
+        assertTrue(outcome.duplicatesRemovedCount() > 0, "Duplicate multi-period combinations must be collapsed");
+        assertNotEquals("SANSKRIT", outcome.suggestions().get(0).proposedAssignmentAtSource().subject(),
+                "First suggestion for SANSKRIT must NEVER be SANSKRIT");
+
+        Set<String> seenPairs = new HashSet<>();
+        for (ScheduleEditorService.ReplacementSuggestion s : outcome.suggestions()) {
+            assertTrue(s.isValid());
+            assertNotEquals("SANSKRIT", s.proposedAssignmentAtSource().subject(),
+                    "Self-assignment SANSKRIT must never appear in replacement suggestions");
+            String pairKey = s.proposedAssignmentAtSource().subject() + "|" + s.proposedAssignmentAtSource().teacherCode();
+            assertTrue(seenPairs.add(pairKey), "Duplicate suggestion combination detected: " + pairKey);
+        }
+
+        // 2. Even if user explicitly types SANSKRIT in filter, self-swaps remain excluded
+        ScheduleEditorService.SuggestionsOutcome selfFilterOutcome = svc.suggestReplacements(
+                c5a.getCanonicalName(), "MONDAY", 2, "SANSKRIT", null, 20
+        );
+        assertTrue(selfFilterOutcome.suggestions().stream()
+                .noneMatch(s -> "SANSKRIT".equalsIgnoreCase(s.proposedAssignmentAtSource().subject())),
+                "Self-filter must not re-admit identical SANSKRIT self-swap");
+
+        // 3. Verify same deduplication/self-exclusion works generally for another subject (SCIENCE)
+        ScheduleEditorService.SuggestionsOutcome sciOutcome = svc.suggestReplacements(
+                c5a.getCanonicalName(), "MONDAY", 3, null, null, 20
+        );
+        assertTrue(sciOutcome.suggestions().stream()
+                .noneMatch(s -> "SCIENCE".equalsIgnoreCase(s.proposedAssignmentAtSource().subject())),
+                "Self-exclusion must work generically for any subject without hardcoded names");
+
+        // 4. Destinations must mark identical SANSKRIT slots (Wed P2, Fri P2) as NO_OP
+        ScheduleEditorService.DestinationsOutcome dests = svc.evaluateDestinations(c5a.getCanonicalName(), "MONDAY", 2);
+        ScheduleEditorService.DestinationEvaluation wedP2 = dests.destinations().stream()
+                .filter(d -> "WEDNESDAY".equals(d.day()) && d.period() == 2)
+                .findFirst().orElseThrow();
+        assertEquals("NO_OP", wedP2.classification());
+        assertFalse(wedP2.isValid());
+    }
 }

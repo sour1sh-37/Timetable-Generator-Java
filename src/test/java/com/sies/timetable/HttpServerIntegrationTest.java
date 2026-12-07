@@ -535,11 +535,16 @@ public class HttpServerIntegrationTest {
             assertEquals(200, destResp.statusCode());
             JsonNode destJson = mapper.readTree(destResp.body());
             assertEquals("SUCCESS", destJson.get("status").asText());
-            boolean foundSource = false, foundMonP1Invalid = false;
+            boolean foundSource = false, foundMonP1Invalid = false, foundThuP4NoOp = false;
             for (JsonNode dNode : destJson.get("destinations")) {
                 if ("TUESDAY".equals(dNode.get("day").asText()) && dNode.get("period").asInt() == 4) {
                     assertEquals("SOURCE", dNode.get("classification").asText());
                     foundSource = true;
+                }
+                if ("THURSDAY".equals(dNode.get("day").asText()) && dNode.get("period").asInt() == 4) {
+                    assertEquals("NO_OP", dNode.get("classification").asText());
+                    assertFalse(dNode.get("isValid").asBoolean());
+                    foundThuP4NoOp = true;
                 }
                 if ("MONDAY".equals(dNode.get("day").asText()) && dNode.get("period").asInt() == 1) {
                     assertEquals("INVALID", dNode.get("classification").asText());
@@ -547,9 +552,9 @@ public class HttpServerIntegrationTest {
                     foundMonP1Invalid = true;
                 }
             }
-            assertTrue(foundSource && foundMonP1Invalid);
+            assertTrue(foundSource && foundMonP1Invalid && foundThuP4NoOp);
 
-            // 3. Suggestions for TUESDAY P4: all returned entries must be valid and carry preview + reasons
+            // 3. Suggestions for TUESDAY P4: all returned entries must be valid, non-self, deduplicated, and carry preview + reasons
             String suggPayload = """
                     {
                       "classId": "%s",
@@ -570,7 +575,16 @@ public class HttpServerIntegrationTest {
             JsonNode suggJson = mapper.readTree(suggResp.body());
             assertEquals("SUCCESS", suggJson.get("status").asText());
             assertTrue(suggJson.get("totalValidCount").asInt() > 0);
+            assertTrue(suggJson.get("noOpExcludedCount").asInt() >= 1);
+            assertTrue(suggJson.get("duplicatesRemovedCount").asInt() > 0);
             assertFalse(suggJson.get("suggestions").isEmpty());
+            java.util.Set<String> httpSeenPairs = new java.util.HashSet<>();
+            for (JsonNode sNode : suggJson.get("suggestions")) {
+                assertNotEquals("PHYSICAL EDUCATION", sNode.get("proposedAssignmentAtSource").get("subject").asText());
+                String pk = sNode.get("proposedAssignmentAtSource").get("subject").asText() + "|"
+                        + sNode.get("proposedAssignmentAtSource").get("teacherCode").asText();
+                assertTrue(httpSeenPairs.add(pk), "HTTP suggestions must be deduplicated by subject|teacherCode: " + pk);
+            }
             JsonNode topSugg = suggJson.get("suggestions").get(0);
             assertTrue(topSugg.get("isValid").asBoolean());
             assertTrue(topSugg.has("preview"));

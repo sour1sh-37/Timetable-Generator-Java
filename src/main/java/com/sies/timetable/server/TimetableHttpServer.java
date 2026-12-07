@@ -2445,6 +2445,9 @@ public class TimetableHttpServer {
                 resp.put("revision", outcome.revision());
                 resp.put("totalEvaluatedCount", outcome.totalEvaluatedCount());
                 resp.put("totalValidCount", outcome.totalValidCount());
+                resp.put("rawValidCount", outcome.rawValidCount());
+                resp.put("noOpExcludedCount", outcome.noOpExcludedCount());
+                resp.put("duplicatesRemovedCount", outcome.duplicatesRemovedCount());
                 resp.put("rejectedCountsByRule", outcome.rejectedCountsByRule());
                 resp.put("contextNotes", outcome.contextNotes());
                 resp.put("suggestions", outcome.suggestions());

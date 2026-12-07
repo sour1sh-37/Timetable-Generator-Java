@@ -172,10 +172,30 @@ public class ScheduleEditorService {
             long revision,
             int totalEvaluatedCount,
             int totalValidCount,
+            int rawValidCount,
+            int noOpExcludedCount,
+            int duplicatesRemovedCount,
             Map<String, Integer> rejectedCountsByRule,
             List<String> contextNotes,
             List<ReplacementSuggestion> suggestions
-    ) {}
+    ) {
+        public SuggestionsOutcome(
+                String classId,
+                String classDisplayName,
+                SlotCoordinate sourceLocation,
+                AssignmentSummary sourceAssignment,
+                long revision,
+                int totalEvaluatedCount,
+                int totalValidCount,
+                Map<String, Integer> rejectedCountsByRule,
+                List<String> contextNotes,
+                List<ReplacementSuggestion> suggestions
+        ) {
+            this(classId, classDisplayName, sourceLocation, sourceAssignment, revision,
+                    totalEvaluatedCount, totalValidCount, totalValidCount, 0, 0,
+                    rejectedCountsByRule, contextNotes, suggestions);
+        }
+    }
 
     public record ExportStatus(
             boolean available,
@@ -540,6 +560,17 @@ public class ScheduleEditorService {
                     continue;
                 }
 
+                if (isSameEffectiveAssignment(sa1, sa2)) {
+                    evaluations.add(new DestinationEvaluation(
+                            d2.name(), p2Num, timing, "NO_OP", false, false, false,
+                            0, baseSoftPenalty, baseSoftPenalty, 0,
+                            baseQuality, 0.0, currentSummary,
+                            Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                            "Same subject and teacher as selected slot (produces no net timetable change)."
+                    ));
+                    continue;
+                }
+
                 Schedule candidate = buildSwappedSchedule(baseline, sa1, d1, p1, sa2, d2, p2);
                 ScheduleValidator.ScheduleValidationResult candVal = ScheduleValidator.validate(
                         candidate, recResult, config, Collections.emptyList()
@@ -668,6 +699,7 @@ public class ScheduleEditorService {
 
         int effectiveLimit = limit > 0 ? Math.min(limit, 50) : 15;
         int evaluatedCount = 0;
+        int noOpExcludedCount = 0;
         Map<String, Integer> rejectedByRule = new LinkedHashMap<>();
         List<ReplacementSuggestion> validSuggestions = new ArrayList<>();
 
@@ -683,9 +715,17 @@ public class ScheduleEditorService {
                 if (sa1 == null && sa2 == null) {
                     continue;
                 }
+                if (isSameEffectiveAssignment(sa1, sa2)) {
+                    noOpExcludedCount++;
+                    continue;
+                }
 
                 evaluatedCount++;
                 Schedule candidate = buildSwappedSchedule(baseline, sa1, d1, p1, sa2, d2, p2);
+                if (!hasEffectiveScheduleChange(baseline, candidate)) {
+                    noOpExcludedCount++;
+                    continue;
+                }
                 ScheduleValidator.ScheduleValidationResult candVal = ScheduleValidator.validate(
                         candidate, recResult, config, Collections.emptyList()
                 );
@@ -761,21 +801,39 @@ public class ScheduleEditorService {
 
         // Evidence-based deterministic ranking:
         // 1) Context filter match, 2) lower soft penalty delta, 3) fewer new warnings,
-        // 4) more resolved warnings, 5) chronological slot order.
+        // 4) more resolved warnings, 5) lower teacher daily-load disruption,
+        // 6) fewer teachers affected, 7) chronological slot order.
         validSuggestions.sort(Comparator
                 .comparing((ReplacementSuggestion s) -> !s.matchesContext())
                 .thenComparingInt(ReplacementSuggestion::softPenaltyDelta)
                 .thenComparingInt(s -> s.newWarnings().size())
                 .thenComparingInt(s -> -s.resolvedWarnings().size())
+                .thenComparingInt(ScheduleEditorService::computePreviewDisruptionScore)
+                .thenComparingInt(s -> s.preview() != null ? s.preview().affectedTeachers().size() : 0)
+                .thenComparingDouble(s -> -s.qualityDelta())
                 .thenComparingInt(s -> Day.valueOf(s.targetLocation().day()).getIndex())
                 .thenComparingInt(s -> s.targetLocation().period())
         );
 
-        int totalValidCount = validSuggestions.size();
+        int rawValidCount = validSuggestions.size();
+        // Deduplicate equivalent replacement allocation combinations (retaining the highest-ranked slot per alternative)
+        List<ReplacementSuggestion> deduplicated = new ArrayList<>();
+        Set<String> seenCombinations = new LinkedHashSet<>();
+        int duplicatesRemovedCount = 0;
+        for (ReplacementSuggestion s : validSuggestions) {
+            String comboKey = buildSuggestionCombinationKey(s);
+            if (seenCombinations.add(comboKey)) {
+                deduplicated.add(s);
+            } else {
+                duplicatesRemovedCount++;
+            }
+        }
+
+        int totalValidCount = deduplicated.size();
         List<ReplacementSuggestion> ranked = new ArrayList<>();
-        int cap = Math.min(effectiveLimit, validSuggestions.size());
+        int cap = Math.min(effectiveLimit, deduplicated.size());
         for (int i = 0; i < cap; i++) {
-            ReplacementSuggestion s = validSuggestions.get(i);
+            ReplacementSuggestion s = deduplicated.get(i);
             ranked.add(new ReplacementSuggestion(
                     i + 1,
                     s.operation(),
@@ -801,12 +859,17 @@ public class ScheduleEditorService {
         }
 
         List<String> contextNotes = new ArrayList<>();
+        if (noOpExcludedCount > 0 || duplicatesRemovedCount > 0) {
+            contextNotes.add(String.format(
+                    "Filtered %d identical/no-op slot(s) and collapsed %d duplicate equivalent allocation combination(s).",
+                    noOpExcludedCount, duplicatesRemovedCount));
+        }
         if (prefSubjNorm != null || prefTeacherNorm != null) {
-            long matchCount = validSuggestions.stream().filter(ReplacementSuggestion::matchesContext).count();
+            long matchCount = deduplicated.stream().filter(ReplacementSuggestion::matchesContext).count();
             if (matchCount == 0) {
-                contextNotes.add("No hard-constraint-compliant same-class swap matched the requested subject/teacher filter; "
-                        + "showing valid alternatives from approved allocations for " + targetClass.getDisplayName()
-                        + " (single-slot external substitutions would violate H9 allotment quotas).");
+                contextNotes.add("No hard-constraint-compliant replacement alternative matched the requested subject/teacher filter; "
+                        + "showing distinct valid alternatives from approved allocations for " + targetClass.getDisplayName()
+                        + " (self-replacements are excluded and single-slot external substitutions would violate H9 allotment quotas).");
             }
         }
         if (ranked.isEmpty()) {
@@ -821,6 +884,9 @@ public class ScheduleEditorService {
                 rev,
                 evaluatedCount,
                 totalValidCount,
+                rawValidCount,
+                noOpExcludedCount,
+                duplicatesRemovedCount,
                 rejectedByRule,
                 contextNotes,
                 ranked
@@ -1178,6 +1244,53 @@ public class ScheduleEditorService {
         return fallback != null ? fallback.getTiming() : "";
     }
 
+    private static boolean isSameEffectiveAssignment(ScheduleAssignment a, ScheduleAssignment b) {
+        if (a == null && b == null) return true;
+        if (a == null || b == null) return false;
+        if (a.allocation() != null && b.allocation() != null && Objects.equals(a.allocation(), b.allocation())) {
+            return true;
+        }
+        return Objects.equals(a.subject(), b.subject()) && Objects.equals(a.teacher(), b.teacher());
+    }
+
+    private static boolean hasEffectiveScheduleChange(Schedule before, Schedule after) {
+        if (before == null || after == null) return before != after;
+        List<ScheduleAssignment> beforeList = before.getAssignments();
+        List<ScheduleAssignment> afterList = after.getAssignments();
+        if (beforeList.size() != afterList.size()) return true;
+        for (ScheduleAssignment a : beforeList) {
+            ScheduleAssignment b = after.getAssignment(a.schoolClass(), a.timeSlot());
+            if (!isSameEffectiveAssignment(a, b)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String buildSuggestionCombinationKey(ReplacementSuggestion s) {
+        AssignmentSummary proposed = s.proposedAssignmentAtSource();
+        if (proposed == null || proposed.isFree()) {
+            return "FREE";
+        }
+        String subj = proposed.subject() != null ? proposed.subject().trim().toUpperCase() : "";
+        String teacher = proposed.teacherCode() != null ? proposed.teacherCode().trim().toUpperCase() : "";
+        return subj + "|" + teacher;
+    }
+
+    private static int computePreviewDisruptionScore(ReplacementSuggestion s) {
+        if (s.preview() == null || s.preview().affectedTeachers() == null) return 0;
+        int shift = 0;
+        for (TeacherImpact ti : s.preview().affectedTeachers()) {
+            if (ti.dailyLoadsBefore() == null || ti.dailyLoadsAfter() == null) continue;
+            for (String day : ti.dailyLoadsBefore().keySet()) {
+                int b = ti.dailyLoadsBefore().getOrDefault(day, 0);
+                int a = ti.dailyLoadsAfter().getOrDefault(day, 0);
+                shift += Math.abs(a - b);
+            }
+        }
+        return shift;
+    }
+
     private boolean matchesEditingContext(ScheduleAssignment sa2, String prefSubjNorm, String prefTeacherNorm) {
         if (prefSubjNorm == null && prefTeacherNorm == null) {
             return true;
@@ -1249,8 +1362,19 @@ public class ScheduleEditorService {
     }
 
     private String warningKey(ScheduleValidator.ViolationDetail v) {
+        String id = nullToEmpty(v.constraintId());
+        if ("S4".equals(id)) {
+            // S4 is teacher daily workload balance (independent of period index/class/subject on that day),
+            // keyed with penaltyScore so worsened deviation still surfaces as a new warning.
+            return String.join("|", id, nullToEmpty(v.day()), nullToEmpty(v.teacher()), String.valueOf(v.penaltyScore()));
+        }
+        if ("S1".equals(id) || "S2".equals(id)) {
+            // S1 (daily concentration) and S2 (consecutive days) depend on day(s)/allocation, not period shuffle within the day.
+            return String.join("|", id, nullToEmpty(v.day()), nullToEmpty(v.className()),
+                    nullToEmpty(v.teacher()), nullToEmpty(v.subject()), String.valueOf(v.penaltyScore()));
+        }
         return String.join("|",
-                nullToEmpty(v.constraintId()),
+                id,
                 nullToEmpty(v.day()),
                 nullToEmpty(v.period()),
                 nullToEmpty(v.className()),

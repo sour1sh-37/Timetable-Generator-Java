@@ -360,6 +360,12 @@
   color: var(--color-crimson);
 }
 
+.cell-dest-pill.is-neutral {
+  background-color: var(--bg-canvas);
+  color: var(--color-text-tertiary);
+  border: 1px solid var(--surface-border);
+}
+
 .timetable-cell.is-highlighted {
   outline: 2px solid var(--color-gold) !important;
   background-color: var(--color-gold-subtle) !important;

@@ -581,6 +581,7 @@ export interface ScheduleEditApplyResponse {
 
 export type DestinationClassification =
   | 'SOURCE'
+  | 'NO_OP'
   | 'VALID'
   | 'VALID_WITH_WARNING'
   | 'VALID_WITH_PENALTY'
@@ -663,6 +664,9 @@ export interface SuggestionsResponse {
   revision: number;
   totalEvaluatedCount: number;
   totalValidCount: number;
+  rawValidCount?: number;
+  noOpExcludedCount?: number;
+  duplicatesRemovedCount?: number;
   rejectedCountsByRule: Record<string, number>;
   contextNotes: string[];
   suggestions: ReplacementSuggestion[];
