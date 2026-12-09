@@ -51,7 +51,12 @@ Phase 4 elevates the SIES Timetable Generator from a developer-centric interface
 ## 4. Packaging & Version Alignment Note
 
 - Version **`1.3.0`** remains consistent across `frontend/package.json`, `pom.xml`, `src-tauri/tauri.conf.json`, and footer telemetry (`v1.3.0`).
-- During Phase 4, updated production frontend assets (`frontend/dist/`) and Maven backend JAR/dependencies (`target/timetable-generator-1.3.0.jar`, `target/lib/`) were built and verified live. Note that rebuilding the Tauri NSIS desktop installer (`cargo tauri build`) was not executed as part of this UI/usability phase and remains unchanged from the Phase 3 v1.3.0 build if a fresh `.exe` bundle embedding these updated `frontend/dist` assets is desired.
+- Executed the full Windows desktop packaging pipeline (`scripts/build_desktop.ps1`, `06m22s`), packaging the Phase 4 `frontend/dist/` bundle, Maven JAR (`target/timetable-generator-1.3.0.jar`), Windows OR-Tools natives, and a private `jlink` Java `25.0.1` runtime (`--release 21` bytecode target).
+- **Updated NSIS Installer Artifact:**
+  - `src-tauri\target\release\bundle\nsis\SIES Timetable Generator_1.3.0_x64-setup.exe` (mirrored to root `SIES Timetable Generator_1.3.0_x64-setup.exe`)
+  - Size: `61,718,318` bytes (`58.86 MiB`)
+  - SHA-256: `0D70996EF53FBBFA9FCCA43B1EC6832F0B8110C34CF7F075CC210DF84B186`
+- **Installed Package Verification:** Silently installed/upgraded to `E:\sd card\SIES Timetable Generator` and launched `app.exe` from `%TEMP%`; verified the private JRE and backend booted on `127.0.0.1:8080` and returned `status: UP`, `apiVersion: 1.3.0`, and `Google OR-Tools CP-SAT 9.11.4210 AVAILABLE` before clean shutdown.
 
 ---
 
