@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { RefreshCw, Settings, CheckCircle2, AlertCircle, Play, Sun, Moon, Loader2, Palette } from 'lucide-react';
+import { RefreshCw, Settings, CheckCircle2, AlertCircle, Play, Sun, Moon, Loader2, Palette, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { Button } from '../common/Button';
 import { getStoredAccentColor, getStoredDisplayMode, applyTheme, type DisplayMode } from '../../utils/themeManager';
+import { useExperienceMode } from '../../context/experienceModeStore';
 import type { HealthResponse, BackendLifecycleState } from '../../api/types';
 import siesLogo from '../../assets/sies-logo.png';
 import './layout.css';
@@ -29,6 +30,7 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
 
   const [mode, setMode] = useState<DisplayMode>(() => getStoredDisplayMode());
   const [accent, setAccent] = useState<string>(() => getStoredAccentColor());
+  const { mode: experienceMode, setMode: setExperienceMode, isAdvancedMode } = useExperienceMode();
 
   useEffect(() => {
     // Keep local topnav state in sync
@@ -68,6 +70,35 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
 
       {/* Real-time System Status & Actions */}
       <div className="app-topbar__actions">
+        {/* Experience Level Switcher (Administrator default vs Advanced Technical) */}
+        <div
+          className="mode-switcher-pill"
+          role="group"
+          aria-label="Interface complexity mode"
+          title="Switch between Administrator Mode (plain school language) and Advanced Mode (technical solver controls)"
+        >
+          <button
+            type="button"
+            className={`mode-switcher-pill__btn ${experienceMode === 'admin' ? 'is-active' : ''}`}
+            onClick={() => setExperienceMode('admin')}
+            aria-pressed={experienceMode === 'admin'}
+            title="Administrator Mode: plain language, guided conflict fixes, simplified controls"
+          >
+            <ShieldCheck size={12} />
+            <span>Admin View</span>
+          </button>
+          <button
+            type="button"
+            className={`mode-switcher-pill__btn ${experienceMode === 'advanced' ? 'is-active' : ''}`}
+            onClick={() => setExperienceMode('advanced')}
+            aria-pressed={experienceMode === 'advanced'}
+            title="Advanced Mode: full solver telemetry, constraint IDs, penalties, and lock levels"
+          >
+            <SlidersHorizontal size={12} />
+            <span>Advanced</span>
+          </button>
+        </div>
+
         {/* Status Dot / Indicator */}
         <div
           className={`app-topbar__connection-pill ${
@@ -75,7 +106,13 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
           }`}
           onClick={!isOnline && !isStarting && onStartDaemon ? onStartDaemon : () => onOpenSettings?.('appearance')}
           style={{ cursor: 'pointer' }}
-          title={!isOnline ? 'Click to manage or start the scheduling engine' : 'Scheduling engine active'}
+          title={
+            !isOnline
+              ? 'Click to start the timetable service'
+              : isAdvancedMode
+              ? 'Scheduling engine active'
+              : 'Timetable service ready'
+          }
         >
           {isStarting || isStopping ? (
             <Loader2 size={13} className="conn-icon spinning" />
@@ -86,12 +123,16 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
           )}
           <span>
             {isStarting
-              ? 'Starting Engine...'
+              ? 'Starting...'
               : isStopping
-              ? 'Stopping Engine...'
+              ? 'Stopping...'
               : isOnline
-              ? `Engine Online`
-              : 'Engine Offline'}
+              ? isAdvancedMode
+                ? 'Engine Online'
+                : 'Ready'
+              : isAdvancedMode
+              ? 'Engine Offline'
+              : 'Service Paused'}
           </span>
         </div>
 
@@ -102,9 +143,9 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
             size="sm"
             leftIcon={<Play size={12} />}
             onClick={onStartDaemon}
-            title="Start Scheduling Engine"
+            title="Start Scheduling Service"
           >
-            Start Engine
+            {isAdvancedMode ? 'Start Engine' : 'Start Service'}
           </Button>
         )}
 

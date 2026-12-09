@@ -32,6 +32,7 @@ import type {
 } from '../api/types';
 import type { TimetableApiClient } from '../api/client';
 import type { SetupTab } from '../components/layout/Sidebar';
+import { useExperienceMode } from '../context/experienceModeStore';
 import siesLogo from '../assets/sies-logo.png';
 import './views.css';
 
@@ -66,6 +67,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   onNavigateToRules,
   onNavigateToGenerate,
 }) => {
+  const { isAdvancedMode } = useExperienceMode();
   // Setup Model state (authoritative counts and validation)
   const [setupData, setSetupData] = useState<SetupModelResponse | null>(null);
   const [isLoadingSetup, setIsLoadingSetup] = useState<boolean>(false);
@@ -205,7 +207,9 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             </div>
             <h1 className="school-header-title">Timetable Administration Hub</h1>
             <p className="school-header-subtitle">
-              Matunga Campus • Automated conflict-free timetable scheduling powered by Google OR-Tools CP-SAT.
+              {isAdvancedMode
+                ? 'Matunga Campus • Automated conflict-free timetable scheduling powered by Google OR-Tools CP-SAT.'
+                : 'Matunga Campus • Set up classes, faculty, and bell timings, then generate and export conflict-free school timetables.'}
             </p>
           </div>
         </div>
@@ -272,14 +276,20 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               </h2>
               <p className="home-guidance-card__answer">
                 {isReadyToGenerate
-                  ? 'All academic cohorts, faculty assignments, bell schedules, and CP-SAT constraints are verified.'
-                  : `${validationErrors.length} configuration issue(s) must be resolved before running the timetable solver.`}
+                  ? isAdvancedMode
+                    ? 'All academic cohorts, faculty assignments, bell schedules, and CP-SAT constraints are verified.'
+                    : 'All classes, teacher subject allocations, bell timings, and school rules are complete and verified.'
+                  : `${validationErrors.length} configuration issue(s) need attention before generating the timetable.`}
               </p>
             </div>
 
             <div className="home-guidance-card__footer">
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
-                {isReadyToGenerate ? 'Axioms: 100% Satisfied' : 'Pre-flight check failed'}
+                {isReadyToGenerate
+                  ? isAdvancedMode
+                    ? 'Axioms: 100% Satisfied'
+                    : 'All checks passed'
+                  : 'Needs setup fix'}
               </span>
               <Badge variant={isReadyToGenerate ? 'jade' : 'terracotta'} size="sm">
                 {isReadyToGenerate ? 'PASSED' : 'BLOCKED'}
@@ -332,7 +342,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 </Button>
               ) : (
                 <span style={{ fontSize: '0.75rem', color: 'var(--color-jade)', fontWeight: 600 }}>
-                  ✓ Clear for Solver
+                  {isAdvancedMode ? '✓ Clear for Solver' : '✓ Ready to Create Timetable'}
                 </span>
               )}
             </div>
@@ -346,25 +356,29 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               </div>
               <h2 className="home-guidance-card__title">
                 {isSolving ? (
-                  <span>Solver Optimization Active</span>
+                  <span>{isAdvancedMode ? 'Solver Optimization Active' : 'Generating Timetable...'}</span>
                 ) : !isReadyToGenerate ? (
                   <span>Review School Data</span>
                 ) : hasTimetable ? (
                   <span>Inspect or Publish</span>
                 ) : (
-                  <span>Run CP-SAT Solver</span>
+                  <span>{isAdvancedMode ? 'Run CP-SAT Solver' : 'Generate Timetable'}</span>
                 )}
               </h2>
               <p className="home-guidance-card__answer">
                 {isSolving
-                  ? `Optimization underway (${solverStatus?.percent ?? 0}%). Elapsed: ${solverStatus?.elapsedSeconds ?? 0}s.`
+                  ? isAdvancedMode
+                    ? `Optimization underway (${solverStatus?.percent ?? 0}%). Elapsed: ${solverStatus?.elapsedSeconds ?? 0}s.`
+                    : `Building your school timetable (${solverStatus?.percent ?? 0}% complete)...`
                   : !isReadyToGenerate
-                  ? 'Open School Setup or Timetable Rules to correct flagged data deficits.'
+                  ? 'Open School Setup or Timetable Rules to fix flagged setup items.'
                   : hasTimetable && isStale
-                  ? 'Curriculum data was recently updated. Re-generate to update the published schedule.'
+                  ? 'School data was updated recently. Re-generate to refresh the timetable.'
                   : hasTimetable
-                  ? 'Timetable is ready. View class and teacher rosters or export to Excel/PDF.'
-                  : 'All constraints ready. Launch the CP-SAT solver to compute the schedule.'}
+                  ? 'Timetable is ready. View class and teacher schedules or download Excel/PDF copies.'
+                  : isAdvancedMode
+                  ? 'All constraints ready. Launch the CP-SAT solver to compute the schedule.'
+                  : 'All school information is ready. Click Generate Timetable to build conflict-free schedules.'}
               </p>
             </div>
 
@@ -455,13 +469,15 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 <Sliders size={22} />
               </div>
               <Badge variant="gold" size="sm">
-                H1–H10 / S1, S2, S4
+                {isAdvancedMode ? 'H1–H10 / S1, S2, S4' : 'Rules & Bells'}
               </Badge>
             </div>
             <div>
               <h4 className="home-shortcut-card__title">Timetable Rules</h4>
               <p className="home-shortcut-card__desc">
-                Set bell timings, day-specific recess placement, mandatory invariants, and active soft weights (S3, S5, S6 unscored).
+                {isAdvancedMode
+                  ? 'Set bell timings, day-specific recess placement, mandatory invariants, and active soft weights (S3, S5, S6 unscored).'
+                  : 'Set school bell timings, recess breaks, mandatory conflict rules, and scheduling preferences.'}
               </p>
             </div>
             <div className="home-shortcut-card__link">
@@ -488,7 +504,9 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             <div>
               <h4 className="home-shortcut-card__title">Generate Timetable</h4>
               <p className="home-shortcut-card__desc">
-                Pre-flight readiness audit, blocking issues checklist, and live CP-SAT optimization solver.
+                {isAdvancedMode
+                  ? 'Pre-flight readiness audit, blocking issues checklist, and live CP-SAT optimization solver.'
+                  : 'Check readiness, resolve any setup gaps, and automatically create timetables for the entire school.'}
               </p>
             </div>
             <div className="home-shortcut-card__link">

@@ -1,14 +1,25 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { Play, RefreshCw, Settings, AlertCircle } from 'lucide-react';
 import { AppShell } from './components/layout/AppShell';
 import type { ActiveNavView, SetupTab, RulesTab } from './components/layout/Sidebar';
-import { Button } from './components/common';
+import { Button, LoadingSpinner } from './components/common';
 import { CommandCenterView } from './views/CommandCenterView';
-import { SchoolSetupView } from './views/SchoolSetupView';
-import { TimetableRulesView } from './views/TimetableRulesView';
-import { GenerateTimetableView } from './views/GenerateTimetableView';
-import { TimetableStudioView } from './views/TimetableStudioView';
-import { SettingsModal } from './views/SettingsModal';
+
+const SchoolSetupView = lazy(() =>
+  import('./views/SchoolSetupView').then((m) => ({ default: m.SchoolSetupView }))
+);
+const TimetableRulesView = lazy(() =>
+  import('./views/TimetableRulesView').then((m) => ({ default: m.TimetableRulesView }))
+);
+const GenerateTimetableView = lazy(() =>
+  import('./views/GenerateTimetableView').then((m) => ({ default: m.GenerateTimetableView }))
+);
+const TimetableStudioView = lazy(() =>
+  import('./views/TimetableStudioView').then((m) => ({ default: m.TimetableStudioView }))
+);
+const SettingsModal = lazy(() =>
+  import('./views/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import { TimetableApiClient, DEFAULT_API_BASE_URL } from './api/client';
 import type {
   HealthResponse,
@@ -378,53 +389,70 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activeView === 'school-setup' && (
-          <SchoolSetupView
-            client={client}
-            activeTab={activeSetupTab}
-            onTabChange={setActiveSetupTab}
-            onNavigateToStudio={() => handleNavigateToStudio()}
-            onNavigateToRules={(subTab) => handleSelectView('timetable-rules', undefined, subTab || 'bell')}
-            onNavigateToGenerate={() => handleSelectView('generate')}
-          />
-        )}
+        {(activeView === 'school-setup' ||
+          activeView === 'timetable-rules' ||
+          activeView === 'generate' ||
+          activeView === 'timetable-studio') && (
+          <Suspense
+            fallback={
+              <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem 1rem' }}>
+                <LoadingSpinner size="lg" label="Loading workspace..." />
+              </div>
+            }
+          >
+            {activeView === 'school-setup' && (
+              <SchoolSetupView
+                client={client}
+                activeTab={activeSetupTab}
+                onTabChange={setActiveSetupTab}
+                onNavigateToStudio={() => handleNavigateToStudio()}
+                onNavigateToRules={(subTab) => handleSelectView('timetable-rules', undefined, subTab || 'bell')}
+                onNavigateToGenerate={() => handleSelectView('generate')}
+              />
+            )}
 
-        {activeView === 'timetable-rules' && (
-          <TimetableRulesView
-            client={client}
-            activeSubTab={activeRulesTab}
-            onSubTabChange={setActiveRulesTab}
-            onNavigateToGenerate={() => handleSelectView('generate')}
-          />
-        )}
+            {activeView === 'timetable-rules' && (
+              <TimetableRulesView
+                client={client}
+                activeSubTab={activeRulesTab}
+                onSubTabChange={setActiveRulesTab}
+                onNavigateToGenerate={() => handleSelectView('generate')}
+              />
+            )}
 
-        {activeView === 'generate' && (
-          <GenerateTimetableView
-            client={client}
-            onNavigateToStudio={() => handleNavigateToStudio()}
-            onNavigateToSetup={(tab) => handleSelectView('school-setup', tab || 'structure')}
-            onNavigateToRules={(subTab) => handleSelectView('timetable-rules', undefined, subTab || 'bell')}
-          />
-        )}
+            {activeView === 'generate' && (
+              <GenerateTimetableView
+                client={client}
+                onNavigateToStudio={() => handleNavigateToStudio()}
+                onNavigateToSetup={(tab) => handleSelectView('school-setup', tab || 'structure')}
+                onNavigateToRules={(subTab) => handleSelectView('timetable-rules', undefined, subTab || 'bell')}
+              />
+            )}
 
-        {activeView === 'timetable-studio' && (
-          <TimetableStudioView client={client} initialTarget={studioTarget} />
+            {activeView === 'timetable-studio' && (
+              <TimetableStudioView client={client} initialTarget={studioTarget} />
+            )}
+          </Suspense>
         )}
       </AppShell>
 
       {/* Loopback Endpoint Settings & Diagnostics Dialog */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        currentBaseUrl={baseUrl}
-        onApplyBaseUrl={setBaseUrl}
-        health={health}
-        lifecycleState={lifecycleState}
-        isLifecycleBusy={isLifecycleBusy}
-        onStartDaemon={handleStartBackend}
-        onRestartDaemon={handleRestartBackend}
-        onShutdownDaemon={handleShutdownDaemon}
-      />
+      {isSettingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={isSettingsOpen}
+            onClose={() => setIsSettingsOpen(false)}
+            currentBaseUrl={baseUrl}
+            onApplyBaseUrl={setBaseUrl}
+            health={health}
+            lifecycleState={lifecycleState}
+            isLifecycleBusy={isLifecycleBusy}
+            onStartDaemon={handleStartBackend}
+            onRestartDaemon={handleRestartBackend}
+            onShutdownDaemon={handleShutdownDaemon}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

@@ -1405,3 +1405,117 @@
   border-bottom: 1px solid var(--surface-border);
   vertical-align: middle;
 }
+
+/* =========================================================================
+   Phase 4: Plain-Language Forced Changes & Responsive Toolbar Polish
+   ========================================================================= */
+.repair-admin-story-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.75rem;
+}
+
+.repair-story-card {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  background-color: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.repair-story-card__eyebrow {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-brand);
+}
+
+.repair-story-card__main {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  line-height: 1.4;
+}
+
+.repair-story-card__sub {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+
+.repair-section-box {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border);
+  background-color: var(--bg-canvas);
+}
+
+.repair-section-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.repair-impact-list {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.79rem;
+  color: var(--color-text-secondary);
+}
+
+.repair-impact-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  line-height: 1.4;
+}
+
+.repair-impact-list li svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.inline-link-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--color-brand);
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inline-link-btn:hover {
+  color: var(--color-brand-hover, var(--color-brand));
+}
+
+@media (max-width: 1280px) {
+  .studio-toolbar {
+    gap: 0.65rem;
+    padding: 0.65rem 0.9rem;
+  }
+  .studio-toolbar__left {
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .grid-header-bar {
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+  .exporters-action-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

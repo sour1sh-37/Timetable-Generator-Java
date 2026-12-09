@@ -22,8 +22,10 @@ import type {
   SetupModelDto,
   ConstraintsSetupDto,
 } from '../api/types';
-import { DEFAULT_CONSTRAINTS } from './SchoolSetupView';
+import { DEFAULT_CONSTRAINTS } from '../utils/constraintDefaults';
 import { computeDayBellTimeline } from '../utils/studioUtils';
+import { useExperienceMode } from '../context/experienceModeStore';
+import { getHardRuleCopy, getSoftRuleCopy } from '../utils/plainLanguage';
 import './rules.css';
 
 export type RulesSubTab = 'bell' | 'hard' | 'soft';
@@ -41,6 +43,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   onSubTabChange,
   onNavigateToGenerate,
 }) => {
+  const { mode: experienceMode, isAdvancedMode } = useExperienceMode();
   const [internalTab, setInternalTab] = useState<RulesSubTab>('bell');
   const activeTab = controlledTab ?? internalTab;
 
@@ -503,10 +506,12 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         <div className="rules-header__titles">
           <h1>
             <SlidersHorizontal size={22} className="text-brand" />
-            Timetable Rules & Constraints
+            {isAdvancedMode ? 'Timetable Rules & Constraints' : 'Timings & School Rules'}
           </h1>
           <p>
-            Configure bell schedule parameters, day-specific recess timings, mandatory CP-SAT operational invariants (H1–H10), and soft objective priorities (S1–S6).
+            {isAdvancedMode
+              ? 'Configure bell schedule parameters, day-specific recess timings, mandatory CP-SAT operational invariants (H1–H10), and soft objective priorities (S1–S6).'
+              : 'Set school timings, recess breaks, mandatory scheduling rules, and daily workload preferences for the week.'}
           </p>
         </div>
 
@@ -555,22 +560,29 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         </div>
 
         <div className="rules-stat-card">
-          <span className="rules-stat-card__label">Hard Constraints</span>
+          <span className="rules-stat-card__label">{isAdvancedMode ? 'Hard Constraints' : 'Mandatory School Rules'}</span>
           <div className="rules-stat-card__val">
             {activeHardCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 10 Active</span>
           </div>
           <span className="rules-stat-card__sub">
-            {mandatoryCount} mandatory invariants locked
+            {isAdvancedMode
+              ? `${mandatoryCount} mandatory invariants locked`
+              : `${mandatoryCount} core rules always locked on`}
           </span>
         </div>
 
         <div className="rules-stat-card">
-          <span className="rules-stat-card__label">Soft Objectives</span>
+          <span className="rules-stat-card__label">{isAdvancedMode ? 'Soft Objectives' : 'Scheduling Preferences'}</span>
           <div className="rules-stat-card__val">
-            {activeSoftCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 3 Evaluated</span>
+            {activeSoftCount}{' '}
+            <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>
+              {isAdvancedMode ? '/ 3 Evaluated' : '/ 3 Active'}
+            </span>
           </div>
           <span className="rules-stat-card__sub">
-            Solver weight: {totalSoftWeight} (S3, S5, S6 unscored)
+            {isAdvancedMode
+              ? `Solver weight: ${totalSoftWeight} (S3, S5, S6 unscored)`
+              : 'Guide teacher & subject balance'}
           </span>
         </div>
       </section>
@@ -615,7 +627,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
           onClick={() => handleSelectTab('hard')}
         >
           <Shield size={16} />
-          <span>Hard Constraints (H1–H10)</span>
+          <span>{isAdvancedMode ? 'Hard Constraints (H1–H10)' : 'Mandatory Rules'}</span>
           <span className="rules-nav-tab__badge">{activeHardCount}/10</span>
         </button>
 
@@ -625,7 +637,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
           onClick={() => handleSelectTab('soft')}
         >
           <SlidersHorizontal size={16} />
-          <span>Soft Objectives (S1–S6)</span>
+          <span>{isAdvancedMode ? 'Soft Objectives (S1–S6)' : 'Scheduling Preferences'}</span>
           <span className="rules-nav-tab__badge">{activeSoftCount}/3 active</span>
         </button>
       </nav>
@@ -792,7 +804,9 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                   <Coffee size={18} className="text-brand" /> School Start Times & Period Durations
                 </h2>
                 <p className="rules-card__subtitle">
-                  Define master bell timing parameters. The engine auto-computes accurate clock times for the schedule view.
+                  {isAdvancedMode
+                    ? 'Define master bell timing parameters. The engine auto-computes accurate clock times for the schedule view.'
+                    : 'Set morning start bell times and period lengths. Individual period times below update automatically.'}
                 </p>
               </div>
             </div>
@@ -996,14 +1010,17 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
             <div className="rules-card__header">
               <div>
                 <h2 className="rules-card__title">
-                  <Shield size={18} className="text-jade" /> Hard Operational Constraints (H1–H10)
+                  <Shield size={18} className="text-jade" />{' '}
+                  {isAdvancedMode ? 'Hard Operational Constraints (H1–H10)' : 'Mandatory School Rules'}
                 </h2>
                 <p className="rules-card__subtitle">
-                  Hard constraints must be strictly satisfied for a valid schedule. Mandatory rules (H3, H4, H9) are mathematically locked to guarantee conflict-free timetables.
+                  {isAdvancedMode
+                    ? 'Hard constraints must be strictly satisfied for a valid schedule. Mandatory rules (H3, H4, H9) are mathematically locked to guarantee conflict-free timetables.'
+                    : 'These rules prevent teacher clashes, protect lab capacity, and ensure every class receives all planned weekly periods.'}
                 </p>
               </div>
               <Badge variant={activeHardCount === 10 ? 'jade' : 'gold'} size="md">
-                {activeHardCount} of 10 Enabled
+                {activeHardCount} of 10 {isAdvancedMode ? 'Enabled' : 'Active'}
               </Badge>
             </div>
 
@@ -1013,6 +1030,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
                 const isEnabled = isMandatory ? true : Boolean(c.enabled);
+                const ruleCopy = getHardRuleCopy(id, c.name, c.description, experienceMode);
 
                 return (
                   <div
@@ -1022,8 +1040,8 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                     <div>
                       <div className="rule-card__top">
                         <div className="rule-card__title-row">
-                          <span className="rule-card__id-badge">{c.id}</span>
-                          <h4 className="rule-card__name">{c.name}</h4>
+                          {isAdvancedMode && <span className="rule-card__id-badge">{c.id}</span>}
+                          <h4 className="rule-card__name">{ruleCopy.title}</h4>
                         </div>
 
                         {isMandatory ? (
@@ -1042,7 +1060,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                         )}
                       </div>
 
-                      <p className="rule-card__desc">{c.description}</p>
+                      <p className="rule-card__desc">{ruleCopy.description}</p>
                     </div>
 
                     {/* Numerical Parameters for Configurable Constraints */}
@@ -1148,14 +1166,17 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
             <div className="rules-card__header">
               <div>
                 <h2 className="rules-card__title">
-                  <SlidersHorizontal size={18} className="text-brand" /> Soft Optimization Objectives (S1–S6)
+                  <SlidersHorizontal size={18} className="text-brand" />{' '}
+                  {isAdvancedMode ? 'Soft Optimization Objectives (S1–S6)' : 'Scheduling Preferences'}
                 </h2>
                 <p className="rules-card__subtitle">
-                  Preferences optimized by the Google OR-Tools CP-SAT solver. Only S1, S2, and S4 are implemented in CP-SAT and scored in validation; S3, S5, and S6 are locked as Not Evaluated due to conflicting specifications.
+                  {isAdvancedMode
+                    ? 'Preferences optimized by the Google OR-Tools CP-SAT solver. Only S1, S2, and S4 are implemented in CP-SAT and scored in validation; S3, S5, and S6 are locked as Not Evaluated due to conflicting specifications.'
+                    : 'Helpful preferences the scheduler balances automatically once all mandatory rules are met. Inactive optional items are safely paused.'}
                 </p>
               </div>
               <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="md">
-                {activeSoftCount} of 3 Evaluated Active
+                {isAdvancedMode ? `${activeSoftCount} of 3 Evaluated Active` : `${activeSoftCount} of 3 Active`}
               </Badge>
             </div>
 
@@ -1164,10 +1185,21 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                 <AlertTriangle size={18} className="text-gold" />
               </div>
               <div className="validation-alert-banner__content">
-                <strong>Honest Objective Status: S3, S5, and S6 Are Not Scored</strong>
-                <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
-                  Controls for S3, S5, and S6 are disabled so you never mistake unimplemented catalog items for active solver optimization. S1, S2, and S4 are actively optimized and verified 1:1.
-                </p>
+                {isAdvancedMode ? (
+                  <>
+                    <strong>Honest Objective Status: S3, S5, and S6 Are Not Scored</strong>
+                    <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
+                      Controls for S3, S5, and S6 are disabled so you never mistake unimplemented catalog items for active solver optimization. S1, S2, and S4 are actively optimized and verified 1:1.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <strong>Note About Inactive Preferences</strong>
+                    <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
+                      Three core balance goals (weekly subject spread, spacing two-period subjects, and balancing teacher daily loads) are active. Optional preferences shown as Inactive are disabled and do not affect automatic scheduling.
+                    </p>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1178,6 +1210,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                 const implemented = isImplementedSoft(c);
                 const isEnabled = implemented && Boolean(c.enabled && c.weight > 0);
 
+                const softCopy = getSoftRuleCopy(id, c.name, c.description, experienceMode);
                 return (
                   <div
                     key={id}
@@ -1187,16 +1220,26 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                     <div>
                       <div className="rule-card__top">
                         <div className="rule-card__title-row">
-                          <span className="rule-card__id-badge is-soft">{c.id}</span>
-                          <h4 className="rule-card__name">{c.name}</h4>
+                          {isAdvancedMode && <span className="rule-card__id-badge is-soft">{c.id}</span>}
+                          <h4 className="rule-card__name">{softCopy.title}</h4>
                           <Badge variant={implemented ? (isEnabled ? 'jade' : 'neutral') : 'gold'} size="sm">
-                            {implemented ? (isEnabled ? 'IMPLEMENTED' : 'DISABLED') : 'NOT EVALUATED'}
+                            {implemented
+                              ? isEnabled
+                                ? isAdvancedMode
+                                  ? 'IMPLEMENTED'
+                                  : 'Active'
+                                : isAdvancedMode
+                                ? 'DISABLED'
+                                : 'Off'
+                              : isAdvancedMode
+                              ? 'NOT EVALUATED'
+                              : 'Inactive'}
                           </Badge>
                         </div>
 
                         <label
                           className="sies-toggle-label"
-                          title={!implemented ? 'Locked: not implemented in CP-SAT solver' : isEnabled ? 'Disable objective' : 'Enable objective'}
+                          title={!implemented ? 'Inactive: not used in automatic scoring' : isEnabled ? 'Turn off preference' : 'Turn on preference'}
                         >
                           <input
                             type="checkbox"
@@ -1208,7 +1251,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                         </label>
                       </div>
 
-                      <p className="rule-card__desc">{c.description}</p>
+                      <p className="rule-card__desc">{softCopy.description}</p>
                       {!implemented && (
                         <div
                           style={{
@@ -1222,15 +1265,23 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                             lineHeight: 1.4,
                           }}
                         >
-                          <strong>Spec Conflict (Excluded from Solver Score):</strong>{' '}
-                          {c.specConflictNote ?? c.canonicalDefinition ?? 'Not implemented in CP-SAT or scored by validator.'}
+                          {isAdvancedMode ? (
+                            <>
+                              <strong>Spec Conflict (Excluded from Solver Score):</strong>{' '}
+                              {c.specConflictNote ?? c.canonicalDefinition ?? 'Not implemented in CP-SAT or scored by validator.'}
+                            </>
+                          ) : (
+                            <>
+                              <strong>Optional Preference Currently Inactive:</strong> {softCopy.inactiveNote}
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
 
                     <div className="rule-card__param-box">
                       <div className="rule-card__param-row">
-                        <span>Solver Priority Weight:</span>
+                        <span>{isAdvancedMode ? 'Solver Priority Weight:' : 'Priority Level:'}</span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                           <input
                             type="number"
@@ -1245,7 +1296,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                             className="rule-card__param-input"
                           />
                           <span className="rule-card__weight-pill">
-                            {!implemented ? 'Unscored' : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
+                            {!implemented ? (isAdvancedMode ? 'Unscored' : 'Inactive') : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
                           </span>
                         </div>
                       </div>
@@ -1264,8 +1315,18 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                       />
 
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
-                        <span>SIES Default: {c.defaultWeight}</span>
-                        <span>{!implemented ? 'Not Evaluated (0 Solver Impact)' : isEnabled ? 'Active in Optimization' : 'Disabled'}</span>
+                        <span>{isAdvancedMode ? `SIES Default: ${c.defaultWeight}` : `School Default: ${c.defaultWeight}`}</span>
+                        <span>
+                          {!implemented
+                            ? isAdvancedMode
+                              ? 'Not Evaluated (0 Solver Impact)'
+                              : 'Inactive (Not Scored)'
+                            : isEnabled
+                            ? isAdvancedMode
+                              ? 'Active in Optimization'
+                              : 'Active'
+                            : 'Off'}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1280,7 +1341,15 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       <div className="rules-footer-bar">
         <div className="rules-footer-bar__status">
           <span>
-            Rules status: <strong>{activeHardCount} hard rules active</strong> • <strong>{activeSoftCount} evaluated soft objectives active</strong> (S3, S5, S6 unscored)
+            {isAdvancedMode ? (
+              <>
+                Rules status: <strong>{activeHardCount} hard rules active</strong> • <strong>{activeSoftCount} evaluated soft objectives active</strong> (S3, S5, S6 unscored)
+              </>
+            ) : (
+              <>
+                Summary: <strong>{activeHardCount} mandatory rules on</strong> • <strong>{activeSoftCount} scheduling preferences active</strong>
+              </>
+            )}
           </span>
           {isDirty && (
             <Badge variant="gold" size="sm" icon={<AlertTriangle size={12} />}>

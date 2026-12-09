@@ -26,6 +26,7 @@ import {
   DEFAULT_ACCENT,
   type DisplayMode,
 } from '../utils/themeManager';
+import { useExperienceMode } from '../context/experienceModeStore';
 import type { HealthResponse, BackendLifecycleState } from '../api/types';
 import pkg from '../../package.json';
 import './views.css';
@@ -65,6 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [accentColor, setAccentColor] = useState<string>(() => getStoredAccentColor());
   const [displayMode, setDisplayMode] = useState<DisplayMode>(() => getStoredDisplayMode());
   const [accentSuccessMsg, setAccentSuccessMsg] = useState<string | null>(null);
+  const { mode: experienceMode, setMode: setExperienceMode } = useExperienceMode();
 
   useEffect(() => {
     if (isOpen) {
@@ -163,24 +165,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           className={`settings-tab-btn ${activeTab === 'appearance' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('appearance')}
         >
-          Appearance & Themes
+          Appearance &amp; Mode
         </button>
         <button
           className={`settings-tab-btn ${activeTab === 'service' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('service')}
         >
-          Service & Connection
+          Service &amp; Connection
         </button>
         <button
           className={`settings-tab-btn ${activeTab === 'diagnostics' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('diagnostics')}
         >
-          Engine Status & Diagnostics
+          Technical Diagnostics
         </button>
       </div>
 
       {activeTab === 'appearance' && (
         <div className="settings-appearance-panel" style={{ padding: '0.5rem 0', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+          {/* Experience Mode Selector */}
+          <div className="form-group">
+            <label className="form-label" style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>
+              Interface View Level
+            </label>
+            <span className="form-hint">
+              Choose Administrator View for plain school language and simplified steps, or Advanced View for technical scheduling rules and solver details.
+            </span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.85rem', marginTop: '0.75rem' }}>
+              <button
+                type="button"
+                className={`theme-card ${experienceMode === 'admin' ? 'is-active' : ''}`}
+                onClick={() => setExperienceMode('admin')}
+                style={{
+                  padding: '0.85rem 1rem',
+                  borderRadius: 'var(--radius-md)',
+                  border: experienceMode === 'admin' ? '2px solid var(--color-brand)' : '1px solid var(--surface-border)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--color-text-primary)',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.65rem',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <ShieldCheck size={19} className={experienceMode === 'admin' ? 'text-brand' : ''} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <strong style={{ display: 'block', fontSize: 'var(--text-sm)' }}>Administrator Mode (Default)</strong>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)' }}>
+                    Plain explanations, clear impact summaries, simple locking, and guided workflows.
+                  </span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                className={`theme-card ${experienceMode === 'advanced' ? 'is-active' : ''}`}
+                onClick={() => setExperienceMode('advanced')}
+                style={{
+                  padding: '0.85rem 1rem',
+                  borderRadius: 'var(--radius-md)',
+                  border: experienceMode === 'advanced' ? '2px solid var(--color-brand)' : '1px solid var(--surface-border)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--color-text-primary)',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.65rem',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <Cpu size={19} className={experienceMode === 'advanced' ? 'text-brand' : ''} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <strong style={{ display: 'block', fontSize: 'var(--text-sm)' }}>Advanced Mode</strong>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)' }}>
+                    Shows constraint IDs (H1–H10, S1–S6), solver weights, CP-SAT metrics, and 3-level locks.
+                  </span>
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* Display Mode Selection */}
           <div className="form-group">
             <label className="form-label" style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>

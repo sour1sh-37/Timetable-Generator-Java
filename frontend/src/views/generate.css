@@ -442,3 +442,17 @@
   font-size: 0.85rem;
   color: var(--color-text-primary);
 }
+
+@media (max-width: 1200px) {
+  .generate-steps-tracker {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .generate-step-divider {
+    display: none;
+  }
+  .results-banner-success {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

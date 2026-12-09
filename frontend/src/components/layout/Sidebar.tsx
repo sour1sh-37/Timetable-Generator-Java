@@ -13,6 +13,7 @@ import {
   Sparkles,
   CheckCircle2,
 } from 'lucide-react';
+import { useExperienceMode } from '../../context/experienceModeStore';
 import './layout.css';
 
 export type ActiveNavView = 'home' | 'school-setup' | 'timetable-rules' | 'generate' | 'timetable-studio' | 'command-center';
@@ -38,6 +39,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isSolving,
   hasTimetable,
 }) => {
+  const { isAdvancedMode } = useExperienceMode();
   const isHomeActive = activeView === 'home' || activeView === 'command-center';
   const isSetupActive = activeView === 'school-setup';
   const isRulesActive = activeView === 'timetable-rules';
@@ -153,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectView('timetable-rules', undefined, 'hard')}
             >
               <Shield size={13} />
-              <span>Hard Constraints (H1–H10)</span>
+              <span>{isAdvancedMode ? 'Hard Constraints (H1–H10)' : 'Mandatory Rules'}</span>
             </button>
 
             <button
@@ -162,7 +164,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectView('timetable-rules', undefined, 'soft')}
             >
               <SlidersHorizontal size={13} />
-              <span>Soft Objectives (S1–S6)</span>
+              <span>{isAdvancedMode ? 'Soft Objectives (S1–S6)' : 'Scheduling Preferences'}</span>
             </button>
           </div>
         )}
@@ -181,8 +183,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="app-sidebar__item-label">Generate Timetable</span>
           </div>
           {isSolving && (
-            <span className="app-sidebar__tag-pill is-busy" title="Solver in progress">
-              Solving...
+            <span
+              className="app-sidebar__tag-pill is-busy"
+              title={isAdvancedMode ? 'Solver in progress' : 'Creating timetable'}
+            >
+              {isAdvancedMode ? 'Solving...' : 'Creating...'}
             </span>
           )}
         </button>
@@ -219,8 +224,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             SIES High School & Junior College
           </p>
           <div className="app-sidebar__engine-tag">
-            <span>Optimizer Engine:</span>
-            <strong>{solverAvailable ? 'Online' : 'Standby'}</strong>
+            <span>{isAdvancedMode ? 'Optimizer Engine:' : 'Scheduling Service:'}</span>
+            <strong>{solverAvailable ? (isAdvancedMode ? 'Online' : 'Ready') : 'Standby'}</strong>
           </div>
         </div>
       </div>

@@ -33,6 +33,9 @@ import type {
   ConstraintsSetupDto,
 } from '../api/types';
 import { computeDayBellTimeline } from '../utils/studioUtils';
+import { DEFAULT_CONSTRAINTS } from '../utils/constraintDefaults';
+import { useExperienceMode } from '../context/experienceModeStore';
+import { getHardRuleCopy, getSoftRuleCopy } from '../utils/plainLanguage';
 import './setup.css';
 
 export interface SchoolSetupViewProps {
@@ -46,159 +49,6 @@ export interface SchoolSetupViewProps {
 
 export type SetupTab = 'structure' | 'subjects' | 'faculty' | 'allocations' | 'bell' | 'constraints' | 'review';
 
-export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
-  hardConstraints: {
-    H1: {
-      id: 'H1',
-      name: 'Class Teacher First Period Allocation',
-      description: 'Prioritizes assigning class teachers to their designated class during the first morning instructional period (Period 1).',
-      mandatory: false,
-      enabled: true,
-    },
-    H2: {
-      id: 'H2',
-      name: 'Teacher Continuous Lecture Limit',
-      description: 'Restricts consecutive teaching periods before a recess break to prevent teacher fatigue.',
-      mandatory: false,
-      enabled: true,
-      maxContinuousLectures: 2,
-    },
-    H3: {
-      id: 'H3',
-      name: 'Class Slot Capacity & Integrity',
-      description: 'Non-negotiable schedule integrity rule: exactly one subject and teacher must occupy each required instructional class period.',
-      mandatory: true,
-      enabled: true,
-    },
-    H4: {
-      id: 'H4',
-      name: 'No Teacher Double-Booking',
-      description: 'Non-negotiable physical impossibility constraint: no teacher may be assigned to multiple classrooms simultaneously.',
-      mandatory: true,
-      enabled: true,
-    },
-    H5: {
-      id: 'H5',
-      name: 'Computer Lab Exclusivity',
-      description: 'Resource bottleneck rule: caps simultaneous computer sessions to the physical capacity of the school lab.',
-      mandatory: false,
-      enabled: true,
-      maxConcurrentLabClasses: 1,
-    },
-    H6: {
-      id: 'H6',
-      name: 'Physical Education Period Prohibition',
-      description: 'Protective scheduling rule: prevents strenuous outdoor physical education during the specified school period.',
-      mandatory: false,
-      enabled: true,
-      prohibitedPeriod: 1,
-    },
-    H7: {
-      id: 'H7',
-      name: 'Physical Education Post-Recess Prohibition',
-      description: 'Health & safety rule: strictly prohibits physical education immediately after the recess/lunch break.',
-      mandatory: false,
-      enabled: true,
-    },
-    H8: {
-      id: 'H8',
-      name: 'Maximum Daily Activity Periods',
-      description: 'Curriculum balance rule: limits total non-academic activity periods (P.E., Computer, Art, Craft, Music, Library) scheduled per class per day.',
-      mandatory: false,
-      enabled: true,
-      maxActivityPeriodsPerDay: 2,
-    },
-    H9: {
-      id: 'H9',
-      name: 'Exact Curriculum Allotment Fulfillment',
-      description: 'Non-negotiable syllabus requirement: every approved teaching allocation must be scheduled exactly to its approved weekly period count.',
-      mandatory: true,
-      enabled: true,
-    },
-    H10: {
-      id: 'H10',
-      name: 'P.E. & Computer Recess Partition',
-      description: 'Fatigue management rule: partitions physical education and computer lab sessions across recess on days when both occur.',
-      mandatory: false,
-      enabled: true,
-    },
-  },
-  softConstraints: {
-    S1: {
-      id: 'S1',
-      name: 'Even Weekly Subject Distribution',
-      description: 'Evenly spaces subject lectures across days of the week rather than bunching them consecutively.',
-      enabled: true,
-      weight: 100,
-      defaultWeight: 100,
-      implementationStatus: 'IMPLEMENTED_AND_EVALUATED',
-      activeInSolver: true,
-      hasDefinitionConflict: false,
-    },
-    S2: {
-      id: 'S2',
-      name: 'Non-Consecutive Days for 2-Period Subjects',
-      description: 'Separates 2-period subjects by at least one intervening day for optimal pedagogical retention.',
-      enabled: true,
-      weight: 80,
-      defaultWeight: 80,
-      implementationStatus: 'IMPLEMENTED_AND_EVALUATED',
-      activeInSolver: true,
-      hasDefinitionConflict: false,
-    },
-    S3: {
-      id: 'S3',
-      name: 'Core Subjects Morning Placement',
-      description: 'Prefers placing core academic subjects (Maths, Science, English) in morning high-attention periods.',
-      enabled: true,
-      weight: 50,
-      defaultWeight: 50,
-      implementationStatus: 'NOT_IMPLEMENTED',
-      activeInSolver: false,
-      hasDefinitionConflict: true,
-      canonicalDefinition: 'docs/CONSTRAINTS.md & sample-constraints.csv: Spacing / Gap Between Repeated Subject Lectures.',
-      specConflictNote: 'Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md and legacy UI.',
-    },
-    S4: {
-      id: 'S4',
-      name: 'Teacher Daily Workload Balance',
-      description: 'Minimizes variance in daily teaching periods per teacher across the working week.',
-      enabled: true,
-      weight: 40,
-      defaultWeight: 40,
-      implementationStatus: 'IMPLEMENTED_AND_EVALUATED',
-      activeInSolver: true,
-      hasDefinitionConflict: false,
-    },
-    S5: {
-      id: 'S5',
-      name: 'Preferred Teacher Time Window',
-      description: 'Minimizes idle waiting gaps and promotes compact instructional blocks in teacher timetables.',
-      enabled: true,
-      weight: 30,
-      defaultWeight: 30,
-      implementationStatus: 'NOT_IMPLEMENTED',
-      activeInSolver: false,
-      hasDefinitionConflict: true,
-      canonicalDefinition: 'docs/CONSTRAINTS.md & sample-constraints.csv: Teacher Idle Gap Minimization.',
-      specConflictNote: 'Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md and legacy UI.',
-    },
-    S6: {
-      id: 'S6',
-      name: 'Activity Subject Afternoon Placement',
-      description: 'Prefers scheduling co-curricular arts, music, and craft activities during afternoon sessions.',
-      enabled: true,
-      weight: 20,
-      defaultWeight: 20,
-      implementationStatus: 'NOT_IMPLEMENTED',
-      activeInSolver: false,
-      hasDefinitionConflict: true,
-      canonicalDefinition: 'docs/CONSTRAINTS.md & sample-constraints.csv: Class Academic Variety & Sequencing.',
-      specConflictNote: 'Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md and legacy UI.',
-    },
-  },
-};
-
 export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   client,
   onNavigateToStudio,
@@ -207,6 +57,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   activeTab: controlledTab,
   onTabChange,
 }) => {
+  const { mode: experienceMode, isAdvancedMode } = useExperienceMode();
   const [internalTab, setInternalTab] = useState<SetupTab>('structure');
   const activeTab = controlledTab ?? internalTab;
 
@@ -2830,9 +2681,9 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               </div>
             </div>
 
-            {/* Axioms */}
+            {/* School Rules Summary */}
             <h3 style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', margin: '1rem 0 0.5rem' }}>
-              Hard Constraint Axioms Enforced (H1–H10)
+              {isAdvancedMode ? 'Hard Constraint Axioms Enforced (H1–H10)' : 'Automatic School Scheduling Rules Enforced'}
             </h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
               <div style={{ padding: '0.75rem 1rem', backgroundColor: 'var(--bg-canvas)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border)' }}>
@@ -2970,29 +2821,33 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
           {/* Summary Banner */}
           <div className="constraints-summary-banner">
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">Hard Rules</span>
+              <span className="constraint-stat-box__label">{isAdvancedMode ? 'Hard Rules' : 'Mandatory Rules'}</span>
               <div className="constraint-stat-box__val">
                 {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 10 Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                {activeHardCount === 10 ? 'All operational rules enabled' : `${10 - activeHardCount} optional rule(s) bypassed`}
+                {activeHardCount === 10 ? 'All operational rules enabled' : `${10 - activeHardCount} optional rule(s) turned off`}
               </span>
             </div>
 
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">Mandatory Invariants</span>
+              <span className="constraint-stat-box__label">{isAdvancedMode ? 'Mandatory Invariants' : 'Locked Core Rules'}</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-jade)' }}>
                 {mandatoryCount} <span style={{ fontSize: 'var(--text-sm)' }}>Locked</span>
               </div>
-              <span className="constraint-stat-box__sub">H3, H4, H9 strictly enforced</span>
+              <span className="constraint-stat-box__sub">
+                {isAdvancedMode ? 'H3, H4, H9 strictly enforced' : 'No teacher clashes or missing classes'}
+              </span>
             </div>
 
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">Soft Objectives</span>
+              <span className="constraint-stat-box__label">{isAdvancedMode ? 'Soft Objectives' : 'Scheduling Preferences'}</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-brand)' }}>
-                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 6 Active</span>
+                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ {isAdvancedMode ? '6 Active' : '3 Active'}</span>
               </div>
-              <span className="constraint-stat-box__sub">Total Priority Weight: {totalSoftWeight}</span>
+              <span className="constraint-stat-box__sub">
+                {isAdvancedMode ? `Total Priority Weight: ${totalSoftWeight}` : 'Used to keep daily schedules balanced'}
+              </span>
             </div>
 
             <div className="constraint-stat-box">
@@ -3004,7 +2859,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   onClick={() => handleSelectTab('review')}
                   rightIcon={<ArrowRight size={14} />}
                 >
-                  Pre-flight Audit
+                  {isAdvancedMode ? 'Pre-flight Audit' : 'Review & Finish Setup'}
                 </Button>
               </div>
             </div>
@@ -3015,10 +2870,13 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraints-section__header">
               <div className="constraints-section__title-group">
                 <h3>
-                  <Shield size={18} className="text-jade" /> Hard Constraints (Operational Rules)
+                  <Shield size={18} className="text-jade" />{' '}
+                  {isAdvancedMode ? 'Hard Constraints (Operational Rules)' : 'Mandatory School Rules'}
                 </h3>
                 <p>
-                  Rules that must be satisfied for a mathematically valid, conflict-free timetable. Mandatory rules (H3, H4, H9) cannot be disabled.
+                  {isAdvancedMode
+                    ? 'Rules that must be satisfied for a mathematically valid, conflict-free timetable. Mandatory rules (H3, H4, H9) cannot be disabled.'
+                    : 'Rules the timetable must obey so every class and teacher schedule works cleanly without clashes.'}
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -3034,6 +2892,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
                 const isEnabled = isMandatory ? true : Boolean(c.enabled);
+                const copy = getHardRuleCopy(id, c.name, c.description, experienceMode);
 
                 return (
                   <div
@@ -3043,15 +2902,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                     <div>
                       <div className="constraint-card__header">
                         <div className="constraint-card__title-row">
-                          <span className="constraint-id-badge">{c.id}</span>
-                          <h4 className="constraint-card__name">{c.name}</h4>
+                          {isAdvancedMode && <span className="constraint-id-badge">{c.id}</span>}
+                          <h4 className="constraint-card__name">{copy.title}</h4>
                         </div>
                         {isMandatory ? (
-                          <div className="constraint-locked-pill" title="Mandatory constraint required for timetable integrity">
+                          <div className="constraint-locked-pill" title="Required rule that cannot be disabled">
                             <Lock size={11} /> Locked
                           </div>
                         ) : (
-                          <label className="sies-toggle-label" title={isEnabled ? 'Click to disable constraint' : 'Click to enable constraint'}>
+                          <label className="sies-toggle-label" title={isEnabled ? 'Click to turn off' : 'Click to turn on'}>
                             <input
                               type="checkbox"
                               checked={isEnabled}
@@ -3062,7 +2921,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                         )}
                       </div>
 
-                      <p className="constraint-card__desc">{c.description}</p>
+                      <p className="constraint-card__desc">{copy.description}</p>
                     </div>
 
                     {/* Configurable Numerical Parameters */}
@@ -3163,15 +3022,20 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraints-section__header">
               <div className="constraints-section__title-group">
                 <h3>
-                  <SlidersHorizontal size={18} className="text-brand" /> Soft Constraints (Optimization Objectives)
+                  <SlidersHorizontal size={18} className="text-brand" />{' '}
+                  {isAdvancedMode ? 'Soft Constraints (Optimization Objectives)' : 'Scheduling Preferences'}
                 </h3>
                 <p>
-                  Preferences that the CP-SAT solver attempts to maximize or minimize. Higher weights assign higher priority to satisfying the objective.
+                  {isAdvancedMode
+                    ? 'Preferences that the CP-SAT solver attempts to maximize or minimize. Higher weights assign higher priority to satisfying the objective.'
+                    : 'Goals the scheduler tries to satisfy for a healthier school week. Higher priority puts greater focus on that preference.'}
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <Badge variant={activeSoftCount > 0 ? 'gold' : 'neutral'} size="sm">
-                  {activeSoftCount} / 3 Implemented Active (S3/5/6 Unscored)
+                  {isAdvancedMode
+                    ? `${activeSoftCount} / 3 Implemented Active (S3/5/6 Unscored)`
+                    : `${activeSoftCount} of 3 Active`}
                 </Badge>
               </div>
             </div>
@@ -3182,6 +3046,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 if (!c) return null;
                 const implemented = isImplementedSoft(c);
                 const isEnabled = implemented && Boolean(c.enabled && c.weight > 0);
+                const softCopy = getSoftRuleCopy(id, c.name, c.description, experienceMode);
 
                 return (
                   <div
@@ -3191,12 +3056,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                     <div>
                       <div className="constraint-card__header">
                         <div className="constraint-card__title-row">
-                          <span className="constraint-id-badge is-soft">{c.id}</span>
-                          <h4 className="constraint-card__name">{c.name}</h4>
+                          {isAdvancedMode && <span className="constraint-id-badge is-soft">{c.id}</span>}
+                          <h4 className="constraint-card__name">{softCopy.title}</h4>
                         </div>
                         <label
                           className="sies-toggle-label"
-                          title={!implemented ? 'Not implemented in CP-SAT solver (locked)' : isEnabled ? 'Disable objective' : 'Enable objective'}
+                          title={!implemented ? 'Inactive: not used in current automatic scoring' : isEnabled ? 'Turn off preference' : 'Turn on preference'}
                         >
                           <input
                             type="checkbox"
@@ -3208,17 +3073,25 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                         </label>
                       </div>
 
-                      <p className="constraint-card__desc">{c.description}</p>
+                      <p className="constraint-card__desc">{softCopy.description}</p>
                       {!implemented && (
                         <p style={{ margin: '0.35rem 0 0', fontSize: '0.73rem', color: 'var(--color-gold)', lineHeight: 1.4 }}>
-                          <strong>Not Evaluated:</strong> {c.specConflictNote ?? 'Not implemented in CP-SAT or scored by validator.'}
+                          {isAdvancedMode ? (
+                            <>
+                              <strong>Not Evaluated:</strong> {c.specConflictNote ?? 'Not implemented in CP-SAT or scored by validator.'}
+                            </>
+                          ) : (
+                            <>
+                              <strong>Inactive Preference:</strong> {softCopy.inactiveNote}
+                            </>
+                          )}
                         </p>
                       )}
                     </div>
 
                     <div className="constraint-card__params">
                       <div className="constraint-param-row">
-                        <label>Optimization Weight:</label>
+                        <label>{isAdvancedMode ? 'Optimization Weight:' : 'Priority Level:'}</label>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                           <input
                             type="number"
@@ -3233,7 +3106,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                             className="constraint-param-input"
                           />
                           <span className="constraint-weight-val">
-                            {!implemented ? 'Unscored' : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
+                            {!implemented ? (isAdvancedMode ? 'Unscored' : 'Inactive') : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
                           </span>
                         </div>
                       </div>
@@ -3253,8 +3126,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       </div>
 
                       <span style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', display: 'flex', justifyContent: 'space-between' }}>
-                        <span>SIES Default: {c.defaultWeight}</span>
-                        <span>{!implemented ? 'Not Implemented in Solver' : isEnabled ? 'Active in Solver' : 'Disabled'}</span>
+                        <span>{isAdvancedMode ? `SIES Default: ${c.defaultWeight}` : `School Default: ${c.defaultWeight}`}</span>
+                        <span>
+                          {!implemented
+                            ? isAdvancedMode
+                              ? 'Not Implemented in Solver'
+                              : 'Inactive (Not Scored)'
+                            : isEnabled
+                            ? 'Active'
+                            : 'Off'}
+                        </span>
                       </span>
                     </div>
                   </div>
