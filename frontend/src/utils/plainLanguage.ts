@@ -1,6 +1,7 @@
 import type {
   ClassAnalyticsItem,
   DestinationEvaluation,
+  ObjectiveImplementationStatus,
   ProtectionLevel,
   RepairAssignmentDelta,
   RepairConflictEntry,
@@ -11,130 +12,158 @@ import type {
   SchoolOverviewMetrics,
   TeacherAnalyticsItem,
 } from '../api/types';
-import type { ExperienceMode } from './experienceMode';
 
 export interface RulePlainCopy {
-  adminTitle: string;
-  adminDescription: string;
-  adminCategoryNote?: string;
+  title: string;
+  description: string;
+  inactiveNote?: string;
+}
+
+export type UnifiedSoftObjectiveState = 'ACTIVE' | 'INACTIVE' | 'NOT_EVALUATED';
+
+export function resolveSoftObjectiveState(obj: {
+  id: string;
+  enabled: boolean;
+  weight: number;
+  implementationStatus?: ObjectiveImplementationStatus | string;
+}): UnifiedSoftObjectiveState {
+  if (
+    obj.implementationStatus === 'NOT_IMPLEMENTED' ||
+    obj.id === 'S3' ||
+    obj.id === 'S5' ||
+    obj.id === 'S6'
+  ) {
+    return 'NOT_EVALUATED';
+  }
+  return obj.enabled && obj.weight > 0 ? 'ACTIVE' : 'INACTIVE';
 }
 
 const HARD_RULE_PLAIN_COPY: Record<string, RulePlainCopy> = {
   H1: {
-    adminTitle: 'Class Teacher Opens Morning Period 1',
-    adminDescription:
-      'Schedules each class with its designated class teacher for Period 1 in the morning whenever possible.',
+    title: 'Class Teacher Opens Morning Period 1',
+    description:
+      'Assigns each class with its designated class teacher for Period 1 in the morning whenever possible.',
   },
   H2: {
-    adminTitle: 'Break Between Consecutive Lessons',
-    adminDescription:
-      'Prevents any teacher from teaching too many periods in a row without a break.',
+    title: 'Break Between Consecutive Lessons',
+    description:
+      'Prevents any teacher from teaching too many back-to-back periods without a break.',
   },
   H3: {
-    adminTitle: 'Every Class Period Properly Assigned',
-    adminDescription:
+    title: 'Every Class Period Properly Assigned',
+    description:
       'Ensures every required class period has one subject and teacher assigned, without missing or overlapping classes.',
   },
   H4: {
-    adminTitle: 'One Teacher in One Class at a Time',
-    adminDescription:
+    title: 'One Teacher in One Class at a Time',
+    description:
       'Prevents scheduling the same teacher in two different classrooms during the same period.',
   },
   H5: {
-    adminTitle: 'Computer Room Shared One Class at a Time',
-    adminDescription:
-      'Limits simultaneous computer sessions so classes never exceed the school’s available computer room capacity.',
+    title: 'Computer Lab Capacity Limit',
+    description:
+      'Limits simultaneous computer sessions so classes never exceed available computer lab capacity.',
   },
   H6: {
-    adminTitle: 'No P.E. During Restricted Morning Period',
-    adminDescription:
-      'Keeps Physical Education out of the restricted early period (usually Period 1).',
+    title: 'No P.E. During Restricted Morning Period',
+    description:
+      'Keeps Physical Education out of the configured morning restricted period (typically Period 1).',
   },
   H7: {
-    adminTitle: 'No P.E. Immediately After Recess',
-    adminDescription:
+    title: 'No P.E. Immediately After Recess',
+    description:
       'Avoids scheduling strenuous Physical Education right after students return from the recess break.',
   },
   H8: {
-    adminTitle: 'Daily Limit on Activity Periods',
-    adminDescription:
-      'Caps activity classes (such as P.E., Art, Craft, Computer, or Library) so academic subjects remain balanced each day.',
+    title: 'Daily Limit on Activity Periods',
+    description:
+      'Caps non-academic activity periods (P.E., Art, Craft, Computer, Library) per class each day.',
   },
   H9: {
-    adminTitle: 'Exact Weekly Period Count Per Subject',
-    adminDescription:
-      'Guarantees every class receives the exact number of weekly periods planned for each subject.',
+    title: 'Exact Weekly Period Count Per Subject',
+    description:
+      'Guarantees every class receives the exact weekly periods allotted to every subject.',
   },
   H10: {
-    adminTitle: 'Separate Lab and P.E. Across Recess',
-    adminDescription:
-      'Avoids putting Computer Lab and P.E. in the same half of the day on full school days with recess.',
+    title: 'Separate Lab and P.E. Across Recess',
+    description:
+      'Places Computer Lab and P.E. on opposite sides of recess when both fall on the same full school day.',
   },
 };
 
 const SOFT_PREFERENCE_PLAIN_COPY: Record<string, RulePlainCopy> = {
   S1: {
-    adminTitle: 'Spread Each Subject Evenly Across the Week',
-    adminDescription:
-      'Avoids bunching too many periods of the same subject onto the same day when spread across the week works better.',
+    title: 'Spread Each Subject Evenly Across the Week',
+    description:
+      'Avoids clustering too many periods of the same subject onto one day when spreading across days works better.',
   },
   S2: {
-    adminTitle: 'Avoid Back-to-Back Days for Two-Period Subjects',
-    adminDescription:
-      'Places subjects that meet twice a week on separated days so lessons are spaced nicely across the week.',
+    title: 'Avoid Back-to-Back Days for Two-Period Subjects',
+    description:
+      'Places subjects with 2 periods per week on non-consecutive days for steadier weekly spacing.',
   },
   S3: {
-    adminTitle: 'Morning Placement Preference (Inactive)',
-    adminDescription:
-      'Optional preference not currently active in automatic scheduling or timetable quality scoring.',
-    adminCategoryNote: 'Inactive — Not currently scored or enforced in automatic timetable calculations.',
+    title: 'Repeated Lecture Spacing / Morning Placement',
+    description:
+      'Not evaluated in automatic timetable generation or schedule scoring.',
+    inactiveNote:
+      'Not Evaluated: Conflicting definitions exist in the repository (repeated lecture spacing vs. morning core placement). Excluded from optimization and quality scoring.',
   },
   S4: {
-    adminTitle: 'Keep Each Teacher’s Daily Workload Balanced',
-    adminDescription:
-      'Distributes a teacher’s weekly lessons evenly across teaching days instead of overloading some days and leaving others nearly empty.',
+    title: 'Keep Each Teacher’s Daily Workload Balanced',
+    description:
+      'Distributes a teacher’s weekly lessons evenly across teaching days to prevent heavy overload days alongside light days.',
   },
   S5: {
-    adminTitle: 'Compact Teacher Schedules (Inactive)',
-    adminDescription:
-      'Optional preference not currently active in automatic scheduling or timetable quality scoring.',
-    adminCategoryNote: 'Inactive — Not currently scored or enforced in automatic timetable calculations.',
+    title: 'Teacher Idle Gap Minimization / Time Window',
+    description:
+      'Not evaluated in automatic timetable generation or schedule scoring.',
+    inactiveNote:
+      'Not Evaluated: Conflicting definitions exist in the repository (idle gap minimization vs. preferred time window). Excluded from optimization and quality scoring.',
   },
   S6: {
-    adminTitle: 'Afternoon Placement for Activities (Inactive)',
-    adminDescription:
-      'Optional preference not currently active in automatic scheduling or timetable quality scoring.',
-    adminCategoryNote: 'Inactive — Not currently scored or enforced in automatic timetable calculations.',
+    title: 'Academic Variety Sequencing / Afternoon Activities',
+    description:
+      'Not evaluated in automatic timetable generation or schedule scoring.',
+    inactiveNote:
+      'Not Evaluated: Conflicting definitions exist in the repository (academic sequencing vs. afternoon activity placement). Excluded from optimization and quality scoring.',
   },
 };
 
-export function getHardRuleCopy(id: string, fallbackName: string, fallbackDesc: string, mode: ExperienceMode): {
+export function getHardRuleCopy(
+  id: string,
+  fallbackName: string,
+  fallbackDesc: string
+): {
   title: string;
   description: string;
+  technicalName: string;
 } {
-  if (mode === 'advanced') {
-    return { title: fallbackName, description: fallbackDesc };
-  }
   const copy = HARD_RULE_PLAIN_COPY[id];
-  return copy ? { title: copy.adminTitle, description: copy.adminDescription } : { title: fallbackName, description: fallbackDesc };
+  return copy
+    ? { title: copy.title, description: copy.description, technicalName: fallbackName }
+    : { title: fallbackName, description: fallbackDesc, technicalName: fallbackName };
 }
 
-export function getSoftRuleCopy(id: string, fallbackName: string, fallbackDesc: string, mode: ExperienceMode): {
+export function getSoftRuleCopy(
+  id: string,
+  fallbackName: string,
+  fallbackDesc: string
+): {
   title: string;
   description: string;
   inactiveNote?: string;
+  technicalName: string;
 } {
-  if (mode === 'advanced') {
-    return { title: fallbackName, description: fallbackDesc };
-  }
   const copy = SOFT_PREFERENCE_PLAIN_COPY[id];
   return copy
     ? {
-        title: copy.adminTitle,
-        description: copy.adminDescription,
-        inactiveNote: copy.adminCategoryNote,
+        title: copy.title,
+        description: copy.description,
+        inactiveNote: copy.inactiveNote,
+        technicalName: fallbackName,
       }
-    : { title: fallbackName, description: fallbackDesc };
+    : { title: fallbackName, description: fallbackDesc, technicalName: fallbackName };
 }
 
 export function formatDayDisplay(day: string | null | undefined): string {
@@ -151,77 +180,39 @@ export function formatSlotDisplay(day: string | null | undefined, period: number
   return `${dayLabel} • Period ${period}`;
 }
 
-export function formatProtectionDisplay(
-  level: ProtectionLevel | string | undefined,
-  mode: ExperienceMode
-): {
+export function formatProtectionDisplay(level: ProtectionLevel | string | undefined): {
   label: string;
   badgeLabel: string;
   helperText: string;
 } {
   const norm = level === 'HARD_LOCK' || level === 'PROTECTED' ? level : 'FLEXIBLE';
-  if (mode === 'advanced') {
-    if (norm === 'HARD_LOCK') {
-      return {
-        label: 'Hard Lock',
-        badgeLabel: 'HARD_LOCK',
-        helperText: 'Hard Lock — cannot move during manual edits or adaptive repair.',
-      };
-    }
-    if (norm === 'PROTECTED') {
-      return {
-        label: 'Protected',
-        badgeLabel: 'PROTECTED',
-        helperText: 'Protected — repair moves this slot only when strictly necessary (50x penalty).',
-      };
-    }
-    return {
-      label: 'Flexible',
-      badgeLabel: 'FLEXIBLE',
-      helperText: 'Flexible — standard minimal-disruption priority.',
-    };
-  }
-
   if (norm === 'HARD_LOCK') {
     return {
-      label: 'Locked (Never Move)',
-      badgeLabel: 'Locked',
-      helperText: 'This period is kept fixed and will not be changed automatically.',
+      label: 'Hard Lock (Never Move)',
+      badgeLabel: 'Hard Lock',
+      helperText: 'Locked in place — cannot move during manual edits or automatic conflict repair.',
     };
   }
   if (norm === 'PROTECTED') {
     return {
       label: 'Protected (Avoid Moving)',
       badgeLabel: 'Protected',
-      helperText: 'Moved only if needed to solve an unavoidable timetable clash.',
+      helperText: 'Moved only if strictly necessary to solve an unavoidable timetable clash (high disruption penalty).',
     };
   }
   return {
-    label: 'Allow Moving If Needed',
-    badgeLabel: 'Adjustable',
-    helperText: 'May be adjusted automatically if needed to keep the timetable valid.',
+    label: 'Flexible (Allow Moving)',
+    badgeLabel: 'Flexible',
+    helperText: 'May adjust cleanly with minimal disruption when needed to resolve a conflict.',
   };
 }
 
-export function formatDestinationDisplay(
-  dest: DestinationEvaluation,
-  mode: ExperienceMode
-): {
+export function formatDestinationDisplay(dest: DestinationEvaluation): {
   pillText: string;
   pillKind: string;
   cellClass: string;
 } {
   if (dest.classification === 'VALID') {
-    if (mode === 'advanced') {
-      return {
-        cellClass: 'is-dest-valid',
-        pillKind: 'is-valid',
-        pillText:
-          dest.softPenaltyDelta < 0
-            ? `Valid (${dest.qualityDelta >= 0 ? `+${dest.qualityDelta.toFixed(1)}` : dest.qualityDelta.toFixed(1)})`
-            : 'Valid',
-      };
-    }
     return {
       cellClass: 'is-dest-valid',
       pillKind: 'is-valid',
@@ -232,76 +223,56 @@ export function formatDestinationDisplay(
     return {
       cellClass: 'is-dest-warning',
       pillKind: 'is-warning',
-      pillText: mode === 'advanced' ? 'Warning' : 'Caution',
+      pillText: 'Caution',
     };
   }
   if (dest.classification === 'VALID_WITH_PENALTY') {
     return {
       cellClass: 'is-dest-penalty',
       pillKind: 'is-penalty',
-      pillText: mode === 'advanced' ? `+${dest.softPenaltyDelta} Pen` : 'Minor Trade-off',
+      pillText: 'Minor Trade-off',
     };
   }
   if (dest.classification === 'INVALID') {
     return {
       cellClass: 'is-dest-invalid',
       pillKind: 'is-invalid',
-      pillText: mode === 'advanced' ? 'Conflict' : 'Clash (Fixable)',
+      pillText: 'Clash (Auto-Fix)',
     };
   }
   if (dest.classification === 'NO_OP') {
     return {
       cellClass: '',
       pillKind: 'is-neutral',
-      pillText: mode === 'advanced' ? 'Same' : 'No Change',
+      pillText: 'No Change',
     };
   }
   return { cellClass: '', pillKind: '', pillText: '' };
 }
 
 export function formatSuggestionImpactBadge(
-  s: Pick<ReplacementSuggestion, 'softPenaltyDelta' | 'qualityDelta'>,
-  mode: ExperienceMode
+  s: Pick<ReplacementSuggestion, 'softPenaltyDelta' | 'qualityDelta'>
 ): {
   label: string;
   variant: 'jade' | 'gold' | 'neutral';
 } {
-  if (mode === 'advanced') {
-    if (s.softPenaltyDelta === 0) return { label: 'Neutral', variant: 'neutral' };
-    if (s.softPenaltyDelta < 0) {
-      return {
-        label: `Improves (${s.qualityDelta >= 0 ? `+${s.qualityDelta.toFixed(1)}` : s.qualityDelta.toFixed(1)})`,
-        variant: 'jade',
-      };
-    }
-    return { label: `+${s.softPenaltyDelta} Penalty`, variant: 'gold' };
-  }
-
   if (s.softPenaltyDelta < 0) return { label: 'Improves Balance', variant: 'jade' };
   if (s.softPenaltyDelta === 0) return { label: 'Good Choice', variant: 'jade' };
-  return { label: 'Valid (Slight Trade-off)', variant: 'gold' };
+  return { label: 'Valid (Minor Trade-off)', variant: 'gold' };
 }
 
-export function formatStrategyPlainExplanation(strategy: RepairStrategy | string, mode: ExperienceMode): string {
+export function formatStrategyPlainExplanation(strategy: RepairStrategy | string): string {
   switch (strategy) {
     case 'LOCAL_REPAIR':
-      return mode === 'advanced'
-        ? 'Strategy A — Local Repair'
-        : 'Adjusted only nearby classes and periods directly connected to this edit';
+      return 'Adjusted only nearby classes and periods directly connected to this edit';
     case 'PROGRESSIVE_EXPANSION_RING_1':
-      return mode === 'advanced'
-        ? 'Strategy B (Ring 1) — Neighbour Expansion'
-        : 'Expanded search slightly to include related teachers and classes';
+      return 'Expanded the check slightly to immediately related teachers and classes';
     case 'PROGRESSIVE_EXPANSION_RING_2':
-      return mode === 'advanced'
-        ? 'Strategy B (Ring 2) — Connected Subgraph'
-        : 'Expanded search across connected classes to find a conflict-free fit';
+      return 'Expanded across connected classes to find a valid timetable arrangement';
     case 'GLOBAL_REOPTIMIZATION':
-      return mode === 'advanced'
-        ? 'Strategy C — Global Re-Optimization'
-        : 'Checked across the full timetable while keeping unaffected periods unchanged';
+      return 'Checked across the full timetable while keeping unaffected periods unchanged wherever possible';
     case 'NONE':
-      return mode === 'advanced' ? 'Direct Verification' : 'Checked directly without needing extra adjustments';
+      return 'Checked directly against all mandatory school rules';
     default:
       return strategy;
   }
@@ -310,32 +281,13 @@ export function formatStrategyPlainExplanation(strategy: RepairStrategy | string
 export function formatRepairOutcomeStatus(
   status: RepairStatus,
   canApply: boolean,
-  independentValidationPassed: boolean,
-  mode: ExperienceMode
+  independentValidationPassed: boolean
 ): {
   badgeLabel: string;
   badgeVariant: 'jade' | 'gold' | 'crimson' | 'neutral';
   headline: string;
   summaryText: string;
 } {
-  if (mode === 'advanced') {
-    const variant =
-      status === 'OPTIMAL' || status === 'FEASIBLE'
-        ? 'jade'
-        : status === 'CANCELLED'
-        ? 'gold'
-        : 'crimson';
-    return {
-      badgeLabel: status,
-      badgeVariant: variant,
-      headline: 'Adaptive Conflict Repair Proposal',
-      summaryText:
-        canApply && independentValidationPassed
-          ? `Solver status ${status}; independently validated against H1–H10.`
-          : `Solver status ${status}. Review constraints before applying.`,
-    };
-  }
-
   switch (status) {
     case 'OPTIMAL':
       return {
@@ -344,8 +296,8 @@ export function formatRepairOutcomeStatus(
         headline: 'Changes Needed to Fix the Timetable',
         summaryText:
           canApply && independentValidationPassed
-            ? 'Found the best adjustment that applies your change while keeping every mandatory school rule satisfied.'
-            : 'An adjustment was computed, but validation checks must pass before applying.',
+            ? 'Found the least disruptive valid adjustment that fits your change while satisfying every mandatory school rule.'
+            : 'An adjustment was computed, but final validation checks must pass before applying.',
       };
     case 'FEASIBLE':
       return {
@@ -354,8 +306,8 @@ export function formatRepairOutcomeStatus(
         headline: 'Changes Needed to Fix the Timetable',
         summaryText:
           canApply && independentValidationPassed
-            ? 'Found a working way to fit this change by adjusting nearby periods. Review the changes below before applying.'
-            : 'The suggested adjustment did not pass the final school-rule safety check, so it cannot be applied.',
+            ? 'Found a valid timetable adjustment by shifting related periods and verified it against all mandatory rules.'
+            : 'The proposed adjustment did not pass the independent school-rule check, so it cannot be applied.',
       };
     case 'INFEASIBLE':
       return {
@@ -363,7 +315,7 @@ export function formatRepairOutcomeStatus(
         badgeVariant: 'crimson',
         headline: 'Automatic Fix Not Possible Without Breaking Rules',
         summaryText:
-          'This change cannot fit within all mandatory school rules right now (for example, locked periods or teacher limits block all alternatives).',
+          'This change cannot fit within all mandatory school rules right now (for example, teacher limits or locked periods block all alternatives).',
       };
     case 'TIMEOUT':
       return {
@@ -371,14 +323,14 @@ export function formatRepairOutcomeStatus(
         badgeVariant: 'gold',
         headline: 'Automatic Search Timed Out',
         summaryText:
-          'The scheduler ran out of time before finding a complete conflict-free adjustment. Your active timetable has not changed.',
+          'The timetable search ran out of time before finding a complete conflict-free adjustment. Your active timetable remains untouched.',
       };
     case 'CANCELLED':
       return {
         badgeLabel: 'Cancelled',
         badgeVariant: 'gold',
-        headline: 'Automatic Adjustment Cancelled',
-        summaryText: 'You stopped the search before changes were chosen. Your active timetable remains unchanged.',
+        headline: 'Automatic Search Cancelled',
+        summaryText: 'You stopped the automatic repair before changes were selected. Your active timetable remains untouched.',
       };
     case 'INVALID_INPUT':
     case 'MODEL_INVALID':
@@ -389,7 +341,7 @@ export function formatRepairOutcomeStatus(
         badgeVariant: 'crimson',
         headline: 'Unable to Prepare Adjustment',
         summaryText:
-          'A scheduling setup issue prevented automatic conflict repair from running. Your active timetable remains unchanged.',
+          'A scheduling setup issue prevented automatic conflict repair from completing. Your active timetable remains untouched.',
       };
   }
 }
@@ -420,10 +372,13 @@ export function formatAssignmentSummary(a: {
 
 export interface RepairAdminViewModel {
   statusBanner: ReturnType<typeof formatRepairOutcomeStatus>;
+  yourRequestedEdit: string;
   whatHappened: string;
   whyItHappened: string;
   requestedChanges: RepairAssignmentDelta[];
   cascadeAdjustments: RepairAssignmentDelta[];
+  otherAffectedClasses: string[];
+  otherAffectedTeachers: string[];
   impact: {
     stillValid: boolean;
     validityLabel: string;
@@ -436,15 +391,11 @@ export interface RepairAdminViewModel {
   canApprove: boolean;
 }
 
-export function buildRepairAdminViewModel(
-  preview: RepairPreviewResponse,
-  mode: ExperienceMode
-): RepairAdminViewModel {
+export function buildRepairAdminViewModel(preview: RepairPreviewResponse): RepairAdminViewModel {
   const statusBanner = formatRepairOutcomeStatus(
     preview.repairStatus,
     preview.canApply,
-    preview.independentValidationPassed,
-    mode
+    preview.independentValidationPassed
   );
 
   const introduced = preview.conflicts?.introducedByEditConflicts ?? [];
@@ -454,85 +405,125 @@ export function buildRepairAdminViewModel(
   const resolvedCount = preview.conflicts?.resolvedCount ?? 0;
   const remainingCount = preview.conflicts?.remainingCount ?? 0;
 
+  let yourRequestedEdit: string;
+  if (preview.trigger === 'REPAIR_CONFLICTS') {
+    yourRequestedEdit = 'Repair existing scheduling conflicts across the active timetable while keeping unaffected periods unchanged.';
+  } else if (preview.source && preview.target) {
+    yourRequestedEdit = `Move or swap Class ${preview.classId ?? ''} between ${formatSlotDisplay(
+      preview.source.day,
+      preview.source.period
+    )} and ${formatSlotDisplay(preview.target.day, preview.target.period)}.`;
+  } else {
+    yourRequestedEdit = preview.message || 'Apply requested period adjustment.';
+  }
+
   let whatHappened: string;
   if (introduced.length > 0) {
     whatHappened = formatConflictEntryPlain(introduced[0]);
   } else if (preview.trigger === 'REPAIR_CONFLICTS' && preExisting.length > 0) {
-    whatHappened = `Detected ${preCount} existing scheduling conflict(s) in the timetable (for example, ${formatConflictEntryPlain(
+    whatHappened = `Detected ${preCount} pre-existing scheduling conflict(s) (for example, ${formatConflictEntryPlain(
       preExisting[0]
     )}).`;
   } else if (preview.message) {
     whatHappened = preview.message;
   } else {
-    whatHappened = 'Moving or swapping this period directly would cause a scheduling conflict.';
+    whatHappened = 'Moving or swapping this period directly would create a scheduling rule conflict.';
   }
 
   let whyItHappened: string;
   if (introCount > 0 && preCount === 0) {
     whyItHappened =
-      'This conflict was caused directly by the change you requested (for example, the same teacher or lab room is already booked in that period). The timetable had no existing conflicts beforehand.';
+      'This conflict was introduced directly by your requested edit (no conflicts existed beforehand).';
   } else if (introCount > 0 && preCount > 0) {
-    whyItHappened = `Your requested change introduced ${introCount} new conflict(s), while ${preCount} unrelated conflict(s) already existed elsewhere in the schedule.`;
+    whyItHappened = `Your requested edit introduced ${introCount} new conflict(s), while ${preCount} unrelated conflict(s) already existed beforehand.`;
   } else if (preCount > 0) {
-    whyItHappened = `This conflict (${preCount} item${preCount === 1 ? '' : 's'}) existed in the schedule before your latest edit — it was not caused by this edit.`;
+    whyItHappened = `This conflict (${preCount} item${preCount === 1 ? '' : 's'}) existed in the schedule before this edit — it was not caused by your request.`;
   } else if (!preview.canApply) {
     whyItHappened =
-      'Mandatory school rules (such as preventing teacher double-booking or respecting locked periods) do not leave a valid alternative arrangement.';
+      'Mandatory school rules (such as preventing teacher double-booking or respecting hard-locked periods) leave no valid alternative arrangement.';
   } else {
     whyItHappened =
-      'Because a direct two-period swap was not allowed by school rules, one or more neighboring periods also need to shift to keep every teacher and class clash-free.';
+      'Because a direct two-period swap breaks a mandatory rule, one or more neighboring periods also shift so every class and teacher remains conflict-free.';
   }
 
   const moved = preview.movedAssignments ?? [];
   const requestedChanges = moved.filter((m) => m.role === 'REQUESTED_EDIT');
   const cascadeAdjustments = moved.filter((m) => m.role !== 'REQUESTED_EDIT');
 
+  const requestedClassSet = new Set(requestedChanges.map((m) => m.classDisplayName || m.classId));
+  const otherAffectedClasses = Array.from(
+    new Set(
+      cascadeAdjustments
+        .map((m) => m.classDisplayName || m.classId)
+        .filter((name) => Boolean(name) && !requestedClassSet.has(name))
+    )
+  );
+  const cascadeTeacherSet = new Set<string>();
+  for (const m of cascadeAdjustments) {
+    if (!m.previousAssignment.isFree && m.previousAssignment.teacherCode) {
+      cascadeTeacherSet.add(m.previousAssignment.teacherCode);
+    }
+    if (!m.proposedAssignment.isFree && m.proposedAssignment.teacherCode) {
+      cascadeTeacherSet.add(m.proposedAssignment.teacherCode);
+    }
+  }
+  const otherAffectedTeachers = Array.from(cascadeTeacherSet);
+
   const stillValid = Boolean(preview.canApply && preview.independentValidationPassed && remainingCount === 0);
   const validityLabel = stillValid
-    ? 'Yes — All mandatory school rules are satisfied'
+    ? 'Yes — All mandatory school rules (H1–H10) pass with 0 conflicts'
     : preview.canApply && preview.independentValidationPassed
-    ? `Valid fix applied, though ${remainingCount} prior conflict(s) still remain`
+    ? `Valid adjustment available, though ${remainingCount} pre-existing conflict(s) remain`
     : 'No — A valid, rule-compliant timetable could not be produced';
 
   const conflictsResolvedText =
     resolvedCount > 0
       ? `Resolved ${resolvedCount} scheduling conflict${resolvedCount === 1 ? '' : 's'}.`
       : stillValid
-      ? 'Avoided the conflict triggered by the edit.'
+      ? 'Avoided the conflict triggered by this edit.'
       : 'No conflicts were resolved.';
 
   const remainingConflictsText =
     remainingCount === 0
-      ? '0 scheduling conflicts remain in the timetable.'
-      : `${remainingCount} scheduling conflict${remainingCount === 1 ? '' : 's'} remain${
-          remainingCount === 1 ? 's' : ''
-        } after adjustment.`;
+      ? '0 conflicts remain in the timetable.'
+      : `${remainingCount} conflict${remainingCount === 1 ? '' : 's'} remain${remainingCount === 1 ? 's' : ''} after adjustment.`;
 
   const protMoved = preview.metrics?.protectedAssignmentsMovedCount ?? 0;
   const protectedMovedText =
     protMoved === 0
-      ? 'No protected periods had to be moved.'
-      : `${protMoved} protected period${protMoved === 1 ? '' : 's'} had to be adjusted to make this fit.`;
+      ? 'No Protected or Hard-Locked periods had to be moved.'
+      : `${protMoved} Protected period${protMoved === 1 ? '' : 's'} had to shift to fit this edit (0 Hard-Locked periods moved).`;
 
   const delta = preview.metrics?.qualityDelta ?? 0;
+  const softDelta = preview.metrics?.softPenaltyDelta ?? 0;
   const qBefore = preview.metrics?.qualityBefore ?? 0;
   const qAfter = preview.metrics?.qualityAfter ?? 0;
+
   let qualityDirection: 'improved' | 'unchanged' | 'decreased' = 'unchanged';
-  let qualityEffectText = `Timetable balance stayed the same (${qAfter.toFixed(1)} / 100).`;
-  if (delta > 0.05) {
+  let qualityEffectText = `Timetable balance score unchanged (${qAfter.toFixed(1)} / 100).`;
+  if (delta > 0.05 || (Math.abs(delta) <= 0.05 && softDelta < 0)) {
     qualityDirection = 'improved';
-    qualityEffectText = `Timetable balance improved slightly (+${delta.toFixed(1)}, from ${qBefore.toFixed(1)} to ${qAfter.toFixed(1)}).`;
-  } else if (delta < -0.05) {
+    qualityEffectText =
+      delta > 0.05
+        ? `Timetable balance improved (+${delta.toFixed(1)}, from ${qBefore.toFixed(1)} to ${qAfter.toFixed(1)}; preference impact ${softDelta}).`
+        : `Preference balance improved (${softDelta} penalty units; overall index ${qAfter.toFixed(1)} / 100).`;
+  } else if (delta < -0.05 || (Math.abs(delta) <= 0.05 && softDelta > 0)) {
     qualityDirection = 'decreased';
-    qualityEffectText = `Timetable balance dipped slightly (${delta.toFixed(1)}, from ${qBefore.toFixed(1)} to ${qAfter.toFixed(1)}) to fit your edit.`;
+    qualityEffectText =
+      delta < -0.05
+        ? `Timetable balance decreased (${delta.toFixed(1)}, from ${qBefore.toFixed(1)} to ${qAfter.toFixed(1)}; preference impact +${softDelta}) to resolve the clash.`
+        : `Slight preference trade-off (+${softDelta} penalty units; overall index ${qAfter.toFixed(1)} / 100) to resolve the clash.`;
   }
 
   return {
     statusBanner,
+    yourRequestedEdit,
     whatHappened,
     whyItHappened,
     requestedChanges,
     cascadeAdjustments,
+    otherAffectedClasses,
+    otherAffectedTeachers,
     impact: {
       stillValid,
       validityLabel,
@@ -574,9 +565,9 @@ export function buildPlainInsightsFindings(
     findings.push({
       id: 'validity',
       severity: 'good',
-      title: 'All school scheduling rules pass with zero conflicts',
-      whatItMeans: `All ${overview.totalScheduledSlots} teaching slots are filled with no teacher clashes, double bookings, or missing syllabus periods.`,
-      whyItMatters: 'The timetable is ready for classes, teachers, and parent exports.',
+      title: 'All mandatory school scheduling rules pass with zero conflicts',
+      whatItMeans: `All ${overview.totalScheduledSlots} teaching slots are filled with no teacher clashes, lab over-bookings, or missing syllabus periods.`,
+      whyItMatters: 'The timetable is ready for classes, teachers, and parent/staff exports.',
     });
   } else {
     findings.push({
@@ -585,7 +576,7 @@ export function buildPlainInsightsFindings(
       title: `${overview.totalHardViolations} scheduling conflict(s) require attention`,
       whatItMeans:
         overview.unscheduledAllocationCount > 0
-          ? `${overview.unscheduledAllocationCount} planned subject allocation(s) could not yet be placed, or rules are violated.`
+          ? `${overview.unscheduledAllocationCount} planned subject allocation(s) could not yet be placed, or mandatory rules are broken.`
           : 'One or more mandatory scheduling rules are currently broken in the grid.',
       whyItMatters: 'Resolving these prevents teacher double-bookings or missing class periods.',
     });

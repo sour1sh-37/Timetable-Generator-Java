@@ -39,7 +39,7 @@
   align-items: center;
   gap: 1.5rem;
   flex: 1;
-  min-width: 340px;
+  min-width: min(340px, 100%);
 }
 
 .school-header-crest {

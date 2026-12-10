@@ -82,42 +82,6 @@
   flex-wrap: nowrap;
 }
 
-.mode-switcher-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: var(--radius-full);
-  background-color: var(--bg-canvas);
-  border: 1px solid var(--surface-border-strong);
-  gap: 2px;
-}
-
-.mode-switcher-pill__btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.6rem;
-  border-radius: var(--radius-full);
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 0.72rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all var(--transition-fast);
-}
-
-.mode-switcher-pill__btn:hover {
-  color: var(--color-text-primary);
-}
-
-.mode-switcher-pill__btn.is-active {
-  background-color: var(--color-brand);
-  color: #ffffff;
-  box-shadow: var(--shadow-xs);
-}
-
 .app-topbar__connection-pill {
   display: inline-flex;
   align-items: center;

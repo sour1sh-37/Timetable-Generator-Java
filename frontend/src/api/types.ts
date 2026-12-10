@@ -532,6 +532,7 @@ export interface EditSoftObjectiveImpact {
   penaltyAfter: number;
   penaltyDelta: number;
   note: string;
+  status?: string;
 }
 
 export interface EditPreview {

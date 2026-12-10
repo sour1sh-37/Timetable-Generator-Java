@@ -386,10 +386,13 @@ public class CpSatTimetableSolver {
             Double optGapPct = null;
             if (optSucceeded) {
                 double rawObj = optSolver.objectiveValue();
-                double rawBound = optSolver.bestObjectiveBound();
-                if (Double.isFinite(rawObj)) {
+                Double evaluatedProtoObj = evaluateBuiltObjective(optModel, optSolver);
+                if (evaluatedProtoObj != null) {
+                    objValue = evaluatedProtoObj;
+                } else if (Double.isFinite(rawObj)) {
                     objValue = rawObj;
                 }
+                double rawBound = optSolver.bestObjectiveBound();
                 if (Double.isFinite(rawBound)) {
                     bestBound = rawBound;
                 }
@@ -428,7 +431,7 @@ public class CpSatTimetableSolver {
                     schedule,
                     finalStatus,
                     totalDuration,
-                    optSucceeded ? optSolver.objectiveValue() : 0.0,
+                    optSucceeded ? (objValue != null ? objValue : optSolver.objectiveValue()) : 0.0,
                     varCount,
                     phase2Constraints,
                     profiling,
@@ -855,6 +858,31 @@ public class CpSatTimetableSolver {
             return "UNKNOWN";
         }
         return status != null ? status.name() : "UNKNOWN";
+    }
+
+    private static Double evaluateBuiltObjective(CpModel model, CpSolver solver) {
+        try {
+            var protoObj = model.model().getObjective();
+            var sol = solver.response();
+            if (sol.getSolutionCount() <= 0) {
+                return null;
+            }
+            double sum = protoObj.getOffset();
+            for (int i = 0; i < protoObj.getVarsCount(); i++) {
+                int varIdx = protoObj.getVars(i);
+                long coeff = protoObj.getCoeffs(i);
+                if (varIdx >= 0 && varIdx < sol.getSolutionCount()) {
+                    sum += coeff * sol.getSolution(varIdx);
+                }
+            }
+            double factor = protoObj.getScalingFactor();
+            if (factor != 0.0) {
+                sum *= factor;
+            }
+            return Double.isFinite(sum) ? sum : null;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static double safeWallTime(CpSolver solver, double fallback) {

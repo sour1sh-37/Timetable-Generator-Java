@@ -1,7 +1,6 @@
 import React from 'react';
 import { Lock, Shield } from 'lucide-react';
 import type { DestinationEvaluation, ProtectionLevel, TimetableCell } from '../../api/types';
-import type { ExperienceMode } from '../../utils/experienceMode';
 import { formatDestinationDisplay, formatProtectionDisplay } from '../../utils/plainLanguage';
 
 export interface TimetableGridCellProps {
@@ -15,7 +14,6 @@ export interface TimetableGridCellProps {
   isTarget: boolean;
   protLevel: ProtectionLevel;
   destEval?: DestinationEvaluation;
-  mode: ExperienceMode;
   onCellClick: (dayLabel: string, colIndex: number, cell: TimetableCell) => void;
 }
 
@@ -31,14 +29,13 @@ export const TimetableGridCell: React.FC<TimetableGridCellProps> = React.memo(
     isTarget,
     protLevel,
     destEval,
-    mode,
     onCellClick,
   }) => {
     const isRecess = cell.isRecess;
     const isFree = cell.isFree;
 
-    const destDisplay = destEval ? formatDestinationDisplay(destEval, mode) : null;
-    const protDisplay = formatProtectionDisplay(protLevel, mode);
+    const destDisplay = destEval ? formatDestinationDisplay(destEval) : null;
+    const protDisplay = formatProtectionDisplay(protLevel);
 
     let catClass = 'cell--core';
     if (isRecess) catClass = 'cell--recess';

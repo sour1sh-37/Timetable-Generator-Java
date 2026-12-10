@@ -582,7 +582,8 @@ public class ScheduleValidator {
         int wS1 = config.getWeight("S1", 100);
         if (!config.isSoftConstraintEnabled("S1") || wS1 == 0) {
             checks.add(new ConstraintCheck("S1", "Subject Lectures Evenly Distributed", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled."));
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
+                    "DISABLED", false, null));
         } else {
             int s1Violations = 0;
             for (SchoolClass sc : recResult.classes()) {
@@ -626,7 +627,8 @@ public class ScheduleValidator {
         int wS2 = config.getWeight("S2", 80);
         if (!config.isSoftConstraintEnabled("S2") || wS2 == 0) {
             checks.add(new ConstraintCheck("S2", "Two-Period Non-Consecutive Days", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled."));
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
+                    "DISABLED", false, null));
         } else {
             int s2Violations = 0;
             for (SchoolClass sc : recResult.classes()) {
@@ -673,22 +675,16 @@ public class ScheduleValidator {
 
         // S3: Core Subjects Morning Placement vs Spacing (not implemented or scored)
         String s3Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S3 as 'Spacing / Gap Between Repeated Subject Lectures', whereas legacy UI defines 'Core Subjects Morning Placement'. Neither is implemented in CP-SAT.";
-        if (!config.isSoftConstraintEnabled("S3") || config.getWeight("S3", 50) == 0) {
-            checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
-                    "DISABLED", 0, 0, "Objective disabled (not implemented in CP-SAT solver).",
-                    "NOT_IMPLEMENTED", false, s3Note));
-        } else {
-            checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
-                    "NOT_EVALUATED", 0, 0,
-                    "Not implemented in solver or scored by validator (stored weight: " + config.getWeight("S3", 50) + " has 0 effect).",
-                    "NOT_IMPLEMENTED", false, s3Note));
-        }
+        checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
+                "NOT_EVALUATED", 0, 0,
+                "Not implemented in solver or scored by validator (has 0 optimization or quality impact).",
+                "NOT_IMPLEMENTED", false, s3Note));
 
         // S4: Teacher Daily Workload Balance
         int wS4 = config.getWeight("S4", 40);
         if (!config.isSoftConstraintEnabled("S4") || wS4 == 0) {
             checks.add(new ConstraintCheck("S4", "Teacher Daily Workload Balance", "SOFT",
-                    "DISABLED", 0, 0, "Optimization objective disabled.",
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
                     "DISABLED", false, null));
         } else {
             int s4Deviations = 0;
@@ -734,29 +730,17 @@ public class ScheduleValidator {
 
         // S5: Preferred Teacher Time Window vs Idle Gap Minimization (not implemented or scored)
         String s5Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S5 as 'Teacher Idle Gap Minimization', whereas legacy UI defines 'Preferred Teacher Time Window'. Neither is implemented in CP-SAT.";
-        if (!config.isSoftConstraintEnabled("S5") || config.getWeight("S5", 30) == 0) {
-            checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
-                    "DISABLED", 0, 0, "Objective disabled (not implemented in CP-SAT solver).",
-                    "NOT_IMPLEMENTED", false, s5Note));
-        } else {
-            checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
-                    "NOT_EVALUATED", 0, 0,
-                    "Not implemented in solver or scored by validator (stored weight: " + config.getWeight("S5", 30) + " has 0 effect).",
-                    "NOT_IMPLEMENTED", false, s5Note));
-        }
+        checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
+                "NOT_EVALUATED", 0, 0,
+                "Not implemented in solver or scored by validator (has 0 optimization or quality impact).",
+                "NOT_IMPLEMENTED", false, s5Note));
 
         // S6: Activity Subject Afternoon Placement vs Academic Variety (not implemented or scored)
         String s6Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S6 as 'Class Academic Variety & Sequencing (>3 rigorous academic periods)', whereas legacy UI defines 'Activity Subject Afternoon Placement'. Neither is implemented in CP-SAT.";
-        if (!config.isSoftConstraintEnabled("S6") || config.getWeight("S6", 20) == 0) {
-            checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
-                    "DISABLED", 0, 0, "Objective disabled (not implemented in CP-SAT solver).",
-                    "NOT_IMPLEMENTED", false, s6Note));
-        } else {
-            checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
-                    "NOT_EVALUATED", 0, 0,
-                    "Not implemented in solver or scored by validator (stored weight: " + config.getWeight("S6", 20) + " has 0 effect).",
-                    "NOT_IMPLEMENTED", false, s6Note));
-        }
+        checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
+                "NOT_EVALUATED", 0, 0,
+                "Not implemented in solver or scored by validator (has 0 optimization or quality impact).",
+                "NOT_IMPLEMENTED", false, s6Note));
 
         double qualityIndex = (totalHardViolations == 0) ? Math.max(50.0, 100.0 - (totalSoftPenalty / 500.0)) : 0.0;
 

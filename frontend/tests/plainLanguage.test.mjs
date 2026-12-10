@@ -1,13 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeExperienceMode,
-  getStoredExperienceMode,
-  getExperienceModeLabel,
-} from '../src/utils/experienceMode.ts';
-import {
   getHardRuleCopy,
   getSoftRuleCopy,
+  resolveSoftObjectiveState,
   formatProtectionDisplay,
   formatDestinationDisplay,
   formatSuggestionImpactBadge,
@@ -15,35 +11,92 @@ import {
   buildRepairAdminViewModel,
   buildPlainInsightsFindings,
 } from '../src/utils/plainLanguage.ts';
+import {
+  applySoftWeightUpdate,
+  countActiveSoftObjectives,
+  mergeServerConstraints,
+  resetConstraintsToDefaults,
+  sumActiveSoftWeights,
+  toggleSoftConstraintUpdate,
+} from '../src/utils/softObjectiveState.ts';
+import { DEFAULT_CONSTRAINTS } from '../src/utils/constraintDefaults.ts';
 
-test('experienceMode defaults to admin and normalizes persisted strings safely', () => {
-  assert.equal(getStoredExperienceMode(), 'admin');
-  assert.equal(normalizeExperienceMode(null), 'admin');
-  assert.equal(normalizeExperienceMode('unknown'), 'admin');
-  assert.equal(normalizeExperienceMode('advanced'), 'advanced');
-  assert.equal(getExperienceModeLabel('admin'), 'Administrator Mode');
-  assert.equal(getExperienceModeLabel('advanced'), 'Advanced Mode');
-});
+test('getHardRuleCopy and getSoftRuleCopy produce unified administrator copy and classify S3/S5/S6 strictly as Not Evaluated', () => {
+  const h4 = getHardRuleCopy('H4', 'No Teacher Double-Booking', 'Strict clash rule');
+  assert.match(h4.title, /One Teacher in One Class/i);
+  assert.equal(h4.technicalName, 'No Teacher Double-Booking');
 
-test('getHardRuleCopy and getSoftRuleCopy translate for Admin View while keeping S3/S5/S6 strictly inactive', () => {
-  const h4Admin = getHardRuleCopy('H4', 'No Teacher Double-Booking', 'Strict clash rule', 'admin');
-  assert.match(h4Admin.title, /One Teacher in One Class/i);
+  for (const activeId of ['S1', 'S2', 'S4']) {
+    const soft = getSoftRuleCopy(activeId, 'Fallback Name', 'Fallback Desc');
+    assert.ok(soft.title.length > 5);
+    assert.equal(soft.inactiveNote, undefined);
+  }
 
-  const h4Adv = getHardRuleCopy('H4', 'No Teacher Double-Booking', 'Strict clash rule', 'advanced');
-  assert.equal(h4Adv.title, 'No Teacher Double-Booking');
-  assert.equal(h4Adv.description, 'Strict clash rule');
-
-  for (const inactiveId of ['S3', 'S5', 'S6']) {
-    const soft = getSoftRuleCopy(inactiveId, 'Legacy Title', 'Legacy Desc', 'admin');
-    assert.match(soft.title, /Inactive/i);
-    assert.match(soft.inactiveNote ?? '', /Inactive/i);
+  for (const unimplId of ['S3', 'S5', 'S6']) {
+    const soft = getSoftRuleCopy(unimplId, 'Legacy Title', 'Legacy Desc');
+    assert.match(soft.inactiveNote ?? '', /Not Evaluated/i);
+    assert.match(soft.inactiveNote ?? '', /Excluded from optimization/i);
   }
 });
 
-test('formatProtectionDisplay, formatDestinationDisplay, and formatSuggestionImpactBadge adapt to mode', () => {
-  assert.equal(formatProtectionDisplay('HARD_LOCK', 'admin').label, 'Locked (Never Move)');
-  assert.equal(formatProtectionDisplay('FLEXIBLE', 'admin').label, 'Allow Moving If Needed');
-  assert.equal(formatProtectionDisplay('PROTECTED', 'advanced').badgeLabel, 'PROTECTED');
+test('resolveSoftObjectiveState and state transitions enforce Active, Inactive, and Not Evaluated semantics cleanly', () => {
+  const baseline = resetConstraintsToDefaults();
+  assert.equal(countActiveSoftObjectives(baseline), 3);
+  assert.equal(sumActiveSoftWeights(baseline), 220);
+
+  assert.equal(resolveSoftObjectiveState(baseline.softConstraints.S1), 'ACTIVE');
+  assert.equal(resolveSoftObjectiveState(baseline.softConstraints.S3), 'NOT_EVALUATED');
+  assert.equal(baseline.softConstraints.S3.enabled, false);
+  assert.equal(baseline.softConstraints.S3.weight, 0);
+
+  // Guard: unevaluated S3/S5/S6 ignore toggles and weight changes
+  assert.equal(toggleSoftConstraintUpdate(baseline, 'S3'), null);
+  assert.equal(applySoftWeightUpdate(baseline, 'S5', 300), null);
+
+  // Sliding weight to 0 moves S1 to Inactive; raising it above 0 re-activates S1 cleanly
+  const zeroed = applySoftWeightUpdate(baseline, 'S1', 0);
+  assert.ok(zeroed);
+  assert.equal(resolveSoftObjectiveState(zeroed.softConstraints.S1), 'INACTIVE');
+  assert.equal(zeroed.softConstraints.S1.enabled, false);
+  assert.equal(countActiveSoftObjectives(zeroed), 2);
+  assert.equal(sumActiveSoftWeights(zeroed), 120);
+
+  const restored = applySoftWeightUpdate(zeroed, 'S1', 150);
+  assert.ok(restored);
+  assert.equal(resolveSoftObjectiveState(restored.softConstraints.S1), 'ACTIVE');
+  assert.equal(restored.softConstraints.S1.enabled, true);
+  assert.equal(restored.softConstraints.S1.weight, 150);
+  assert.equal(countActiveSoftObjectives(restored), 3);
+  assert.equal(sumActiveSoftWeights(restored), 270);
+
+  // Pausing via toggle preserves configured weight for easy resume
+  const paused = toggleSoftConstraintUpdate(restored, 'S1');
+  assert.ok(paused);
+  assert.equal(resolveSoftObjectiveState(paused.softConstraints.S1), 'INACTIVE');
+  assert.equal(paused.softConstraints.S1.weight, 150);
+  assert.equal(sumActiveSoftWeights(paused), 120);
+
+  const resumed = toggleSoftConstraintUpdate(paused, 'S1');
+  assert.ok(resumed);
+  assert.equal(resolveSoftObjectiveState(resumed.softConstraints.S1), 'ACTIVE');
+  assert.equal(resumed.softConstraints.S1.weight, 150);
+
+  // Merging tainted server payload cannot activate S3/S5/S6
+  const merged = mergeServerConstraints({
+    softConstraints: {
+      ...DEFAULT_CONSTRAINTS.softConstraints,
+      S3: { ...DEFAULT_CONSTRAINTS.softConstraints.S3, enabled: true, weight: 99 },
+    },
+  });
+  assert.equal(merged.softConstraints.S3.enabled, false);
+  assert.equal(merged.softConstraints.S3.weight, 0);
+  assert.equal(resolveSoftObjectiveState(merged.softConstraints.S3), 'NOT_EVALUATED');
+});
+
+test('formatProtectionDisplay, formatDestinationDisplay, and formatSuggestionImpactBadge return unified school labels', () => {
+  assert.equal(formatProtectionDisplay('HARD_LOCK').label, 'Hard Lock (Never Move)');
+  assert.equal(formatProtectionDisplay('PROTECTED').label, 'Protected (Avoid Moving)');
+  assert.equal(formatProtectionDisplay('FLEXIBLE').label, 'Flexible (Allow Moving)');
 
   const baseDest = {
     day: 'MONDAY',
@@ -75,39 +128,44 @@ test('formatProtectionDisplay, formatDestinationDisplay, and formatSuggestionImp
   };
 
   assert.equal(
-    formatDestinationDisplay({ ...baseDest, classification: 'VALID_WITH_PENALTY' }, 'admin').pillText,
+    formatDestinationDisplay({ ...baseDest, classification: 'VALID', softPenaltyDelta: 0 }).pillText,
+    'Available'
+  );
+  assert.equal(
+    formatDestinationDisplay({ ...baseDest, classification: 'VALID', softPenaltyDelta: -20 }).pillText,
+    'Great Fit'
+  );
+  assert.equal(
+    formatDestinationDisplay({ ...baseDest, classification: 'VALID_WITH_PENALTY' }).pillText,
     'Minor Trade-off'
   );
   assert.equal(
-    formatDestinationDisplay({ ...baseDest, classification: 'VALID_WITH_PENALTY' }, 'advanced').pillText,
-    '+20 Pen'
-  );
-  assert.equal(
-    formatDestinationDisplay({ ...baseDest, classification: 'INVALID' }, 'admin').pillText,
-    'Clash (Fixable)'
+    formatDestinationDisplay({ ...baseDest, classification: 'INVALID' }).pillText,
+    'Clash (Auto-Fix)'
   );
 
-  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: -20, qualityDelta: 1.5 }, 'admin').label, 'Improves Balance');
-  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 10, qualityDelta: -0.5 }, 'advanced').label, '+10 Penalty');
+  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: -20, qualityDelta: 1.5 }).label, 'Improves Balance');
+  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 0, qualityDelta: 0 }).label, 'Good Choice');
+  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 10, qualityDelta: -0.5 }).label, 'Valid (Minor Trade-off)');
 });
 
 test('formatRepairOutcomeStatus handles every solver status and enforces independent validation gate on FEASIBLE', () => {
-  const feasiblePass = formatRepairOutcomeStatus('FEASIBLE', true, true, 'admin');
+  const feasiblePass = formatRepairOutcomeStatus('FEASIBLE', true, true);
   assert.equal(feasiblePass.badgeVariant, 'jade');
   assert.equal(feasiblePass.headline, 'Changes Needed to Fix the Timetable');
 
-  const feasibleFailedValidation = formatRepairOutcomeStatus('FEASIBLE', false, false, 'admin');
+  const feasibleFailedValidation = formatRepairOutcomeStatus('FEASIBLE', false, false);
   assert.equal(feasibleFailedValidation.badgeVariant, 'crimson');
   assert.equal(feasibleFailedValidation.badgeLabel, 'Blocked by Rules');
 
   for (const status of ['INFEASIBLE', 'TIMEOUT', 'CANCELLED', 'MODEL_INVALID', 'INVALID_INPUT', 'UNKNOWN']) {
-    const res = formatRepairOutcomeStatus(status, false, false, 'admin');
+    const res = formatRepairOutcomeStatus(status, false, false);
     assert.ok(res.headline.length > 5);
     assert.ok(res.summaryText.length > 10);
   }
 });
 
-test('buildRepairAdminViewModel separates requested edit from cascade moves and distinguishes pre-existing vs introduced conflicts', () => {
+test('buildRepairAdminViewModel populates Forced Changes sections and reflects soft penalty improvements even at quality floor', () => {
   const mkSummary = (subject, teacherCode) => ({
     classId: 'VA',
     classDisplayName: 'V/A',
@@ -130,8 +188,8 @@ test('buildRepairAdminViewModel separates requested edit from cascade moves and 
     message: 'Repaired cleanly',
     trigger: 'SWAP',
     classId: 'VA',
-    source: null,
-    target: null,
+    source: { day: 'MONDAY', period: 1, timing: '07:10 - 07:50' },
+    target: { day: 'MONDAY', period: 3, timing: '08:25 - 09:00' },
     movedAssignments: [
       {
         classId: 'VA',
@@ -209,13 +267,30 @@ test('buildRepairAdminViewModel separates requested edit from cascade moves and 
     totalElapsedMs: 85,
   };
 
-  const vmIntro = buildRepairAdminViewModel(introducedPreview, 'admin');
+  const vmIntro = buildRepairAdminViewModel(introducedPreview);
   assert.equal(vmIntro.canApprove, true);
   assert.equal(vmIntro.impact.stillValid, true);
+  assert.match(vmIntro.yourRequestedEdit, /Class VA.*Monday.*Period 1.*Monday.*Period 3/i);
   assert.equal(vmIntro.requestedChanges.length, 1);
   assert.equal(vmIntro.cascadeAdjustments.length, 1);
-  assert.match(vmIntro.whyItHappened, /caused directly by the change you requested/i);
+  assert.deepEqual(vmIntro.otherAffectedClasses, ['V/B']);
+  assert.deepEqual(vmIntro.otherAffectedTeachers, ['T01', 'T03']);
+  assert.match(vmIntro.whyItHappened, /introduced directly by your requested edit/i);
   assert.equal(vmIntro.impact.qualityDirection, 'improved');
+
+  // Even when qualityIndex is clamped at 50.0 (qualityDelta = 0), negative softPenaltyDelta reports improvement
+  const clampedVm = buildRepairAdminViewModel({
+    ...introducedPreview,
+    metrics: {
+      ...introducedPreview.metrics,
+      qualityBefore: 50.0,
+      qualityAfter: 50.0,
+      qualityDelta: 0.0,
+      softPenaltyDelta: -80,
+    },
+  });
+  assert.equal(clampedVm.impact.qualityDirection, 'improved');
+  assert.match(clampedVm.impact.qualityEffectText, /-80 penalty/i);
 
   const preExistingOnlyPreview = {
     ...introducedPreview,
@@ -228,8 +303,8 @@ test('buildRepairAdminViewModel separates requested edit from cascade moves and 
       preExistingConflicts: introducedPreview.conflicts.introducedByEditConflicts,
     },
   };
-  const vmPre = buildRepairAdminViewModel(preExistingOnlyPreview, 'admin');
-  assert.match(vmPre.whyItHappened, /existed in the schedule before your latest edit/i);
+  const vmPre = buildRepairAdminViewModel(preExistingOnlyPreview);
+  assert.match(vmPre.whyItHappened, /existed in the schedule before this edit/i);
 });
 
 test('buildPlainInsightsFindings computes truthful findings from actual analytics metrics', () => {

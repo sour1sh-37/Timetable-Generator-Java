@@ -15,7 +15,6 @@ import {
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
 import { LoadingSpinner } from '../common/LoadingSpinner';
-import type { ExperienceMode } from '../../utils/experienceMode';
 import type { RepairPreviewResponse } from '../../api/types';
 import {
   buildRepairAdminViewModel,
@@ -27,7 +26,6 @@ import {
 import { formatRepairStrategyLabel } from '../../utils/studioUtils';
 
 export interface ConflictRepairPanelProps {
-  mode: ExperienceMode;
   isRunningRepair: boolean;
   isApplyingRepair: boolean;
   repairPreview: RepairPreviewResponse | null;
@@ -38,7 +36,6 @@ export interface ConflictRepairPanelProps {
 }
 
 export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
-  mode,
   isRunningRepair,
   isApplyingRepair,
   repairPreview,
@@ -47,7 +44,6 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
   onApplyRepair,
   onInspectClassGrid,
 }) => {
-  const isAdvanced = mode === 'advanced';
   const [showDetailedBreakdown, setShowDetailedBreakdown] = useState<boolean>(true);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState<boolean>(false);
 
@@ -58,18 +54,14 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
             <LoadingSpinner size="sm" />
             <div>
-              <strong>
-                {isAdvanced ? 'Running Hybrid Adaptive Conflict Repair...' : 'Finding the best automatic adjustment...'}
-              </strong>
+              <strong>Finding Automatic Conflict-Free Adjustment...</strong>
               <div style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
-                {isAdvanced
-                  ? 'Executing Strategy A (Local Repair) → Strategy B (Neighbour Expansion) → Strategy C (Global Re-Optimization) with independent H1–H10 check.'
-                  : 'Checking nearby periods first so we can fit your change while keeping the rest of the timetable intact.'}
+                Checking directly connected classes and nearby periods first while preserving your active timetable until approved.
               </div>
             </div>
           </div>
           <Button variant="danger" size="sm" leftIcon={<StopCircle size={13} />} onClick={onCancelRepair}>
-            {isAdvanced ? 'Cancel Repair' : 'Stop Search'}
+            Stop Search
           </Button>
         </div>
       </div>
@@ -80,9 +72,8 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
     return null;
   }
 
-  const vm = buildRepairAdminViewModel(repairPreview, mode);
+  const vm = buildRepairAdminViewModel(repairPreview);
   const movedAll = repairPreview.movedAssignments ?? [];
-  const techExpanded = isAdvanced || showTechnicalDetails;
 
   return (
     <div className="repair-preview-panel" data-testid="adaptive-repair-preview-panel">
@@ -94,87 +85,99 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
           <Badge variant={vm.statusBanner.badgeVariant} size="sm">
             {vm.statusBanner.badgeLabel}
           </Badge>
-          {isAdvanced && (
-            <>
-              <Badge variant="neutral" size="sm">
-                {formatRepairStrategyLabel(repairPreview.strategyUsed)}
-              </Badge>
-              {repairPreview.independentValidationPassed && (
-                <Badge variant="jade" size="sm">
-                  Independently Validated (H1–H10)
-                </Badge>
-              )}
-            </>
+          {repairPreview.independentValidationPassed && (
+            <Badge variant="jade" size="sm">
+              Verified Valid
+            </Badge>
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          {isAdvanced && (
-            <span style={{ fontSize: '0.74rem', color: 'var(--color-text-tertiary)' }}>
-              {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision}
-            </span>
-          )}
-          <Button variant="ghost" size="sm" onClick={onRejectRepair} disabled={isApplyingRepair} title="Close proposal">
-            <X size={14} />
-          </Button>
-        </div>
+        <Button variant="ghost" size="sm" onClick={onRejectRepair} disabled={isApplyingRepair} title="Close proposal">
+          <X size={14} />
+        </Button>
       </div>
 
-      {/* Primary Status Alert */}
+      {/* Primary Outcome Banner */}
       <div className={`validation-alert-banner ${repairPreview.canApply ? 'is-pass' : 'is-fail'}`} style={{ margin: 0 }}>
         {repairPreview.canApply ? (
           <CheckCircle2 size={16} className="text-jade" />
         ) : (
           <AlertTriangle size={16} className="text-crimson" />
         )}
-        <span>{isAdvanced ? repairPreview.message : vm.statusBanner.summaryText}</span>
+        <span>{vm.statusBanner.summaryText}</span>
       </div>
 
-      {/* Plain-language 5-Question Administrator Summary */}
+      {/* Section 1 & 2: Your Requested Edit + Problem Identified */}
       <div className="repair-admin-story-grid">
         <div className="repair-story-card">
-          <div className="repair-story-card__eyebrow">1. Problem Identified</div>
-          <p className="repair-story-card__main">{vm.whatHappened}</p>
+          <div className="repair-story-card__eyebrow">Your Requested Edit</div>
+          <p className="repair-story-card__main">{vm.yourRequestedEdit}</p>
           <p className="repair-story-card__sub">
-            <strong>Why this happened:</strong> {vm.whyItHappened}
+            Your active timetable stays unchanged unless you explicitly click <strong>Apply Changes</strong> below.
           </p>
         </div>
 
         <div className="repair-story-card">
-          <div className="repair-story-card__eyebrow">2. What We Recommend</div>
+          <div className="repair-story-card__eyebrow">Problem Identified</div>
+          <p className="repair-story-card__main">{vm.whatHappened}</p>
+          <p className="repair-story-card__sub">
+            <strong>Origin:</strong> {vm.whyItHappened}
+          </p>
+        </div>
+      </div>
+
+      {/* Section 3 & 4: Changes Needed to Fix the Timetable + Other Affected Classes and Teachers */}
+      <div className="repair-admin-story-grid">
+        <div className="repair-story-card">
+          <div className="repair-story-card__eyebrow">Changes Needed to Fix the Timetable</div>
           <p className="repair-story-card__main">
             {repairPreview.canApply
-              ? formatStrategyPlainExplanation(repairPreview.strategyUsed, mode)
-              : 'No automatic change can safely satisfy all mandatory rules right now.'}
+              ? formatStrategyPlainExplanation(repairPreview.strategyUsed)
+              : 'No automatic adjustment could satisfy all mandatory school rules right now.'}
           </p>
           <p className="repair-story-card__sub">
             {repairPreview.canApply ? (
               <>
-                Affects <strong>{repairPreview.affectedClasses.length}</strong> class(es) and{' '}
-                <strong>{repairPreview.affectedTeachers.length}</strong> teacher(s) across{' '}
-                <strong>{repairPreview.metrics.changedAssignmentsCount}</strong> period slot(s). Your active timetable
-                will not change unless you approve below.
+                Proposed changes touch <strong>{repairPreview.metrics.changedAssignmentsCount}</strong> period slot(s):{' '}
+                <strong>{vm.requestedChanges.length}</strong> from your request and{' '}
+                <strong>{vm.cascadeAdjustments.length}</strong> supporting adjustment(s).
               </>
             ) : (
-              'Your current active timetable remains untouched. Try picking another period or relaxing a period lock.'
+              'Your current timetable was not modified. Try selecting another slot or relaxing a period lock.'
             )}
+          </p>
+        </div>
+
+        <div className="repair-story-card">
+          <div className="repair-story-card__eyebrow">Other Affected Classes and Teachers</div>
+          <p className="repair-story-card__main">
+            {repairPreview.canApply
+              ? `${repairPreview.affectedClasses.length} total class(es) and ${repairPreview.affectedTeachers.length} total teacher(s)`
+              : '0 classes changed (no valid repair applied)'}
+          </p>
+          <p className="repair-story-card__sub">
+            <strong>Other classes shifted:</strong>{' '}
+            {vm.otherAffectedClasses.length > 0 ? vm.otherAffectedClasses.join(', ') : 'None besides your target class'}
+            {' • '}
+            <strong>Teachers involved:</strong>{' '}
+            {repairPreview.affectedTeachers.length > 0 ? repairPreview.affectedTeachers.join(', ') : 'None'}
           </p>
         </div>
       </div>
 
-      {/* 3. What Will Change */}
+      {/* Section 5: Before and After Table (Review Changes) */}
       {movedAll.length > 0 && (
         <div className="repair-section-box">
           <div className="repair-section-box__head">
             <div>
-              <strong>3. What Will Change ({movedAll.length} period slot{movedAll.length === 1 ? '' : 's'})</strong>
+              <strong>Before and After ({movedAll.length} period slot{movedAll.length === 1 ? '' : 's'})</strong>
               <div style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)', marginTop: '0.15rem' }}>
                 <span>
-                  <strong>Classes affected:</strong> {repairPreview.affectedClasses.join(', ') || 'None'}
+                  <strong>All Classes:</strong> {repairPreview.affectedClasses.join(', ') || 'None'}
                 </span>
                 <span> • </span>
                 <span>
-                  <strong>Teachers affected:</strong> {repairPreview.affectedTeachers.join(', ') || 'None'}
+                  <strong>Periods:</strong> {repairPreview.affectedPeriods.join(', ') || 'None'}
                 </span>
               </div>
             </div>
@@ -185,7 +188,7 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
               leftIcon={<Eye size={13} />}
               onClick={() => setShowDetailedBreakdown((prev) => !prev)}
             >
-              {showDetailedBreakdown ? 'Hide Period Details' : 'Review Changes'}
+              {showDetailedBreakdown ? 'Hide Before & After' : 'Show Before & After'}
             </Button>
           </div>
 
@@ -194,29 +197,23 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
               <table className="repair-delta-table">
                 <thead>
                   <tr>
-                    <th>Change Type</th>
+                    <th>Change Role</th>
                     <th>Class</th>
                     <th>Day &amp; Period</th>
-                    <th>Current Period</th>
-                    <th>Proposed New Period</th>
-                    {isAdvanced && <th>Protection</th>}
+                    <th>Before</th>
+                    <th>After</th>
+                    <th>Protection</th>
                   </tr>
                 </thead>
                 <tbody>
                   {movedAll.map((delta, idx) => {
                     const isReq = delta.role === 'REQUESTED_EDIT';
-                    const protInfo = formatProtectionDisplay(delta.protectionLevel, mode);
+                    const protInfo = formatProtectionDisplay(delta.protectionLevel);
                     return (
                       <tr key={`${delta.classId}-${delta.day}-${delta.period}-${idx}`}>
                         <td>
                           <Badge variant={isReq ? 'jade' : 'neutral'} size="sm">
-                            {isAdvanced
-                              ? isReq
-                                ? 'REQUESTED_EDIT'
-                                : 'Repair Move'
-                              : isReq
-                              ? 'Your Requested Edit'
-                              : 'Needed Adjustment'}
+                            {isReq ? 'Your Requested Edit' : 'Needed Adjustment'}
                           </Badge>
                         </td>
                         <td>
@@ -245,22 +242,20 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
                         <td>
                           <strong>{formatAssignmentSummary(delta.proposedAssignment)}</strong>
                         </td>
-                        {isAdvanced && (
-                          <td>
-                            <Badge
-                              variant={
-                                delta.protectionLevel === 'HARD_LOCK'
-                                  ? 'crimson'
-                                  : delta.protectionLevel === 'PROTECTED'
-                                  ? 'gold'
-                                  : 'neutral'
-                              }
-                              size="sm"
-                            >
-                              {protInfo.badgeLabel}
-                            </Badge>
-                          </td>
-                        )}
+                        <td>
+                          <Badge
+                            variant={
+                              delta.protectionLevel === 'HARD_LOCK'
+                                ? 'crimson'
+                                : delta.protectionLevel === 'PROTECTED'
+                                ? 'gold'
+                                : 'neutral'
+                            }
+                            size="sm"
+                          >
+                            {protInfo.badgeLabel}
+                          </Badge>
+                        </td>
                       </tr>
                     );
                   })}
@@ -271,10 +266,10 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
         </div>
       )}
 
-      {/* 4. Impact Summary */}
+      {/* Impact Check */}
       <div className="repair-section-box">
         <div className="repair-section-box__head">
-          <strong>4. Impact on the Timetable</strong>
+          <strong>Review Changes &amp; Impact Check</strong>
           <Badge variant={vm.impact.stillValid ? 'jade' : 'crimson'} size="sm">
             {vm.impact.stillValid ? 'Valid & Rule-Safe' : 'Needs Attention'}
           </Badge>
@@ -284,13 +279,16 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
           <li>
             <ShieldCheck size={14} className={vm.impact.stillValid ? 'text-jade' : 'text-crimson'} />
             <span>
-              <strong>Validity:</strong> {vm.impact.validityLabel}
+              <strong>Rule Check:</strong> {vm.impact.validityLabel}
             </span>
           </li>
           <li>
             <CheckCircle2 size={14} className={repairPreview.conflicts.remainingCount === 0 ? 'text-jade' : 'text-gold'} />
             <span>
               <strong>Conflicts:</strong> {vm.impact.conflictsResolvedText} {vm.impact.remainingConflictsText}
+              {repairPreview.conflicts.preExistingCount > 0
+                ? ` (${repairPreview.conflicts.preExistingCount} conflict(s) existed beforehand; ${repairPreview.conflicts.introducedByEditCount} introduced by this edit.)`
+                : ''}
             </span>
           </li>
           <li>
@@ -302,28 +300,28 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
           <li>
             <Info size={14} className="text-brand" />
             <span>
-              <strong>Schedule Quality:</strong> {vm.impact.qualityEffectText}
+              <strong>Schedule Balance:</strong> {vm.impact.qualityEffectText}
             </span>
           </li>
         </ul>
       </div>
 
-      {/* Expandable Technical Details (progressive disclosure) */}
+      {/* Collapsed-by-Default Expandable Technical Details */}
       <details
         className="swap-existing-warnings"
-        open={techExpanded}
+        open={showTechnicalDetails}
         onToggle={(e) => setShowTechnicalDetails((e.target as HTMLDetailsElement).open)}
       >
         <summary>
-          {techExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          {showTechnicalDetails ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <span>
-            Technical Details (Constraint IDs, Solver Status, Penalty Deltas &amp; Validation Trace)
+            Technical Details (Constraint IDs, Repair Strategy, Penalty Deltas &amp; Validation Trace)
           </span>
         </summary>
         <div style={{ marginTop: '0.55rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
           <div className="repair-conflict-summary-grid">
             <div className="repair-stat-tile">
-              <div className="repair-stat-tile__label">Solver Status</div>
+              <div className="repair-stat-tile__label">Generation Status</div>
               <div className="repair-stat-tile__value">{repairPreview.repairStatus}</div>
             </div>
             <div className="repair-stat-tile">
@@ -341,25 +339,31 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
               </div>
             </div>
             <div className="repair-stat-tile">
-              <div className="repair-stat-tile__label">Moved Breakdown</div>
+              <div className="repair-stat-tile__label">Protection Breakdown</div>
               <div className="repair-stat-tile__value">
                 {repairPreview.metrics.changedAssignmentsCount}{' '}
                 <span style={{ fontSize: '0.7rem', fontWeight: 400, color: 'var(--color-text-tertiary)' }}>
-                  ({repairPreview.metrics.protectedAssignmentsMovedCount} Prot / {repairPreview.metrics.flexibleAssignmentsMovedCount} Flex)
+                  ({repairPreview.metrics.protectedAssignmentsMovedCount} Protected /{' '}
+                  {repairPreview.metrics.flexibleAssignmentsMovedCount} Flexible)
                 </span>
               </div>
             </div>
             <div className="repair-stat-tile">
-              <div className="repair-stat-tile__label">Soft Δ (S1/S2/S4)</div>
+              <div className="repair-stat-tile__label">Preference Impact (S1/S2/S4)</div>
               <div className="repair-stat-tile__value" style={{ fontSize: '0.84rem' }}>
                 {repairPreview.metrics.softPenaltyDelta > 0 ? '+' : ''}
-                {repairPreview.metrics.softPenaltyDelta} (S1 {repairPreview.metrics.s1Delta >= 0 ? `+${repairPreview.metrics.s1Delta}` : repairPreview.metrics.s1Delta}, S2 {repairPreview.metrics.s2Delta >= 0 ? `+${repairPreview.metrics.s2Delta}` : repairPreview.metrics.s2Delta}, S4 {repairPreview.metrics.s4Delta >= 0 ? `+${repairPreview.metrics.s4Delta}` : repairPreview.metrics.s4Delta})
+                {repairPreview.metrics.softPenaltyDelta} (S1{' '}
+                {repairPreview.metrics.s1Delta >= 0 ? `+${repairPreview.metrics.s1Delta}` : repairPreview.metrics.s1Delta},
+                S2{' '}
+                {repairPreview.metrics.s2Delta >= 0 ? `+${repairPreview.metrics.s2Delta}` : repairPreview.metrics.s2Delta},
+                S4{' '}
+                {repairPreview.metrics.s4Delta >= 0 ? `+${repairPreview.metrics.s4Delta}` : repairPreview.metrics.s4Delta})
               </div>
             </div>
           </div>
 
           <div style={{ fontSize: '0.73rem', color: 'var(--color-text-tertiary)' }}>
-            Strategy: <strong>{formatStrategyPlainExplanation(repairPreview.strategyUsed, 'advanced')}</strong> • Elapsed:{' '}
+            Strategy: <strong>{formatRepairStrategyLabel(repairPreview.strategyUsed)}</strong> • Elapsed:{' '}
             {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision} • Independent H1–H10 check:{' '}
             {repairPreview.independentValidationPassed ? 'PASS' : 'FAIL'} • S3, S5, S6 remain NOT EVALUATED.
           </div>
@@ -383,7 +387,7 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
         </div>
       </details>
 
-      {/* 5. Administrator Actions */}
+      {/* Administrator Approval Actions */}
       <div className="swap-preview-actions">
         <Button
           variant="outline"
@@ -401,7 +405,7 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
           onClick={onRejectRepair}
           disabled={isApplyingRepair}
         >
-          {isAdvanced ? 'Reject Repair' : 'Reject Changes'}
+          Reject Changes
         </Button>
         <Button
           variant="primary"
@@ -411,7 +415,7 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
           disabled={!vm.canApprove || isApplyingRepair}
           isLoading={isApplyingRepair}
         >
-          {isAdvanced ? 'Apply Repair' : 'Apply Changes'}
+          Apply Changes
         </Button>
       </div>
     </div>

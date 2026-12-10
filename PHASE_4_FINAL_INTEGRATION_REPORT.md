@@ -1,68 +1,99 @@
-# PHASE 4: FINAL INTEGRATION & USABILITY REPORT
+# Phase 4 Final Integration Report — Unified UX Correction & Soft-Constraint Overhaul (`v1.3.0`)
 
-**Project:** SIES Timetable Generator (`v1.3.0`)  
-**Phase:** Phase 4 — Administrator Experience & Usability Overhaul  
-**Branch:** `adaptive_scheduling_conflict_repair`  
-**Status:** **Complete (All Acceptance Criteria Verified)**  
-
----
-
-## 1. Executive Summary
-
-Phase 4 elevates the SIES Timetable Generator from a developer-centric interface into an approachable school administration tool without sacrificing any underlying mathematical rigor or Phase 1–3 features. Non-technical administrators now interact with plain school language by default (**Administrator Mode**), while coordinators or engineers needing internal constraint IDs (`H1–H10`, `S1–S6`), CP-SAT solver telemetry, penalty units, and 3-level protection tuning can switch cleanly to **Advanced Mode** in one click or expand **`Technical Details`** panels inline.
+**Project:** SIES Timetable Generator  
+**Version:** `1.3.0`  
+**Branch:** `adaptive_scheduling_conflict_repair`
 
 ---
 
-## 2. Non-Technical User Validation (Heuristic + Interactive Live Walkthrough)
+## 1. Initial Defects Identified & Scope Executed
 
-> **Honest Scope Disclosure:** No external human test participants were recruited for this evaluation. The 9 scenarios below were assessed through structured internal heuristic review combined with an end-to-end live Chromium UI + live Java API walkthrough (`5c8e497b-69b5-4217-8ad4-b01251553ba0`) across `1366x800` and `1150x740` viewports.
+This correction & overhaul resolved two systemic issues revealed by audit of the previous Phase 4 implementation (`5629c4c` / `5cb10ec`):
 
-| # | Scenario | Next Action Obvious? | Labels Understandable? | Clear Outcome Expectations? | Friction Outcome After Phase 4 |
-|---|---|---|---|---|---|
-| 1 | Open app & understand purpose | Yes (`Timetable Administration Hub` + Question 1–3 cards) | Yes (zero `CP-SAT`/`Axiom` jargon in default Admin Mode) | Yes | **Low friction** |
-| 2 | Find a class timetable | Yes (`Timetable Studio` button on Hub/Sidebar + `Select Standard & Div` dropdown) | Yes | Yes | **Low friction** |
-| 3 | Understand an existing conflict | Yes (`Conflicts Found` badge + Rule Verification / Problem Identified copy) | Yes (plain rule titles replace raw `[H4]` prefix clutter) | Yes | **Low friction** |
-| 4 | Make a simple timetable edit | Yes (`Edit Schedule` -> Step 1 -> Subject dropdown / Suggested Replacements -> `Apply Change`) | Yes (`Available`, `Minor Trade-off`, `Allow Moving If Needed`) | Yes (Before/After diff shown cleanly) | **Low friction** |
-| 5 | Understand automatic repair | Yes (conflicting swap presents **`Fix Automatically`** button directly) | Yes (`Changes Needed to Fix the Timetable`) | Yes (states clearly timetable stays untouched until approved) | **Low friction** |
-| 6 | Review & approve/reject forced changes | Yes (**Review Changes**, **Reject Changes**, **Apply Changes**, **Undo Applied Repair**) | Yes (`Your Requested Edit` vs `Needed Adjustment`; technical trace inside `Technical Details`) | Yes (answers all 5 questions in order) | **Low friction** (primary improvement) |
-| 7 | Configure basic bell schedule | Yes (`Timetable Rules` -> `Timings & Bell Schedule` active day pills & period durations) | Yes (clear clock calculation subtitle) | Yes (Timeline Preview updates cleanly) | **Low friction** |
-| 8 | Find teacher workload info | Yes (`Timetable Studio` -> `Scheduling Insights` -> `Teacher Workload & Gaps` + Findings links) | Yes (`Waiting Gaps`, plain explanation of mid-day gaps vs start/end free periods) | Yes (one-click jump to teacher grid) | **Low friction** |
-| 9 | Export a class timetable | Yes (`Download & Print Timetables` bar + Hub quick export buttons) | Yes (`Master Excel (.xlsx)`, `Class X PDF`, CSVs) | Yes (sync badge shows `Up to Date with Latest Edits`) | **Low friction** |
+1. **Dual-Mode UI Fragmentation:** The previous `ExperienceModeContext` (`Administrator Mode` vs `Advanced Mode`) split terminology, hid the `Protected` assignment protection level, gated breakdown metrics inconsistently across screens, and added redundant top-bar/Settings switches. **Completely removed** in favor of one unified institutional UI with collapsed-by-default contextual technical disclosures.
+2. **Soft-Constraint End-to-End Defects (`S1–S6`):**
+   - Frontend `weight = 0` slider lockout prevented re-enabling supported preferences cleanly.
+   - `Reset Defaults` updated React state without syncing `/api/constraints`.
+   - `POST /api/constraints` swallowed/accepted arbitrary weights and allowed clients to toggle `S3/S5/S6` `enabled: true` cleanly in storage even though unimplemented; `ScheduleValidator` and `ScheduleEditorService` mixed `DISABLED` vs `NOT_EVALUATED` metadata.
+   - Multi-worker CP-SAT timeout stops (`FEASIBLE`) could emit a lagging `CpSolver.objectiveValue()` scalar causing `ScheduleAnalyticsServiceTest:378` mismatches against exact `SoftConstraintBuilder` / `ScheduleValidator` totals (`S1, S2, S4`).
+
+Full audit inventories are documented in:
+- [PHASE_4_CORRECTION_AUDIT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_CORRECTION_AUDIT.md)
+- [PHASE_4_SOFT_CONSTRAINT_AUDIT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_SOFT_CONSTRAINT_AUDIT.md)
 
 ---
 
-## 3. Acceptance Criteria Sign-Off Checklist
+## 2. Dual-Mode Removal & Unified UX Upgrades
 
-| # | Requirement | Status | Evidence |
+- **Removed Modules:** `frontend/src/utils/experienceMode.ts`, `frontend/src/context/experienceModeStore.ts`, `frontend/src/context/ExperienceModeContext.tsx`.
+- **Unified Components:** `main.tsx`, `TopNavigation.tsx`, `Sidebar.tsx`, `FooterBar.tsx`, `SettingsModal.tsx`, `CommandCenterView.tsx`, `GenerateTimetableView.tsx`, `SchoolSetupView.tsx`, `TimetableRulesView.tsx`, `TimetableStudioView.tsx`, `TimetableGridCell.tsx`, `SchedulingInsightsPanel.tsx`, and `plainLanguage.ts`.
+- **Forced Changes (`ConflictRepairPanel.tsx`) Redesign:** Organized into six clear school-administrator sections (`Your Requested Edit`, `Problem Identified`, `Changes Needed to Fix the Timetable`, `Other Affected Classes and Teachers`, `Before and After`, `Review Changes`) with explicit origin separation (newly introduced vs pre-existing vs resolved vs remaining conflicts), Apply/Reject/Undo workflow, and collapsed-by-default `Technical Details` disclosure.
+- **Details:** [PHASE_4_UNIFIED_UX_IMPLEMENTATION_REPORT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_UNIFIED_UX_IMPLEMENTATION_REPORT.md).
+
+---
+
+## 3. Soft-Constraint Findings, Objective Construction & Scoring
+
+| Objective | Audit Decision & Solver Coupling | Default Weight | Runtime State |
 |---|---|---|---|
-| 1 | Administrator Mode intuitive & understandable (default) | **PASS** | `experienceMode.ts` defaults to `'admin'`; verified live in `TopNavigation`, `Sidebar`, Hub, Rules, Generate, Studio, Insights |
-| 2 | Advanced technical info remains accessible | **PASS** | Single-click `Advanced` toggle in header + Settings + expandable `Technical Details` disclosures in Swap & Repair views |
-| 3 | Forced Changes understandable without solver knowledge | **PASS** | `ConflictRepairPanel.tsx` + `buildRepairAdminViewModel` answers all 5 admin questions cleanly |
-| 4 | Routine timetable editing straightforward | **PASS** | Guided Step 1/Step 2 banner, Subject `<select>`, plain badges, simple period lock control, Before/After review |
-| 5 | Automatic repair explanations clear | **PASS** | Separates edit-caused vs pre-existing conflicts; plain scope & impact checklist; `Technical Details` collapsed by default |
-| 6 | Important actions obvious (`Apply`, `Reject`, `Undo`, `Export`, `Generate`) | **PASS** | Verified end-to-end live generation, conflict repair apply, transactional undo, and clear action hierarchy |
-| 7 | Existing Phase 1–3 functionality intact (incl. `S3/S5/S6 NOT EVALUATED`) | **PASS** | Zero Java solver changes; `S3/S5/S6` remain disabled & `Inactive (Not Scored)`; Phase 1–3 tests untouched |
-| 8 | Regression tests pass | **PASS** | Frontend **13/13** (`plainLanguage` + `studioUtils`); Backend **110/110** across all 18 classes (`task-837`) |
-| 9 | Production builds succeed (`tsc -b && vite build`, `mvnw package`) | **PASS** | Vite built in `519 ms` (`278.34 kB` initial JS, `-48.1%`); Maven JAR built cleanly (`3.347 s`) |
-| 10 | Honest reporting without unverified claims | **PASS** | Disclosed JDK 25 `--release 21`, non-external heuristic walkthrough, contended test observation, and NSIS packaging scope |
+| **S1** (`Even Weekly Subject Distribution`) | Preserved linear excess penalty over `targetMax` (`1` if $K \le D$, else `2`) multiplied by `wS1` (`SoftConstraintBuilder` == `ScheduleValidator`) | `100` (YAML preset `120`) | `Active` / `Inactive` |
+| **S2** (`Non-Consecutive Days for 2-Period Subjects`) | Preserved adjacent-day indicator penalty (`hasDay[d] + hasDay[d+1] - 1`) multiplied by `wS2` | `80` (YAML preset `90`) | `Active` / `Inactive` |
+| **S4** (`Teacher Daily Workload Balance`) | Preserved Phase 2.2 L1 deviation penalty around rounded teacher daily mean multiplied by `wS4` | `40` | `Active` / `Inactive` |
+| **S3, S5, S6** | Kept **`NOT_EVALUATED`** / `NOT_IMPLEMENTED` (`0` weight, `0` CP-SAT terms, disabled controls) due to unresolved spec conflicts between `docs/CONSTRAINTS.md` and legacy UI DTO names | `0` (Locked) | `Not Evaluated` |
+
+- **Solver / Evaluator Synchronization (`CpSatTimetableSolver.java`):** Added `evaluateBuiltObjective(optModel, optSolver)` to compute the exact built `CpObjectiveProto` objective over the extracted solution, eliminating multi-worker `FEASIBLE` timeout scalar lag.
+- **UI & API Alignment:** Extracted [softObjectiveState.ts](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/frontend/src/utils/softObjectiveState.ts), added `status` to `SoftObjectiveImpact` (`OPTIMIZED` / `DISABLED` / `NOT_EVALUATED`), enforced HTTP `400` bounds and unimplemented locks in `TimetableHttpServer`, and synced workspace solves and reset actions.
+- **Details:** [PHASE_4_SOFT_CONSTRAINT_VALIDATION_REPORT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_SOFT_CONSTRAINT_VALIDATION_REPORT.md).
 
 ---
 
-## 4. Packaging & Version Alignment Note
+## 4. Files Changed in Phase 4 Overhaul
 
-- Version **`1.3.0`** remains consistent across `frontend/package.json`, `pom.xml`, `src-tauri/tauri.conf.json`, and footer telemetry (`v1.3.0`).
-- Executed the full Windows desktop packaging pipeline (`scripts/build_desktop.ps1`, `06m22s`), packaging the Phase 4 `frontend/dist/` bundle, Maven JAR (`target/timetable-generator-1.3.0.jar`), Windows OR-Tools natives, and a private `jlink` Java `25.0.1` runtime (`--release 21` bytecode target).
-- **Updated NSIS Installer Artifact:**
-  - `src-tauri\target\release\bundle\nsis\SIES Timetable Generator_1.3.0_x64-setup.exe` (mirrored to root `SIES Timetable Generator_1.3.0_x64-setup.exe`)
-  - Size: `61,718,318` bytes (`58.86 MiB`)
-  - SHA-256: `0D70996EF53FBBFA9FCCA43B1EC6832F0B8110C34CF7F075CC210DF84B186`
-- **Installed Package Verification:** Silently installed/upgraded to `E:\sd card\SIES Timetable Generator` and launched `app.exe` from `%TEMP%`; verified the private JRE and backend booted on `127.0.0.1:8080` and returned `status: UP`, `apiVersion: 1.3.0`, and `Google OR-Tools CP-SAT 9.11.4210 AVAILABLE` before clean shutdown.
+- **Deleted (3):** `frontend/src/utils/experienceMode.ts`, `frontend/src/context/experienceModeStore.ts`, `frontend/src/context/ExperienceModeContext.tsx`.
+- **Created (8):** `frontend/src/utils/softObjectiveState.ts`, `src/test/java/com/sies/timetable/SoftConstraintSystemTest.java`, `PHASE_4_CORRECTION_AUDIT.md`, `PHASE_4_SOFT_CONSTRAINT_AUDIT.md`, `PHASE_4_UNIFIED_UX_IMPLEMENTATION_REPORT.md`, `PHASE_4_SOFT_CONSTRAINT_VALIDATION_REPORT.md`, `PHASE_4_REGRESSION_TEST_REPORT.md`, plus updated `PHASE_4_FINAL_INTEGRATION_REPORT.md`.
+- **Modified Frontend (19):** `frontend/src/api/types.ts`, `frontend/src/main.tsx`, `frontend/src/utils/constraintDefaults.ts`, `frontend/src/utils/plainLanguage.ts`, `frontend/src/components/layout/{TopNavigation.tsx,Sidebar.tsx,FooterBar.tsx,layout.css}`, `frontend/src/components/studio/{ConflictRepairPanel.tsx,TimetableGridCell.tsx}`, `frontend/src/components/insights/SchedulingInsightsPanel.tsx`, `frontend/src/views/{CommandCenterView.tsx,GenerateTimetableView.tsx,SchoolSetupView.tsx,SettingsModal.tsx,TimetableRulesView.tsx,TimetableStudioView.tsx,setup.css,views.css}`, `frontend/tests/plainLanguage.test.mjs`.
+- **Modified Backend (5):** `src/main/java/com/sies/timetable/{server/TimetableHttpServer.java,service/ScheduleEditorService.java,solver/AdaptiveRepairSolver.java,solver/CpSatTimetableSolver.java,validator/ScheduleValidator.java}`.
+- **Preserved:** `config/school-config.yaml` content retained cleanly (`equal_normalized: True` vs `HEAD`) so `ConstraintConfigurationTest` baseline expectations remain intact while runtime layers normalize unimplemented preferences cleanly.
 
 ---
 
-## 5. Deliverable Artifacts Created in Phase 4
+## 5. Verification Status Matrix
 
-1. [PHASE_4_USABILITY_AUDIT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_USABILITY_AUDIT.md)
-2. [PHASE_4_IMPLEMENTATION_REPORT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_IMPLEMENTATION_REPORT.md)
-3. [PHASE_4_TEST_REPORT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_TEST_REPORT.md)
-4. [PHASE_4_FINAL_INTEGRATION_REPORT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_FINAL_INTEGRATION_REPORT.md)
+| Capability / Requirement | Status Category | Evidence |
+|---|---|---|
+| Single unified UI & removal of dual-mode toggles | **Implemented, Tested, Verified in Running App** | `step_21_shot_1.png`, `step_23_shot_1.png`, `oxlint` / `tsc -b`, `plainLanguage.test.mjs` |
+| `S1, S2, S4` CP-SAT priority-to-weight scaling & validator parity | **Implemented, Tested, Verified in Running App** | `SoftConstraintSystemTest`, `ScheduleAnalyticsServiceTest`, live rules save + reload (`step_27_rules_1366x800.png`, `step_31_shot_1.png`) |
+| `S3, S5, S6` excluded (`Not Evaluated`) end-to-end | **Not Implemented (Intentionally Excluded), Tested, Verified in Running App** | `SoftConstraintSystemTest`, `SoftObjectiveTransparencyTest`, UI locked controls & insights table |
+| Weight=0 recovery & Reset sync to backend | **Implemented, Tested, Verified in Running App** | `softObjectiveState.ts` unit tests, live `120 -> 0 -> 150 -> Save -> Reload` check |
+| Forced Changes 6-section UI, conflict attribution, Apply & Undo | **Implemented, Tested, Verified in Running App** | `AdaptiveRepairSolverTest` (8/8), `ScheduleEditorServiceTest` (8/8), live studio repair (`step_56_shot_1_forced_changes_clean.png`, `POST /api/schedule/repair/apply` `204`, `undo` `204`) |
+| Hard rules `H1–H10`, Smart Replacements, 3 lock levels | **Implemented, Tested, Verified in Running App** | `OptionalHardConstraintToggleTest` (8/8), `HttpServerIntegrationTest` (17/17), live Smart Editor verification |
+| Multi-viewport responsive behavior (`1366x800`, `1150x740`, `1024x768`) | **Implemented & Verified in Running App** | Playwright layout bounds & screenshots (`step_31_shot_1.png`, `step_44_shot_1_studio_1150x740.png`, `step_60_shot_1_scheduling_insights_1024x768.png`, `step_62_shot_1_insights_workload_1024x768.png`) |
+| Full Maven backend suite (`114/114`) & frontend build (`13/13`) | **Tested** | `.\mvnw.cmd clean package` (`BUILD SUCCESS`), `npm run lint` (`0` errors), `node --test`, `vite build` (`1.37s`) — [PHASE_4_REGRESSION_TEST_REPORT.md](file:///C:/Users/souri/.gemini/antigravity/worktrees/Time%20Table%20generator-GIT/adaptive_scheduling_conflict_repair/PHASE_4_REGRESSION_TEST_REPORT.md) |
+| Windows `v1.3.0` NSIS installer rebuild & standalone verification | **Implemented & Verified in Running App** | Rebuilt via `scripts/build_desktop.ps1`, installed/tested silently outside repo, `/api/health` + solve + Excel export + clean exit + uninstall |
+| External human usability session | **Not Tested** | UI clarity verified via internal heuristic audit and automated live Chromium workflow tests rather than external non-technical human facilitators |
+
+---
+
+## 6. Live Application Visual Verification Screenshots
+
+Captured directly during live browser runs against `127.0.0.1:4173` + `127.0.0.1:8080` and visually inspected:
+- [Command Center Unified Home (1366x800)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_21_shot_1.png)
+- [Settings Modal without Mode Selector (1366x800)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_23_shot_1.png)
+- [Scheduling Preferences S1 Active vs S3 Not Evaluated (1366x800)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_27_rules_1366x800.png)
+- [Scheduling Preferences Post-Reload Responsive View (1024x768)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_31_shot_1.png)
+- [Generate Timetable + Collapsed/Expanded Telemetry (1366x800)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_42_shot_1_generate_telemetry_expanded.png)
+- [Timetable Studio Responsive Matrix (1150x740)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_44_shot_1_studio_1150x740.png)
+- [Smart Editor Conflict + Forced Changes Unified Panel (1366x800)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_56_shot_1_forced_changes_clean.png)
+- [Scheduling Insights Overview & Collapsed Telemetry (1024x768)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_60_shot_1_scheduling_insights_1024x768.png)
+- [Teacher Workload Histogram (1024x768)](file:///C:/Users/souri/.gemini/antigravity/brain/8f0266de-12e2-4ae5-9ade-0bd69e21ecd3/phase4_screenshots/step_62_shot_1_insights_workload_1024x768.png)
+
+---
+
+## 7. Packaging Status, Version Alignment & Known Limitations
+
+- **Version Alignment (`1.3.0`):** `pom.xml`, `frontend/package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, UI footer badge (`v1.3.0`), and `/api/health` (`apiVersion: "1.3.0"`) all agree cleanly.
+- **NSIS Installer Artifact:** `SIES Timetable Generator_1.3.0_x64-setup.exe` (`61,713,297` bytes; SHA-256 `F181FA09F1816F1DFA160AC70D303F00D675A1867387BF20911F3C8831D36C0A`) staged in both `src-tauri\target\release\bundle\nsis\` and repository root, verified via isolated silent install & runtime execution.
+- **Known Limitations (Disclosed Explicitly):**
+  1. **Java Runtime Version:** This host only has Oracle **JDK 25.0.1** installed (`C:\Program Files\Java\jdk-25`) alongside JRE 1.8; therefore bytecode was compiled with Maven `--release 21`, while test execution and the `jlink` bundled private runtime (`resources\jre`) run on **Java 25.0.1**. Native JDK/JRE 21 execution could not be directly verified on this machine.
+  2. **S3, S5, and S6 Objectives:** Remain permanently marked **`Not Evaluated`** with zero solver/score influence because their specifications conflict across `docs/CONSTRAINTS.md` and legacy UI DTOs.
+  3. **Live Usability Study:** Verified internally through heuristic walkthrough and automated Playwright functional/layout scenarios, not via an external human user study.

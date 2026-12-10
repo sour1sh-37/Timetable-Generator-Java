@@ -1875,7 +1875,11 @@ public class AdaptiveRepairSolver {
             String st = ac != null ? ac.status() : "NOT_EVALUATED";
             String note = ac != null && ac.definitionNote() != null
                     ? ac.definitionNote()
-                    : (evaluated ? "Evaluated in CP-SAT and ScheduleValidator." : "Unscored placeholder objective.");
+                    : (evaluated
+                        ? "Evaluated in CP-SAT and ScheduleValidator."
+                        : ("DISABLED".equalsIgnoreCase(st)
+                            ? "Inactive (disabled by administrator; excluded from optimization)."
+                            : "Unscored placeholder objective (Not Evaluated)."));
             softImpacts.add(new SoftImpactSummary(cid, name, evaluated, pBefore, pAfter, pDelta, st, note));
         }
 

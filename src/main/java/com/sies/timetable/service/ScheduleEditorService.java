@@ -62,8 +62,22 @@ public class ScheduleEditorService {
             int penaltyBefore,
             int penaltyAfter,
             int penaltyDelta,
-            String note
-    ) {}
+            String note,
+            String status
+    ) {
+        public SoftObjectiveImpact(
+                String constraintId,
+                String name,
+                boolean evaluated,
+                int penaltyBefore,
+                int penaltyAfter,
+                int penaltyDelta,
+                String note
+        ) {
+            this(constraintId, name, evaluated, penaltyBefore, penaltyAfter, penaltyDelta, note,
+                    evaluated ? "OPTIMIZED" : "NOT_EVALUATED");
+        }
+    }
 
     public record EditPreview(
             String classId,
@@ -1219,19 +1233,22 @@ public class ScheduleEditorService {
             String id = "S" + i;
             ScheduleValidator.ConstraintCheck b = beforeChecks.get(id);
             ScheduleValidator.ConstraintCheck a = afterChecks.get(id);
-            boolean evaluated = ("S1".equals(id) || "S2".equals(id) || "S4".equals(id))
+            boolean supported = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
+            boolean evaluated = supported
                     && a != null
-                    && !"DISABLED".equalsIgnoreCase(a.status())
-                    && !"NOT_EVALUATED".equalsIgnoreCase(a.status());
+                    && a.activeInSolver();
             int pb = evaluated && b != null ? b.penaltyScore() : 0;
             int pa = evaluated && a != null ? a.penaltyScore() : 0;
+            String st = !supported
+                    ? "NOT_EVALUATED"
+                    : (evaluated ? "OPTIMIZED" : "DISABLED");
             String note = evaluated && a != null
                     ? a.details()
-                    : (a != null && "DISABLED".equalsIgnoreCase(a.status())
-                        ? "Optimization objective disabled."
-                        : "Not scored by validator or preview (advisory preference only; excluded from calculated penalty and quality deltas).");
+                    : (supported
+                        ? "Inactive (disabled by administrator configuration; excluded from optimization and score deltas)."
+                        : "Not evaluated / not scored in CP-SAT or validator (excluded from optimization and quality deltas).");
             String name = a != null ? a.name() : (b != null ? b.name() : id);
-            softImpacts.add(new SoftObjectiveImpact(id, name, evaluated, pb, pa, pa - pb, note));
+            softImpacts.add(new SoftObjectiveImpact(id, name, evaluated, pb, pa, pa - pb, note, st));
         }
 
         Set<String> baseWarningKeys = extractSoftWarningKeys(eval.baselineValidation());

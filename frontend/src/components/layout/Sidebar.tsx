@@ -13,7 +13,6 @@ import {
   Sparkles,
   CheckCircle2,
 } from 'lucide-react';
-import { useExperienceMode } from '../../context/experienceModeStore';
 import './layout.css';
 
 export type ActiveNavView = 'home' | 'school-setup' | 'timetable-rules' | 'generate' | 'timetable-studio' | 'command-center';
@@ -39,7 +38,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isSolving,
   hasTimetable,
 }) => {
-  const { isAdvancedMode } = useExperienceMode();
   const isHomeActive = activeView === 'home' || activeView === 'command-center';
   const isSetupActive = activeView === 'school-setup';
   const isRulesActive = activeView === 'timetable-rules';
@@ -155,7 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectView('timetable-rules', undefined, 'hard')}
             >
               <Shield size={13} />
-              <span>{isAdvancedMode ? 'Hard Constraints (H1–H10)' : 'Mandatory Rules'}</span>
+              <span>Mandatory Rules</span>
             </button>
 
             <button
@@ -164,7 +162,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectView('timetable-rules', undefined, 'soft')}
             >
               <SlidersHorizontal size={13} />
-              <span>{isAdvancedMode ? 'Soft Objectives (S1–S6)' : 'Scheduling Preferences'}</span>
+              <span>Scheduling Preferences</span>
             </button>
           </div>
         )}
@@ -185,9 +183,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {isSolving && (
             <span
               className="app-sidebar__tag-pill is-busy"
-              title={isAdvancedMode ? 'Solver in progress' : 'Creating timetable'}
+              title="Timetable generation in progress"
             >
-              {isAdvancedMode ? 'Solving...' : 'Creating...'}
+              Generating...
             </span>
           )}
         </button>
@@ -224,8 +222,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             SIES High School & Junior College
           </p>
           <div className="app-sidebar__engine-tag">
-            <span>{isAdvancedMode ? 'Optimizer Engine:' : 'Scheduling Service:'}</span>
-            <strong>{solverAvailable ? (isAdvancedMode ? 'Online' : 'Ready') : 'Standby'}</strong>
+            <span>Scheduling Service:</span>
+            <strong>{solverAvailable ? 'Ready' : 'Standby'}</strong>
           </div>
         </div>
       </div>

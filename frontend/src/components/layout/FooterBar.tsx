@@ -1,5 +1,4 @@
 import type { HealthResponse, BackendLifecycleState } from '../../api/types';
-import { useExperienceMode } from '../../context/experienceModeStore';
 import pkg from '../../../package.json';
 import './layout.css';
 
@@ -10,7 +9,6 @@ export interface FooterBarProps {
 }
 
 export const FooterBar: React.FC<FooterBarProps> = ({ health, lifecycleState, lastUpdated }) => {
-  const { isAdvancedMode } = useExperienceMode();
   const isOnline = Boolean(health?.status === 'UP');
   const isStarting = lifecycleState === 'STARTING' || lifecycleState === 'RECOVERING';
   const isStopping = lifecycleState === 'SHUTTING_DOWN';
@@ -20,11 +18,7 @@ export const FooterBar: React.FC<FooterBarProps> = ({ health, lifecycleState, la
     : isStopping
     ? 'Stopping...'
     : isOnline
-    ? isAdvancedMode
-      ? 'Scheduling Engine Ready'
-      : 'Timetable System Ready'
-    : isAdvancedMode
-    ? 'Engine Offline'
+    ? 'Timetable System Ready'
     : 'Service Paused';
 
   const dotClass = isStarting || isStopping ? 'is-yellow' : isOnline ? 'is-green' : 'is-red';

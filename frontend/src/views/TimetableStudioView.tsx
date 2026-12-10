@@ -35,7 +35,6 @@ import { EmptyState } from '../components/common/EmptyState';
 import { SchedulingInsightsPanel } from '../components/insights/SchedulingInsightsPanel';
 import { ConflictRepairPanel } from '../components/studio/ConflictRepairPanel';
 import { TimetableGridCell } from '../components/studio/TimetableGridCell';
-import { useExperienceMode } from '../context/experienceModeStore';
 import { ApiError, TimetableApiClient } from '../api/client';
 import type {
   ScheduleSummaryResponse,
@@ -82,7 +81,6 @@ export interface TimetableStudioViewProps {
 }
 
 export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client, initialTarget }) => {
-  const { mode: experienceMode, isAdvancedMode } = useExperienceMode();
   // Mode: 'class' or 'teacher'
   const [viewMode, setViewMode] = useState<'class' | 'teacher'>(initialTarget?.viewMode || 'class');
   const [selectedClass, setSelectedClass] = useState<string>(
@@ -691,7 +689,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         await loadSmartAssistForSource(selectedSourceSlot.day, selectedSourceSlot.period, suggestionSubjectFilter);
       }
       showEditSuccessNotice(
-        `Updated ${dayUpper} Period ${period}: "${formatProtectionDisplay(level, experienceMode).label}".`,
+        `Updated ${dayUpper} Period ${period}: "${formatProtectionDisplay(level).label}".`,
         4000
       );
     } catch (err: unknown) {
@@ -783,9 +781,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         handleCancelSelection();
         await Promise.all([fetchGrid(), fetchSummary(), fetchValidation()]);
         showEditSuccessNotice(
-          isAdvancedMode
-            ? `Applied adaptive repair (${stratLabel}, ${movedCount} slot change(s), Rev ${res.revision ?? 'updated'}). Background export sync queued.`
-            : `Timetable updated (${movedCount} period adjustment${movedCount === 1 ? '' : 's'} applied). Printable exports will update automatically.`,
+          `Timetable updated (${movedCount} period adjustment${movedCount === 1 ? '' : 's'} applied via ${stratLabel}, Rev ${res.revision ?? 'latest'}). Printable exports will update automatically.`,
           9000
         );
       } else {
@@ -1081,11 +1077,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           <div className="solver-progress-header">
             <div className="solver-progress-title">
               <Sparkles size={16} className="text-gold" />
-              <span>
-                {isAdvancedMode
-                  ? 'Google OR-Tools CP-SAT Solving in Progress...'
-                  : 'Generating Class & Teacher Timetables...'}
-              </span>
+              <span>Generating Class &amp; Teacher Timetables...</span>
             </div>
             <div className="solver-progress-meta">
               Step {solverStatus.step}/{solverStatus.totalSteps} • {solverStatus.elapsedSeconds.toFixed(1)}s elapsed
@@ -1199,11 +1191,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         <EmptyState
           icon={<Calendar size={48} />}
           title="No Timetable Created Yet"
-          description={
-            isAdvancedMode
-              ? "Click 'Generate 2026–27 Schedule' to trigger the authoritative Google OR-Tools CP-SAT solver. The backend will reconcile allotments, enforce H1–H10 hard constraints and optimize evaluated soft objectives (S1, S2, S4), and produce verified class and teacher matrices."
-              : "Click 'Generate 2026–27 Schedule' to create conflict-free class and teacher timetables automatically. Once generated, you can review periods, make adjustments, and export Excel or PDF copies."
-          }
+          description="Click 'Generate 2026–27 Schedule' to build conflict-free class and teacher timetables automatically. Once generated, you can inspect schedules, make adjustments, and export Excel or PDF copies."
           actionText="Generate 2026–27 Schedule"
           onAction={handleStartSolve}
         />
@@ -1225,14 +1213,12 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 size="sm"
                 icon={(summary.totalHardViolations ?? 0) === 0 ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
               >
-                {isAdvancedMode
-                  ? `${summary.totalHardViolations ?? 0} Hard Violations`
-                  : (summary.totalHardViolations ?? 0) === 0
+                {(summary.totalHardViolations ?? 0) === 0
                   ? 'No Scheduling Conflicts'
                   : `${summary.totalHardViolations} Scheduling Conflict(s)`}
               </Badge>
               <Badge variant="gold" size="sm" icon={<Award size={12} />}>
-                {isAdvancedMode ? 'Quality' : 'Schedule Balance'}:{' '}
+                Schedule Balance:{' '}
                 {typeof summary.qualityIndex === 'number' ? summary.qualityIndex.toFixed(1) : '—'} / 100
               </Badge>
             </div>
@@ -1289,15 +1275,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 </div>
                 {selectedSourceSlot && (
                   <div className="dest-legend-row">
-                    <span>{isAdvancedMode ? 'Destination Highlights:' : 'Slot Status:'}</span>
+                    <span>Slot Highlights:</span>
                     <span className="dest-legend-chip">
-                      <span className="dest-swatch is-valid" /> {isAdvancedMode ? 'Valid' : 'Available / Good Fit'}
+                      <span className="dest-swatch is-valid" /> Available / Good Fit
                     </span>
                     <span className="dest-legend-chip">
-                      <span className="dest-swatch is-warning" /> {isAdvancedMode ? 'Warning / Penalty' : 'Minor Trade-off'}
+                      <span className="dest-swatch is-warning" /> Minor Trade-off
                     </span>
                     <span className="dest-legend-chip">
-                      <span className="dest-swatch is-invalid" /> {isAdvancedMode ? 'Blocked (Hard Conflict)' : 'Clash (Auto-Fix Possible)'}
+                      <span className="dest-swatch is-invalid" /> Clash (Auto-Fix Possible)
                     </span>
                     {isLoadingDestinations && <LoadingSpinner size="sm" />}
                   </div>
@@ -1322,7 +1308,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                     onClick={() => handlePreviewRepair('REPAIR_CONFLICTS')}
                     isLoading={isRunningRepair}
                   >
-                    {isAdvancedMode ? 'Repair Existing Conflicts' : 'Fix Conflicts Automatically'}
+                    Fix Conflicts Automatically
                   </Button>
                 )}
                 {selectedSourceSlot && (
@@ -1376,15 +1362,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               <div className="validation-alert-banner" style={{ margin: '0.5rem 1.25rem', borderColor: 'var(--color-gold)' }}>
                 <Info size={16} className="text-gold" />
                 <span>
-                  {isAdvancedMode ? (
-                    <>
-                      Slot 1 selected: <strong>{selectedSourceSlot.label}</strong>. Click any highlighted grid slot or choose a ranked suggestion below to preview before applying.
-                    </>
-                  ) : (
-                    <>
-                      Selected Period: <strong>{selectedSourceSlot.label}</strong>. Pick a suggested replacement below or click another period on the grid to preview the change.
-                    </>
-                  )}
+                  Selected Period: <strong>{selectedSourceSlot.label}</strong>. Choose a suggested replacement below or click another period on the grid to preview the change.
                 </span>
                 <Button variant="ghost" size="sm" onClick={handleCancelSelection} style={{ marginLeft: 'auto' }}>
                   Cancel
@@ -1399,14 +1377,12 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   selectedSourceSlot.day,
                   selectedSourceSlot.period
                 );
-                const protDisplay = formatProtectionDisplay(currentProt, experienceMode);
+                const protDisplay = formatProtectionDisplay(currentProt);
                 return (
                   <div className="protection-selector-bar">
                     <div style={{ fontSize: '0.77rem', color: 'var(--color-text-secondary)' }}>
                       <strong>
-                        {isAdvancedMode
-                          ? `Assignment Protection (${selectedSourceSlot.day} P${selectedSourceSlot.period}):`
-                          : `Keep This Period Unchanged (${formatDayDisplay(selectedSourceSlot.day)} Period ${selectedSourceSlot.period}):`}
+                        Keep This Period Unchanged ({formatDayDisplay(selectedSourceSlot.day)} Period {selectedSourceSlot.period}):
                       </strong>{' '}
                       <span>{protDisplay.helperText}</span>
                     </div>
@@ -1418,19 +1394,17 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'FLEXIBLE')
                         }
                       >
-                        <Unlock size={12} /> {isAdvancedMode ? 'Flexible' : 'Allow Moving If Needed'}
+                        <Unlock size={12} /> Flexible (Allow Moving)
                       </button>
-                      {(isAdvancedMode || currentProt === 'PROTECTED') && (
-                        <button
-                          type="button"
-                          className={`protection-pill-btn ${currentProt === 'PROTECTED' ? 'is-active-protected' : ''}`}
-                          onClick={() =>
-                            handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'PROTECTED')
-                          }
-                        >
-                          <Shield size={12} /> {isAdvancedMode ? 'Protected' : 'Avoid Moving'}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className={`protection-pill-btn ${currentProt === 'PROTECTED' ? 'is-active-protected' : ''}`}
+                        onClick={() =>
+                          handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'PROTECTED')
+                        }
+                      >
+                        <Shield size={12} /> Protected (Avoid Moving)
+                      </button>
                       <button
                         type="button"
                         className={`protection-pill-btn ${currentProt === 'HARD_LOCK' ? 'is-active-hard-lock' : ''}`}
@@ -1438,7 +1412,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           handleSetSlotProtection(selectedSourceSlot.day, selectedSourceSlot.period, 'HARD_LOCK')
                         }
                       >
-                        <Lock size={12} /> {isAdvancedMode ? 'Hard Lock' : 'Lock Period (Never Move)'}
+                        <Lock size={12} /> Hard Lock (Never Move)
                       </button>
                     </div>
                   </div>
@@ -1449,12 +1423,10 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 <div className="suggestions-panel__header">
                   <div className="suggestions-panel__title">
                     <Sparkles size={15} className="text-gold" />
-                    <span>{isAdvancedMode ? 'Smart Replacement Suggestions' : 'Suggested Valid Replacements'}</span>
+                    <span>Suggested Valid Replacements</span>
                     {suggestionsOutcome && (
                       <Badge variant="jade" size="sm">
-                        {isAdvancedMode
-                          ? `${suggestionsOutcome.totalValidCount} Valid / ${suggestionsOutcome.totalEvaluatedCount} Evaluated`
-                          : `${suggestionsOutcome.totalValidCount} Conflict-Free Option${suggestionsOutcome.totalValidCount === 1 ? '' : 's'}`}
+                        {suggestionsOutcome.totalValidCount} Valid Option{suggestionsOutcome.totalValidCount === 1 ? '' : 's'}
                       </Badge>
                     )}
                   </div>
@@ -1494,7 +1466,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           loadSmartAssistForSource(selectedSourceSlot.day, selectedSourceSlot.period, suggestionSubjectFilter);
                         }
                       }}
-                      placeholder={isAdvancedMode ? 'Filter by subject (e.g. ENGLISH)' : 'Search subject or teacher...'}
+                      placeholder="Filter by subject or teacher..."
                       className="suggestions-filter-input"
                     />
                     <Button
@@ -1512,34 +1484,38 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   </div>
                 </div>
 
-                {isAdvancedMode && suggestionsOutcome && Object.keys(suggestionsOutcome.rejectedCountsByRule || {}).length > 0 && (
-                  <div style={{ fontSize: '0.73rem', color: 'var(--color-text-tertiary)' }}>
-                    Hard-constraint filters excluded conflicting moves (
-                    {Object.entries(suggestionsOutcome.rejectedCountsByRule)
-                      .map(([rule, cnt]) => `${rule}: ${cnt}`)
-                      .join(', ')}
-                    ).
-                  </div>
-                )}
                 {suggestionsOutcome && suggestionsOutcome.contextNotes && suggestionsOutcome.contextNotes.length > 0 && (
                   <div style={{ fontSize: '0.73rem', color: 'var(--color-text-secondary)' }}>
                     {suggestionsOutcome.contextNotes.join(' ')}
                   </div>
                 )}
 
+                {suggestionsOutcome && Object.keys(suggestionsOutcome.rejectedCountsByRule || {}).length > 0 && (
+                  <details className="swap-existing-warnings" style={{ padding: '0.35rem 0.6rem' }}>
+                    <summary>
+                      <Info size={13} />
+                      <span>
+                        Constraint Information ({suggestionsOutcome.totalEvaluatedCount - suggestionsOutcome.totalValidCount} conflicting slots excluded)
+                      </span>
+                    </summary>
+                    <div style={{ fontSize: '0.73rem', color: 'var(--color-text-tertiary)', marginTop: '0.3rem' }}>
+                      Excluded by rule:{' '}
+                      {Object.entries(suggestionsOutcome.rejectedCountsByRule)
+                        .map(([rule, cnt]) => `${rule}: ${cnt}`)
+                        .join(', ')}
+                    </div>
+                  </details>
+                )}
+
                 {isLoadingSuggestions ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem' }}>
                     <LoadingSpinner size="sm" />
-                    <span>
-                      {isAdvancedMode
-                        ? 'Evaluating hard constraints H1–H10 and active soft objectives (S1, S2, S4)...'
-                        : 'Finding conflict-free period swaps...'}
-                    </span>
+                    <span>Checking mandatory rules and scheduling preferences...</span>
                   </div>
                 ) : suggestionsOutcome && suggestionsOutcome.suggestions.length > 0 ? (
                   <div className="suggestions-list">
                     {suggestionsOutcome.suggestions.map((s) => {
-                      const impactBadge = formatSuggestionImpactBadge(s, experienceMode);
+                      const impactBadge = formatSuggestionImpactBadge(s);
                       return (
                         <button
                           type="button"
@@ -1574,9 +1550,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 ) : (
                   <div style={{ fontSize: '0.76rem', color: 'var(--color-text-tertiary)' }}>
                     {suggestionsOutcome?.contextNotes?.join(' ') ||
-                      (isAdvancedMode
-                        ? 'No feasible replacement suggestions match all H1–H10 constraints for this slot.'
-                        : 'No simple one-step swaps are conflict-free. You can still click any slot on the grid to use Fix Automatically.')}
+                      'No direct single swaps are valid. You can still click any desired period on the grid to try Fix Automatically.'}
                   </div>
                 )}
               </div>
@@ -1589,7 +1563,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               <div className="swap-preview-header">
                 <div className="swap-preview-title">
                   <ArrowLeftRight size={16} className="text-terracotta" />
-                  <span>{isAdvancedMode ? 'Before & After Edit Preview' : 'Review Proposed Change'}</span>
+                  <span>Review Proposed Change</span>
                 </div>
                 <Button variant="ghost" size="sm" onClick={handleCancelSelection}>
                   <X size={14} />
@@ -1619,70 +1593,59 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
                   <div className="swap-impact-metrics">
                     <span>
-                      <strong>{isAdvancedMode ? 'Quality:' : 'Schedule Balance:'}</strong> {editValidation.preview.qualityBefore.toFixed(1)} → {editValidation.preview.qualityAfter.toFixed(1)}{' '}
+                      <strong>Schedule Balance:</strong> {editValidation.preview.qualityBefore.toFixed(1)} → {editValidation.preview.qualityAfter.toFixed(1)}{' '}
                       ({editValidation.preview.qualityDelta >= 0 ? '+' : ''}{editValidation.preview.qualityDelta.toFixed(1)})
                     </span>
-                    {isAdvancedMode && (
-                      <>
-                        <span>•</span>
-                        <span>
-                          <strong>Soft Penalty Δ:</strong>{' '}
-                          {editValidation.preview.softPenaltyDelta > 0 ? '+' : ''}
-                          {editValidation.preview.softPenaltyDelta}
-                        </span>
-                      </>
-                    )}
                     {editValidation.preview.affectedTeachers.length > 0 && (
                       <>
                         <span>•</span>
                         <span>
-                          <strong>{isAdvancedMode ? 'Teachers Touched:' : 'Teachers Involved:'}</strong>{' '}
+                          <strong>Teachers Involved:</strong>{' '}
                           {editValidation.preview.affectedTeachers.map((t) => t.teacherCode).join(', ')}
                         </span>
                       </>
                     )}
                   </div>
 
-                  {/* S1-S6 Soft Objective Impact Breakdown (Inline in Advanced Mode, Progressive Disclosure in Admin Mode) */}
+                  {/* S1-S6 Soft Objective Impact Breakdown (Collapsed by Default Technical Details) */}
                   {editValidation.preview.softObjectiveImpacts &&
-                    editValidation.preview.softObjectiveImpacts.length > 0 && (() => {
-                      const breakdownNode = (
-                        <div className="soft-impacts-panel">
+                    editValidation.preview.softObjectiveImpacts.length > 0 && (
+                      <details className="swap-existing-warnings">
+                        <summary>
+                          <Info size={14} />
+                          <span>
+                            Optimization Impact &amp; Scheduling Preference Breakdown (Net Δ:{' '}
+                            {editValidation.preview.softPenaltyDelta > 0 ? '+' : ''}
+                            {editValidation.preview.softPenaltyDelta})
+                          </span>
+                        </summary>
+                        <div className="soft-impacts-panel" style={{ marginTop: '0.45rem' }}>
                           <div className="soft-impacts-panel__header">
-                            <strong>
-                              {isAdvancedMode
-                                ? 'Soft Objectives Breakdown (S1–S6)'
-                                : 'Scheduling Preference Score Details'}
-                            </strong>
-                            <span>
-                              {isAdvancedMode
-                                ? 'Evaluated metrics drive Δ; unimplemented advisory stubs (S3, S5, S6) are excluded.'
-                                : 'Active balance preferences influence this score; inactive optional preferences do not.'}
-                            </span>
+                            <strong>Scheduling Preferences (S1–S6)</strong>
+                            <span>Active preferences update this score; Inactive or Not Evaluated items have 0 impact.</span>
                           </div>
                           <div className="soft-impacts-grid">
                             {editValidation.preview.softObjectiveImpacts.map((imp) => {
-                              const copy = getSoftRuleCopy(imp.constraintId, imp.name, imp.note, experienceMode);
-                              let statusLabel = isAdvancedMode ? 'Not Evaluated (Stub)' : 'Inactive (Not Scored)';
+                              const copy = getSoftRuleCopy(imp.constraintId, imp.name, imp.note);
+                              let statusLabel =
+                                imp.status === 'DISABLED' ? 'Inactive (Paused)' : 'Not Evaluated';
                               let statusClass = 'is-unevaluated';
                               if (imp.evaluated) {
                                 if (imp.penaltyDelta > 0) {
-                                  statusLabel = isAdvancedMode ? `+${imp.penaltyDelta} Penalty` : 'Slight Trade-off';
+                                  statusLabel = `+${imp.penaltyDelta} Trade-off`;
                                   statusClass = 'is-violated';
                                 } else if (imp.penaltyDelta < 0) {
-                                  statusLabel = isAdvancedMode ? `${imp.penaltyDelta} Improved` : 'Improves Balance';
+                                  statusLabel = `${imp.penaltyDelta} Improved`;
                                   statusClass = 'is-improved';
                                 } else {
-                                  statusLabel = isAdvancedMode
-                                    ? `Evaluated (0 Δ • ${imp.penaltyAfter} pen)`
-                                    : 'Unchanged';
+                                  statusLabel = `Unchanged (${imp.penaltyAfter})`;
                                   statusClass = 'is-evaluated';
                                 }
                               }
                               return (
                                 <div key={imp.constraintId} className={`soft-impact-row ${statusClass}`} title={imp.note}>
                                   <div className="soft-impact-row__main">
-                                    {isAdvancedMode && <code>{imp.constraintId}</code>}
+                                    <code>{imp.constraintId}</code>
                                     <span>{copy.title}</span>
                                   </div>
                                   <span className={`soft-impact-badge ${statusClass}`}>{statusLabel}</span>
@@ -1691,19 +1654,8 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                             })}
                           </div>
                         </div>
-                      );
-                      return isAdvancedMode ? (
-                        breakdownNode
-                      ) : (
-                        <details className="swap-existing-warnings">
-                          <summary>
-                            <Info size={14} />
-                            <span>Technical Details &amp; Scheduling Preference Breakdown</span>
-                          </summary>
-                          <div style={{ marginTop: '0.45rem' }}>{breakdownNode}</div>
-                        </details>
-                      );
-                    })()}
+                      </details>
+                    )}
                 </>
               ) : (
                 <div className="swap-slots-comparison">
@@ -1735,26 +1687,17 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                     {editValidation.checking ? (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <LoadingSpinner size="sm" />
-                        <span>
-                          {isAdvancedMode
-                            ? 'Checking OR-Tools CP-SAT H1–H10 hard constraints...'
-                            : 'Checking school scheduling rules...'}
-                        </span>
+                        <span>Checking mandatory school rules...</span>
                       </div>
                     ) : editValidation.isValid ? (
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600 }}>
                           <Check size={16} className="text-jade" />
-                          <span>
-                            {isAdvancedMode
-                              ? 'Hard Constraints Passed: Proposed edit satisfies all H1–H10 rules.'
-                              : 'Safe to Apply: All mandatory scheduling rules are satisfied.'}
-                          </span>
+                          <span>Safe to Apply: All mandatory scheduling rules are satisfied.</span>
                         </div>
                         {editValidation.qualityScore !== undefined && (
                           <div style={{ marginTop: '0.25rem', fontSize: '0.75rem', opacity: 0.9 }}>
-                            {isAdvancedMode ? 'Projected Schedule Quality Index' : 'Projected Schedule Balance'}:{' '}
-                            {editValidation.qualityScore.toFixed(1)} / 100
+                            Projected Schedule Balance: {editValidation.qualityScore.toFixed(1)} / 100
                           </div>
                         )}
                       </div>
@@ -1763,11 +1706,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
                             <AlertTriangle size={16} className="text-crimson" />
-                            <span>
-                              {isAdvancedMode
-                                ? 'Hard Constraint Violation: Direct swap cannot be applied.'
-                                : 'Direct Swap Causes a Scheduling Conflict'}
-                            </span>
+                            <span>Direct Swap Causes a Scheduling Conflict</span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                             {isRunningRepair ? (
@@ -1777,7 +1716,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                                 leftIcon={<StopCircle size={13} />}
                                 onClick={handleCancelRepair}
                               >
-                                {isAdvancedMode ? 'Cancel Repair' : 'Stop Search'}
+                                Stop Search
                               </Button>
                             ) : (
                               <Button
@@ -1787,16 +1726,14 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                                 onClick={() => handlePreviewRepair('SWAP')}
                                 disabled={isApplyingRepair}
                               >
-                                {isAdvancedMode ? 'Preview Repair' : 'Fix Automatically'}
+                                Fix Automatically
                               </Button>
                             )}
                           </div>
                         </div>
-                        {!isAdvancedMode && (
-                          <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)', marginTop: '0.25rem' }}>
-                            Click <strong>Fix Automatically</strong> to check if nearby periods can shift cleanly to accommodate this change.
-                          </div>
-                        )}
+                        <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)', marginTop: '0.25rem' }}>
+                          Click <strong>Fix Automatically</strong> to check if connected periods can shift safely without breaking mandatory rules.
+                        </div>
                         <ul className="swap-violation-list">
                           {editValidation.errors.map((err, i) => (
                             <li key={i}>{err}</li>
@@ -1883,7 +1820,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   disabled={!editValidation?.isValid || editValidation?.checking || isApplyingEdit || isRunningRepair}
                   isLoading={isApplyingEdit}
                 >
-                  {isAdvancedMode ? 'Confirm & Apply Edit' : 'Apply Change'}
+                  Apply Change
                 </Button>
               </div>
             </div>
@@ -1892,7 +1829,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           {/* Forced Changes / Adaptive Conflict Repair Preview & Approval Panel */}
           {isEditMode && (isRunningRepair || repairPreview) && (
             <ConflictRepairPanel
-              mode={experienceMode}
               isRunningRepair={isRunningRepair}
               isApplyingRepair={isApplyingRepair}
               repairPreview={repairPreview}
@@ -1985,7 +1921,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                               isTarget={isTarget}
                               protLevel={protLevel}
                               destEval={destEval}
-                              mode={experienceMode}
                               onCellClick={handleCellClick}
                             />
                           );
@@ -2010,9 +1945,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           {/* Summary Cards */}
           <div className="diagnostics-cards-grid">
             <div className="diag-stat-card">
-              <div className="diag-stat-title">
-                {isAdvancedMode ? 'Overall Quality Index' : 'Schedule Balance Score'}
-              </div>
+              <div className="diag-stat-title">Schedule Balance Score</div>
               <div className="diag-stat-val text-gold">
                 {validation ? validation.overallQualityIndex.toFixed(1) : typeof summary.qualityIndex === 'number' ? summary.qualityIndex.toFixed(1) : '—'}
                 <span style={{ fontSize: '0.9rem', color: 'var(--color-ivory-dim)' }}> / 100</span>
@@ -2020,31 +1953,21 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">
-                {isAdvancedMode ? 'Hard Constraints Status (H1–H10)' : 'Mandatory School Rules'}
-              </div>
+              <div className="diag-stat-title">Mandatory School Rules</div>
               <div className="diag-stat-val text-jade">
-                {validation?.allHardConstraintsPassed
-                  ? isAdvancedMode
-                    ? 'PASS (0 Violations)'
-                    : 'All Rules Passed'
-                  : isAdvancedMode
-                  ? 'VIOLATIONS'
-                  : 'Conflicts Found'}
+                {validation?.allHardConstraintsPassed ? 'All Rules Passed (0 Conflicts)' : 'Conflicts Found'}
               </div>
             </div>
 
-            {isAdvancedMode && (
-              <div className="diag-stat-card">
-                <div className="diag-stat-title">Evaluated Soft Penalty (S1, S2, S4)</div>
-                <div className="diag-stat-val text-terracotta">
-                  {validation?.totalSoftPenalty ?? summary.totalSoftPenalty ?? 0} Penalty Units
-                </div>
+            <div className="diag-stat-card">
+              <div className="diag-stat-title">Evaluated Preference Penalty (S1, S2, S4)</div>
+              <div className="diag-stat-val text-terracotta">
+                {validation?.totalSoftPenalty ?? summary.totalSoftPenalty ?? 0} Penalty Units
               </div>
-            )}
+            </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">{isAdvancedMode ? 'Solve Duration' : 'Generation Time'}</div>
+              <div className="diag-stat-title">Generation Time</div>
               <div className="diag-stat-val">
                 {summary.solveTimeSeconds ? summary.solveTimeSeconds.toFixed(2) : '—'}s
               </div>
@@ -2056,44 +1979,43 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             title={
               <span className="card-title-cluster">
                 <ShieldCheck size={18} className="text-jade" />
-                <span>
-                  {isAdvancedMode
-                    ? 'Institutional Rules & Constraints Verification'
-                    : 'School Scheduling Rules Verification'}
-                </span>
+                <span>School Scheduling Rules Verification</span>
               </span>
             }
-            subtitle={
-              isAdvancedMode
-                ? 'Verified independently against SIES academic timetable requirements'
-                : 'Independent check confirming all mandatory rules pass and showing active preference balance'
-            }
+            subtitle="Independent post-solve verification across all mandatory rules (H1–H10) and scheduling preferences (S1–S6)"
             accentBorder="jade"
           >
             <table className="diag-violations-table">
               <thead>
                 <tr>
-                  {isAdvancedMode && <th>Rule ID</th>}
-                  <th>{isAdvancedMode ? 'Constraint Name' : 'School Rule'}</th>
+                  <th>Rule ID</th>
+                  <th>School Rule</th>
                   <th>Type</th>
                   <th>Status</th>
-                  <th>{isAdvancedMode ? 'Violations' : 'Issues'}</th>
-                  {isAdvancedMode && <th>Penalty</th>}
+                  <th>Issues</th>
+                  <th>Penalty</th>
                 </tr>
               </thead>
               <tbody>
                 {validation?.checks.map((chk) => {
                   const displayCopy =
                     chk.type === 'HARD'
-                      ? getHardRuleCopy(chk.constraintId, chk.name, chk.definitionNote || '', experienceMode)
-                      : getSoftRuleCopy(chk.constraintId, chk.name, chk.definitionNote || '', experienceMode);
+                      ? getHardRuleCopy(chk.constraintId, chk.name, chk.definitionNote || '')
+                      : getSoftRuleCopy(chk.constraintId, chk.name, chk.definitionNote || '');
                   const unimpl = chk.implementationStatus === 'NOT_IMPLEMENTED' || chk.status === 'NOT_EVALUATED';
+                  const statusLabel = unimpl
+                    ? 'Not Evaluated'
+                    : chk.status === 'DISABLED'
+                    ? 'Inactive'
+                    : chk.status === 'OPTIMIZED'
+                    ? 'Active'
+                    : chk.status;
                   return (
                     <tr key={chk.constraintId}>
-                      {isAdvancedMode && <td><code>{chk.constraintId}</code></td>}
+                      <td><code>{chk.constraintId}</code></td>
                       <td>
                         <div>{displayCopy.title}</div>
-                        {isAdvancedMode && chk.definitionNote && (
+                        {chk.definitionNote && (
                           <div style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)', marginTop: '0.15rem' }}>
                             {chk.definitionNote}
                           </div>
@@ -2119,23 +2041,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           }
                           size="sm"
                         >
-                          {unimpl
-                            ? isAdvancedMode
-                              ? 'NOT EVALUATED'
-                              : 'Inactive'
-                            : !isAdvancedMode && chk.status === 'OPTIMIZED'
-                            ? 'Active'
-                            : chk.status}
+                          {statusLabel}
                         </Badge>
                       </td>
-                      <td>{chk.implementationStatus === 'NOT_IMPLEMENTED' ? '—' : chk.violationCount}</td>
-                      {isAdvancedMode && (
-                        <td>{chk.implementationStatus === 'NOT_IMPLEMENTED' ? '— (0)' : chk.penaltyScore}</td>
-                      )}
+                      <td>{unimpl ? '—' : chk.status === 'DISABLED' ? '0' : chk.violationCount}</td>
+                      <td>{unimpl ? '— (0)' : chk.penaltyScore}</td>
                     </tr>
                   );
                 }) ?? (
-                  <tr><td colSpan={isAdvancedMode ? 6 : 4}>No validation checks loaded.</td></tr>
+                  <tr><td colSpan={6}>No validation checks loaded.</td></tr>
                 )}
               </tbody>
             </table>
@@ -2214,16 +2128,14 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         <div className="exporters-action-bar">
           <div className="exporters-action-bar__info">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <strong>{isAdvancedMode ? 'Production Document Exporters' : 'Download & Print Timetables'}</strong>
+              <strong>Download &amp; Print Timetables</strong>
               <Badge
                 variant={exportStatus && !exportStatus.exportsSynced ? 'gold' : 'jade'}
                 size="sm"
               >
                 {exportStatus && !exportStatus.exportsSynced
                   ? 'Updating Exports...'
-                  : isAdvancedMode
-                  ? `Exports Synced (Rev ${summary.revision ?? 1})`
-                  : 'Up to Date with Latest Edits'}
+                  : `Up to Date (Rev ${summary.revision ?? 1})`}
               </Badge>
             </div>
             <p>Download formatted Excel workbooks, printable Class PDFs, or CSV spreadsheets. Downloads always include your latest approved changes.</p>

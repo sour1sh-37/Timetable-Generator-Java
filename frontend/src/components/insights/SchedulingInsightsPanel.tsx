@@ -30,7 +30,6 @@ import {
   sortTeacherAnalytics,
   type TeacherSortKey,
 } from '../../utils/studioUtils';
-import { useExperienceMode } from '../../context/experienceModeStore';
 import { buildPlainInsightsFindings, getSoftRuleCopy } from '../../utils/plainLanguage';
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
@@ -68,7 +67,6 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
   onInspectClass,
   onInspectTeacher,
 }) => {
-  const { mode: experienceMode, isAdvancedMode } = useExperienceMode();
   const [section, setSection] = useState<InsightsSection>('overview');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -239,34 +237,24 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
         <div className="insights-header-info">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-              {isAdvancedMode ? 'Scheduling Intelligence & Analytics' : 'School Timetable Insights'}
+              School Timetable Insights
             </h2>
-            {isAdvancedMode ? (
-              <>
-                <Badge variant="jade" size="sm">
-                  Rev {overview.revision}
-                </Badge>
-                {overview.outcomeClassification && (
-                  <Badge variant={overview.outcomeClassification === 'OPTIMAL' ? 'jade' : 'gold'} size="sm">
-                    {overview.outcomeClassification}
-                  </Badge>
-                )}
-              </>
-            ) : (
-              <Badge variant={overview.totalHardViolations === 0 ? 'jade' : 'gold'} size="sm">
-                {overview.totalHardViolations === 0 ? 'Healthy Schedule' : 'Review Recommended'}
-              </Badge>
-            )}
+            <Badge variant={overview.totalHardViolations === 0 ? 'jade' : 'gold'} size="sm">
+              {overview.totalHardViolations === 0 ? 'Healthy Schedule' : 'Review Recommended'}
+            </Badge>
+            <Badge variant="neutral" size="sm">
+              Rev {overview.revision}
+            </Badge>
             {overview.isStale && (
               <Badge variant="gold" size="sm">
-                {isAdvancedMode ? 'Stale Snapshot' : 'Needs Refresh'}
+                Needs Refresh
               </Badge>
             )}
           </div>
           <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem', color: 'var(--color-text-tertiary)' }}>
             Summary across {overview.totalClasses} classes, {overview.activeTeachers} active +{' '}
             {overview.reserveTeachers} reserve teachers, and {overview.totalScheduledSlots} scheduled periods
-            {isAdvancedMode && computeMs !== null ? ` • analyzed in ${computeMs.toFixed(1)} ms` : ''}.
+            {computeMs !== null ? ` • analyzed in ${computeMs.toFixed(1)} ms` : ''}.
           </p>
         </div>
 
@@ -337,69 +325,63 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">
-                {isAdvancedMode ? 'Hard & Evaluated Soft Score' : 'Timetable Balance & Conflicts'}
-              </div>
+              <div className="diag-stat-title">Timetable Balance &amp; Conflicts</div>
               <div className="diag-stat-val text-gold">
                 {overview.qualityIndex.toFixed(1)} <span className="insights-kpi-unit">/ 100</span>
               </div>
               <div className="insights-kpi-sub">
-                {isAdvancedMode
-                  ? `Hard violations: ${overview.totalHardViolations} • S1+S2+S4 penalty: ${overview.totalSoftPenalty}`
-                  : `Scheduling conflicts: ${overview.totalHardViolations} • Unassigned requirements: ${overview.unscheduledAllocationCount}`}
+                Conflicts: {overview.totalHardViolations} • Preference penalty: {overview.totalSoftPenalty} (S1, S2, S4)
               </div>
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">
-                {isAdvancedMode ? 'Active Faculty Load & Idle Gaps' : 'Teacher Weekly Load & Waiting Gaps'}
-              </div>
+              <div className="diag-stat-title">Teacher Weekly Load &amp; Waiting Gaps</div>
               <div className="diag-stat-val">
                 {overview.averageTeacherWeeklyLoad.toFixed(1)} <span className="insights-kpi-unit">avg periods</span>
               </div>
               <div className="insights-kpi-sub">
-                {isAdvancedMode
-                  ? `Range: ${overview.minTeacherWeeklyLoad}–${overview.maxTeacherWeeklyLoad} (σ ${overview.teacherLoadStdDev.toFixed(1)}) • Internal idle gaps: ${overview.totalTeacherInternalIdleGaps}`
-                  : `Weekly range: ${overview.minTeacherWeeklyLoad}–${overview.maxTeacherWeeklyLoad} periods • Mid-day waiting gaps: ${overview.totalTeacherInternalIdleGaps}`}
+                Range: {overview.minTeacherWeeklyLoad}–{overview.maxTeacherWeeklyLoad} periods • Mid-day waiting gaps:{' '}
+                {overview.totalTeacherInternalIdleGaps}
               </div>
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">
-                {isAdvancedMode ? 'Solver Execution & Peak Streak' : 'Longest Consecutive Run'}
-              </div>
+              <div className="diag-stat-title">Longest Consecutive Run</div>
               <div className="diag-stat-val">
-                {isAdvancedMode
-                  ? summary.solveTimeSeconds
-                    ? `${summary.solveTimeSeconds.toFixed(2)}s`
-                    : '—'
-                  : `${overview.maxTeacherConsecutiveRunObserved} periods`}
+                {overview.maxTeacherConsecutiveRunObserved} <span className="insights-kpi-unit">periods</span>
               </div>
               <div className="insights-kpi-sub">
-                {isAdvancedMode
-                  ? `Max consecutive run: ${overview.maxTeacherConsecutiveRunObserved} periods (H2) • Edge free: ${overview.totalTeacherEdgeFreePeriods}`
-                  : `Max back-to-back lessons per teacher • Free start/end slots: ${overview.totalTeacherEdgeFreePeriods}`}
+                Max back-to-back lessons per teacher • Start/end free slots: {overview.totalTeacherEdgeFreePeriods}
               </div>
             </div>
           </div>
 
-          {isAdvancedMode && telemetry && (
-            <div className="insights-telemetry-strip">
-              <span>
-                <strong>CP-SAT Phase 1:</strong> {telemetry.phase1Status ?? '—'} (
-                {telemetry.phase1WallTimeSeconds.toFixed(2)}s, {telemetry.phase1Variables} vars)
-              </span>
-              <span>
-                <strong>Phase 2 Optimization:</strong> {telemetry.phase2Status ?? '—'} (
-                {telemetry.phase2WallTimeSeconds.toFixed(2)}s)
-              </span>
-              {telemetry.objectiveValue !== null && (
+          {telemetry && (
+            <details className="swap-existing-warnings">
+              <summary>
+                <Info size={14} />
                 <span>
-                  <strong>Obj / Bound:</strong> {telemetry.objectiveValue} /{' '}
-                  {telemetry.bestObjectiveBound ?? '—'}
+                  Technical Details: Generation Telemetry ({telemetry.outcomeClassification} •{' '}
+                  {summary.solveTimeSeconds ? `${summary.solveTimeSeconds.toFixed(2)}s` : '—'})
                 </span>
-              )}
-            </div>
+              </summary>
+              <div className="insights-telemetry-strip" style={{ marginTop: '0.5rem' }}>
+                <span>
+                  <strong>Phase 1:</strong> {telemetry.phase1Status ?? '—'} (
+                  {telemetry.phase1WallTimeSeconds.toFixed(2)}s, {telemetry.phase1Variables} vars)
+                </span>
+                <span>
+                  <strong>Phase 2 Optimization:</strong> {telemetry.phase2Status ?? '—'} (
+                  {telemetry.phase2WallTimeSeconds.toFixed(2)}s)
+                </span>
+                {telemetry.objectiveValue !== null && (
+                  <span>
+                    <strong>Objective / Bound:</strong> {telemetry.objectiveValue} /{' '}
+                    {telemetry.bestObjectiveBound ?? '—'}
+                  </span>
+                )}
+              </div>
+            </details>
           )}
 
           {/* Plain-Language Takeaways (Explains what the schedule metrics mean & next step) */}
@@ -461,57 +443,52 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
             title={
               <span className="card-title-cluster">
                 <Award size={18} className="text-gold" />
-                <span>
-                  {isAdvancedMode
-                    ? 'Soft Objective Breakdown & Transparency (S1–S6)'
-                    : 'How Scheduling Preferences Performed'}
-                </span>
+                <span>How Scheduling Preferences Performed (S1–S6)</span>
               </span>
             }
-            subtitle={
-              isAdvancedMode
-                ? 'Only implemented objectives (S1, S2, S4) contribute to solver penalty and quality scores; S3, S5, and S6 are explicitly reported as unscored.'
-                : 'Active weekly balance goals shape timetable quality scores; optional goals marked Inactive are paused and not counted.'
-            }
+            subtitle="Only Active supported preferences (S1, S2, S4) contribute to optimization penalty and quality scores; Inactive and Not Evaluated preferences contribute zero."
             accentBorder="gold"
           >
             <div style={{ overflowX: 'auto' }}>
               <table className="diag-violations-table">
                 <thead>
                   <tr>
-                    {isAdvancedMode && <th>ID</th>}
-                    <th>{isAdvancedMode ? 'Objective' : 'Preference'}</th>
-                    <th>Status</th>
-                    <th>{isAdvancedMode ? 'Count / Devs' : 'Occurrences'}</th>
-                    {isAdvancedMode && <th>Penalty Units</th>}
-                    <th>{isAdvancedMode ? 'Methodology & Notes' : 'Explanation'}</th>
+                    <th>ID</th>
+                    <th>Preference</th>
+                    <th>State</th>
+                    <th>Occurrences</th>
+                    <th>Impact Score</th>
+                    <th>Explanation &amp; Methodology</th>
                   </tr>
                 </thead>
                 <tbody>
                   {overview.objectiveBreakdown.map((obj) => {
                     const fmt = formatObjectiveStatusLabel(obj.implementationStatus, obj.status);
                     const isUnimpl = obj.implementationStatus === 'NOT_IMPLEMENTED';
-                    const softCopy = getSoftRuleCopy(obj.id, obj.name, obj.details, experienceMode);
+                    const softCopy = getSoftRuleCopy(obj.id, obj.name, obj.details);
+                    const stateBadgeLabel = isUnimpl
+                      ? 'Not Evaluated'
+                      : obj.status === 'DISABLED'
+                      ? 'Inactive'
+                      : 'Active';
                     return (
                       <tr key={obj.id}>
-                        {isAdvancedMode && (
-                          <td>
-                            <code>{obj.id}</code>
-                          </td>
-                        )}
+                        <td>
+                          <code>{obj.id}</code>
+                        </td>
                         <td>
                           <strong>{softCopy.title}</strong>
                         </td>
                         <td>
                           <Badge variant={fmt.variant} size="sm">
-                            {isAdvancedMode ? fmt.label : isUnimpl ? 'Inactive' : fmt.label === 'IMPLEMENTED' ? 'Active' : fmt.label}
+                            {stateBadgeLabel}
                           </Badge>
                         </td>
-                        <td>{isUnimpl ? '—' : obj.violationCount}</td>
-                        {isAdvancedMode && <td>{isUnimpl ? '— (0)' : obj.penaltyScore}</td>}
+                        <td>{isUnimpl ? '—' : obj.status === 'DISABLED' ? '0' : obj.violationCount}</td>
+                        <td>{isUnimpl ? '— (0)' : obj.penaltyScore}</td>
                         <td style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                          <div>{isAdvancedMode ? obj.details : softCopy.inactiveNote ?? obj.details}</div>
-                          {isAdvancedMode && obj.definitionNote && (
+                          <div>{obj.details}</div>
+                          {obj.definitionNote && (
                             <div style={{ marginTop: '0.15rem', color: 'var(--color-gold)' }}>{obj.definitionNote}</div>
                           )}
                         </td>
@@ -620,20 +597,16 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
               </div>
             </div>
             <div className="diag-stat-card">
-              <div className="diag-stat-title">
-                {isAdvancedMode ? 'Class Soft Objective Penalty' : 'Subject Spread Issues'}
-              </div>
+              <div className="diag-stat-title">Subject Spread Issues</div>
               <div className="diag-stat-val text-gold">
-                {isAdvancedMode
-                  ? activeClassItem.s1PenaltyUnits + activeClassItem.s2PenaltyUnits
-                  : activeClassItem.sameDayRepeatedSubjectInstances}
+                {activeClassItem.sameDayRepeatedSubjectInstances}
               </div>
               <div className="insights-kpi-sub">
-                {isAdvancedMode
-                  ? `S1 clustering: ${activeClassItem.s1PenaltyUnits} • S2 adj-day: ${activeClassItem.s2PenaltyUnits}`
-                  : activeClassItem.sameDayRepeatedSubjectInstances === 0
-                  ? 'Subjects are spread cleanly across days'
-                  : 'Subjects scheduled more than once on some days'}
+                {activeClassItem.sameDayRepeatedSubjectInstances === 0
+                  ? 'Subjects are spread cleanly across days (S1/S2 penalty: 0)'
+                  : `Subjects scheduled multiple times/day • Preference penalty: ${
+                      activeClassItem.s1PenaltyUnits + activeClassItem.s2PenaltyUnits
+                    }`}
               </div>
             </div>
           </div>
@@ -745,12 +718,12 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
               </div>
 
               <div className="diag-stat-card">
-                <div className="diag-stat-title">{isAdvancedMode ? 'Idle Gap Measurement Note' : 'About Teacher Waiting Gaps'}</div>
+                <div className="diag-stat-title">About Teacher Waiting Gaps</div>
                 <div className="insights-kpi-sub" style={{ marginTop: '0.35rem', lineHeight: 1.45 }}>
-                  <strong>{isAdvancedMode ? 'Internal idle gaps' : 'Mid-day waiting gaps'} ({workload.totalInternalIdleGaps})</strong> count ONLY unassigned periods
+                  <strong>Mid-day waiting gaps ({workload.totalInternalIdleGaps})</strong> count ONLY unassigned periods
                   falling strictly between a teacher&apos;s first and last class on a day. Free periods before morning classes,
                   after dismissal, or on off-days are counted separately as{' '}
-                  <strong>{isAdvancedMode ? 'edge free periods' : 'start/end free periods'} ({workload.totalEdgeFreePeriods})</strong>.
+                  <strong>start/end free periods ({workload.totalEdgeFreePeriods})</strong>.
                 </div>
               </div>
 
@@ -786,9 +759,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
               >
                 <option value="load">Sort: Weekly Load (High → Low)</option>
                 <option value="gaps">Sort: Mid-Day Waiting Gaps (High → Low)</option>
-                <option value="penalty">
-                  {isAdvancedMode ? 'Sort: S4 Imbalance Penalty (High → Low)' : 'Sort: Uneven Daily Schedule'}
-                </option>
+                <option value="penalty">Sort: Daily Balance Impact (High → Low)</option>
                 <option value="code">Sort: Teacher Code (A → Z)</option>
               </select>
             </div>
@@ -798,11 +769,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
           </div>
 
           <Card
-            title={
-              isAdvancedMode
-                ? 'Faculty Workload, Continuity (H2), and Internal Idle Gaps'
-                : 'Teacher Weekly Load & Daily Schedule Balance'
-            }
+            title="Teacher Weekly Load &amp; Daily Schedule Balance"
             subtitle="Click any teacher row to inspect daily teaching distribution and free cover periods; click Grid to open their full schedule"
             accentBorder="default"
           >
@@ -814,10 +781,10 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                     <th>Role</th>
                     <th>Weekly Load</th>
                     <th>Min–Max / Day</th>
-                    <th>{isAdvancedMode ? 'Internal Idle Gaps' : 'Waiting Gaps'}</th>
-                    <th>{isAdvancedMode ? 'Edge Free' : 'Start/End Free'}</th>
+                    <th>Waiting Gaps</th>
+                    <th>Start/End Free</th>
                     <th>Max Consec</th>
-                    {isAdvancedMode && <th>S4 Penalty</th>}
+                    <th>Balance Penalty (S4)</th>
                     <th>Action</th>
                   </tr>
                 </thead>
@@ -859,7 +826,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                         </td>
                         <td>{t.edgeFreePeriods}</td>
                         <td>{t.maxConsecutivePeriodsObserved}</td>
-                        {isAdvancedMode && <td>{t.s4Penalty}</td>}
+                        <td>{t.s4Penalty}</td>
                         <td>
                           <Button
                             variant="outline"
@@ -961,7 +928,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                     <th>Sched / Req</th>
                     <th>Pre-Recess vs Post-Recess</th>
                     <th>Same-Day Clusters</th>
-                    <th>{isAdvancedMode ? 'S2 Adj Days' : 'Back-to-Back Days'}</th>
+                    <th>Back-to-Back Days (2p)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1053,11 +1020,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
           {activeSlotAvailability ? (
             <Card
               title={`Available Faculty on ${subDayFilter.charAt(0) + subDayFilter.slice(1).toLowerCase()} • Period ${activeSlotAvailability.period}`}
-              subtitle={
-                isAdvancedMode
-                  ? 'Verified conflict-free under H4 (single class per slot). Check H2 continuous lecture limits before assigning external emergency cover.'
-                  : 'Teachers shown here are free during this period. Check consecutive class limits before assigning an emergency cover class.'
-              }
+              subtitle="Teachers shown here are free during this period (H4 clash-free). Check consecutive period limits (H2) before assigning cover duty."
               accentBorder="jade"
             >
               <div className="insights-sub-chips">

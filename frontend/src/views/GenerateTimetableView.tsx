@@ -25,7 +25,6 @@ import type {
   SolverDiagnosticsReport,
   ScheduleSummaryResponse,
 } from '../api/types';
-import { useExperienceMode } from '../context/experienceModeStore';
 import './generate.css';
 
 export interface GenerateTimetableViewProps {
@@ -41,7 +40,6 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   onNavigateToSetup,
   onNavigateToRules,
 }) => {
-  const { isAdvancedMode } = useExperienceMode();
   const [setupData, setSetupData] = useState<SetupModelResponse | null>(null);
   const [solverStatus, setSolverStatus] = useState<SolverJobStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<SolverDiagnosticsReport | null>(null);
@@ -198,9 +196,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             Generate SIES Academic Timetable
           </h1>
           <p>
-            {isAdvancedMode
-              ? 'Guided 4-step generation workflow: audit school data readiness, review blocking constraints, execute the Google OR-Tools CP-SAT solver, and publish official schedules.'
-              : 'Guided 4-step workflow: check school data, fix any missing information, build conflict-free timetables, and open or print schedules.'}
+            Guided 4-step workflow: verify school data readiness, resolve any blockers, generate conflict-free timetables, and export schedules.
           </p>
         </div>
 
@@ -212,7 +208,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             onClick={loadData}
             isLoading={isLoading}
           >
-            {isAdvancedMode ? 'Re-Audit Model' : 'Recheck Readiness'}
+            Recheck Readiness
           </Button>
 
           {isCompleted && onNavigateToStudio && (
@@ -246,7 +242,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
 
         <div className={`generate-step-node ${currentStep === 3 ? 'is-active' : isCompleted ? 'is-complete' : ''}`}>
           <div className="generate-step-node__num">3</div>
-          <span>{isAdvancedMode ? 'CP-SAT Solver Optimization' : 'Create Timetable'}</span>
+          <span>Generate Timetable</span>
         </div>
 
         <div className="generate-step-divider" />
@@ -352,9 +348,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
               </Badge>
             </div>
             <div className="readiness-audit-card__desc">
-              {isAdvancedMode
-                ? 'Instructional slots, duration axioms, and day-specific recess protection.'
-                : 'Daily school timings, period lengths, and recess break schedule.'}
+              Daily school timings, period lengths, and recess break placement.
             </div>
             <div className="readiness-audit-card__items">
               <div className="readiness-audit-card__item">
@@ -378,18 +372,16 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
               <Badge variant="jade" size="sm">ACTIVE</Badge>
             </div>
             <div className="readiness-audit-card__desc">
-              {isAdvancedMode
-                ? 'Mandatory invariants locked; optimization objectives configured.'
-                : 'Mandatory school rules active and daily balance preferences ready.'}
+              Mandatory school scheduling rules are active and evaluated balance preferences are configured.
             </div>
             <div className="readiness-audit-card__items">
               <div className="readiness-audit-card__item">
-                <span>{isAdvancedMode ? 'Mandatory Invariants' : 'Mandatory School Rules'}</span>
-                <strong>{isAdvancedMode ? 'H3, H4, H9 Locked' : 'Protected & Active'}</strong>
+                <span>Mandatory School Rules</span>
+                <strong>Protected &amp; Enforced (H1–H10)</strong>
               </div>
               <div className="readiness-audit-card__item">
-                <span>{isAdvancedMode ? 'Evaluated Soft Objectives' : 'Balance Preferences'}</span>
-                <strong>{isAdvancedMode ? 'S1, S2, S4 Active (S3/5/6 Unscored)' : '3 Active Preferences'}</strong>
+                <span>Scheduling Preferences</span>
+                <strong>Evaluated Goals Ready (S1, S2, S4)</strong>
               </div>
             </div>
           </div>
@@ -408,9 +400,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                 {errors.length} Critical Issue(s) Preventing Timetable Generation
               </strong>
               <p style={{ margin: '0.15rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
-                {isAdvancedMode
-                  ? 'The solver cannot compute a mathematically sound timetable while these capacity or structural defects exist. Click below to resolve each issue directly.'
-                  : 'Please resolve the items below so the timetable can be created without missing periods or teacher clashes.'}
+                Please resolve the items below so the timetable generation engine can build a conflict-free schedule with zero missing classes.
               </p>
             </div>
           </div>
@@ -493,12 +483,10 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <h2 style={{ margin: 0, fontSize: 'var(--text-lg)', fontWeight: 700, color: 'var(--color-text-primary)' }}>
-              {isAdvancedMode ? 'Google OR-Tools CP-SAT Scheduling Engine' : 'Automatic Timetable Builder'}
+              Timetable Generation Engine
             </h2>
             <p style={{ margin: '0.25rem 0 0', fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
-              {isAdvancedMode
-                ? 'Computes optimal zero-conflict lecture slots satisfying all 10 hard constraints and optimizing soft preferences.'
-                : 'Builds conflict-free weekly schedules for every class and teacher while honoring all mandatory school rules.'}
+              Builds conflict-free weekly schedules for every class and teacher while obeying mandatory school rules and optimizing active preferences.
             </p>
           </div>
 
@@ -512,7 +500,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                   isLoading={true}
                   disabled
                 >
-                  {isAdvancedMode ? `Solving (${solverStatus?.percent ?? 0}%)` : `Building (${solverStatus?.percent ?? 0}%)`}
+                  Generating ({solverStatus?.percent ?? 0}%)
                 </Button>
                 <Button
                   variant="danger"
@@ -520,7 +508,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                   leftIcon={<Square size={16} />}
                   onClick={handleCancelGenerate}
                 >
-                  {isAdvancedMode ? 'Halt Solver' : 'Stop'}
+                  Stop Generation
                 </Button>
               </div>
             ) : (
@@ -560,14 +548,10 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
 
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
               <span>
-                {isAdvancedMode
-                  ? 'Phase: Exact constraint propagation & branch-and-bound search'
-                  : 'Checking teacher availability, lab capacity, and daily rules...'}
+                Checking teacher availability, lab capacity, and mandatory daily rules...
               </span>
               <span>
-                {isAdvancedMode
-                  ? 'Target: Satisfy H1–H10 & optimize evaluated S1, S2, S4'
-                  : 'Goal: Zero clashes and balanced weekly periods'}
+                Goal: Zero conflicts and well-balanced weekly schedules
               </span>
             </div>
           </div>
@@ -596,11 +580,9 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                     {diagnostics?.summaryTitle ||
                       (lastRunCancelled ? 'Timetable Generation Cancelled' : 'Could Not Create Timetable')}
                   </strong>
-                  {isAdvancedMode && (
-                    <Badge variant={lastRunCancelled ? 'gold' : 'terracotta'} size="sm">
-                      {diagnostics?.outcomeClassification || solverStatus?.outcomeClassification || solverStatus?.status}
-                    </Badge>
-                  )}
+                  <Badge variant={lastRunCancelled ? 'gold' : 'terracotta'} size="sm">
+                    {diagnostics?.outcomeClassification || solverStatus?.outcomeClassification || solverStatus?.status}
+                  </Badge>
                 </div>
                 <p style={{ margin: '0.25rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
                   {diagnostics?.summaryExplanation ||
@@ -624,7 +606,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
               )}
               {onNavigateToRules && (
                 <Button variant="secondary" size="sm" onClick={() => onNavigateToRules('hard')}>
-                  {isAdvancedMode ? 'Review Rules (H1–H10)' : 'Review School Rules'}
+                  Review School Rules
                 </Button>
               )}
             </div>
@@ -761,17 +743,12 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                   </strong>
                   {(scheduleSummary?.outcomeClassification || diagnostics?.outcomeClassification) && (
                     <Badge variant="jade" size="sm">
-                      {isAdvancedMode
-                        ? scheduleSummary?.outcomeClassification || diagnostics?.outcomeClassification
-                        : 'Conflict-Free & Ready'}
+                      Conflict-Free &amp; Ready
                     </Badge>
                   )}
                 </div>
                 <p style={{ margin: '0.15rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
-                  {isAdvancedMode
-                    ? diagnostics?.summaryExplanation ||
-                      'The CP-SAT solver has generated a complete, conflict-free schedule compliant with all active constraints.'
-                    : 'Your complete school timetable is ready with zero scheduling conflicts. Open Timetable Studio to inspect, adjust, or export.'}
+                  Your complete school timetable is ready with zero scheduling conflicts. Open Timetable Studio to inspect, adjust, or export.
                 </p>
               </div>
             </div>
@@ -825,9 +802,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             </div>
 
             <div className="results-kpi-card">
-              <span className="results-kpi-card__label">
-                {isAdvancedMode ? 'Hard Constraint Violations' : 'Scheduling Conflicts'}
-              </span>
+              <span className="results-kpi-card__label">Scheduling Conflicts</span>
               <div
                 className="results-kpi-card__val"
                 style={{ color: (scheduleSummary?.totalHardViolations ?? 0) === 0 ? 'var(--color-jade)' : 'var(--color-terracotta)' }}
@@ -836,24 +811,18 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
                 {(scheduleSummary?.totalHardViolations ?? 0) === 0
-                  ? isAdvancedMode
-                    ? 'Verified H1–H10 conflict-free'
-                    : 'All mandatory rules satisfied'
+                  ? 'All mandatory school rules (H1–H10) passed'
                   : 'Inspect conflicts in Timetable Studio'}
               </span>
             </div>
 
             <div className="results-kpi-card">
-              <span className="results-kpi-card__label">
-                {isAdvancedMode ? 'Evaluated Quality Index' : 'Schedule Balance Score'}
-              </span>
+              <span className="results-kpi-card__label">Timetable Balance Score</span>
               <div className="results-kpi-card__val" style={{ color: 'var(--color-gold)' }}>
                 {typeof scheduleSummary?.qualityIndex === 'number' ? `${scheduleSummary.qualityIndex.toFixed(1)} / 100` : '—'}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                {isAdvancedMode
-                  ? `Soft penalty: ${scheduleSummary?.totalSoftPenalty ?? 0} (S1, S2, S4)`
-                  : 'Reflects weekly subject & teacher balance'}
+                Preference impact: {scheduleSummary?.totalSoftPenalty ?? 0} penalty units (S1, S2, S4)
               </span>
             </div>
 
@@ -863,7 +832,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                 {typeof scheduleSummary?.solveTimeSeconds === 'number' ? `${scheduleSummary.solveTimeSeconds.toFixed(2)}s` : '—'}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                {isAdvancedMode ? 'Two-phase OR-Tools CP-SAT' : 'Automatic full-school build'}
+                Two-phase full-school generation
               </span>
             </div>
           </div>

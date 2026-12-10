@@ -562,7 +562,28 @@ public class TimetableHttpServer {
                             ));
                             return;
                         }
-                        result = TimetableService.generate(detection, listener);
+                        SchoolConfig wsConfig;
+                        try {
+                            wsConfig = SchoolConfig.load("config/school-config.yaml");
+                        } catch (Exception ignored) {
+                            wsConfig = activeModel.buildSchoolConfig();
+                        }
+                        // Overlay current in-memory constraint settings so workspace solves honor UI/API rule changes
+                        SchoolConfig activeCfg = activeModel.buildSchoolConfig();
+                        for (int h = 1; h <= 10; h++) {
+                            String hid = "H" + h;
+                            wsConfig.setHardConstraintEnabled(hid, activeCfg.isHardConstraintEnabled(hid));
+                        }
+                        wsConfig.setH2MaxContinuousLectures(activeCfg.getH2MaxContinuousLectures());
+                        wsConfig.setH5MaxConcurrentLabClasses(activeCfg.getH5MaxConcurrentLabClasses());
+                        wsConfig.setH6ProhibitedPeriod(activeCfg.getH6ProhibitedPeriod());
+                        wsConfig.setH8MaxActivityPeriodsPerDay(activeCfg.getH8MaxActivityPeriodsPerDay());
+                        for (int s = 1; s <= 6; s++) {
+                            String sid = "S" + s;
+                            wsConfig.setSoftConstraintEnabled(sid, activeCfg.isSoftConstraintEnabled(sid));
+                            wsConfig.setSoftConstraintWeight(sid, activeCfg.getWeight(sid, 0));
+                        }
+                        result = TimetableService.generate(detection, wsConfig, listener);
                     } else {
                         // Solve authoritative active configured model (preserves manual setup edits)
                         result = TimetableService.generate(activeModel, listener);
@@ -1705,19 +1726,19 @@ public class TimetableHttpServer {
 
     private void addSoftConstraintInfo(Map<String, Object> target, String id, String name, String desc,
                                        boolean enabled, int weight, int defaultWeight) {
-        Map<String, Object> info = new LinkedHashMap<>();
-        info.put("id", id);
-        info.put("name", name);
-        info.put("description", desc);
-        info.put("enabled", enabled);
-        info.put("weight", weight);
-        info.put("defaultWeight", defaultWeight);
-
         boolean implementedInSolver = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
         boolean activeInSolver = implementedInSolver && enabled && weight > 0;
         String implStatus = !implementedInSolver
                 ? "NOT_IMPLEMENTED"
                 : (activeInSolver ? "IMPLEMENTED_AND_EVALUATED" : "DISABLED");
+
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("id", id);
+        info.put("name", name);
+        info.put("description", desc);
+        info.put("enabled", implementedInSolver && enabled);
+        info.put("weight", implementedInSolver ? weight : 0);
+        info.put("defaultWeight", defaultWeight);
         info.put("implementationStatus", implStatus);
         info.put("activeInSolver", activeInSolver);
 
@@ -1801,12 +1822,29 @@ public class TimetableHttpServer {
         if (scObj instanceof Map<?, ?> scMap) {
             for (Map.Entry<?, ?> e : scMap.entrySet()) {
                 String id = e.getKey().toString().trim().toUpperCase();
+                boolean implemented = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
+                if (!implemented) {
+                    // Unevaluated placeholders (S3, S5, S6) cannot be activated until formally reconciled and implemented
+                    model.setSoftConstraintEnabled(id, false);
+                    model.setSoftConstraintWeight(id, 0);
+                    continue;
+                }
                 if (e.getValue() instanceof Map<?, ?> em) {
-                    if (em.containsKey("enabled")) {
-                        model.setSoftConstraintEnabled(id, Boolean.parseBoolean(em.get("enabled").toString()));
+                    boolean hasEnabled = em.containsKey("enabled");
+                    boolean hasWeight = em.containsKey("weight");
+                    if (hasWeight) {
+                        int w = ((Number) em.get("weight")).intValue();
+                        model.setSoftConstraintWeight(id, w);
+                        if (w == 0) {
+                            model.setSoftConstraintEnabled(id, false);
+                        } else if (!hasEnabled) {
+                            model.setSoftConstraintEnabled(id, true);
+                        }
                     }
-                    if (em.containsKey("weight")) {
-                        model.setSoftConstraintWeight(id, ((Number) em.get("weight")).intValue());
+                    if (hasEnabled) {
+                        boolean reqEnabled = Boolean.parseBoolean(em.get("enabled").toString());
+                        int curWeight = hasWeight ? ((Number) em.get("weight")).intValue() : model.getSoftConstraintWeight(id, 50);
+                        model.setSoftConstraintEnabled(id, reqEnabled && curWeight > 0);
                     }
                 } else if (e.getValue() instanceof Boolean b) {
                     model.setSoftConstraintEnabled(id, b);
@@ -1814,14 +1852,18 @@ public class TimetableHttpServer {
             }
         }
 
-        // Backward-compatible weights
+        // Backward-compatible weights map (supported S1/S2/S4; rejects negative or >500 weights)
         if (cMap.containsKey("weights") && cMap.get("weights") instanceof Map<?, ?> wMap) {
             for (Map.Entry<?, ?> e : wMap.entrySet()) {
-                try {
-                    String id = e.getKey().toString().trim().toUpperCase();
-                    int w = ((Number) e.getValue()).intValue();
-                    model.setSoftConstraintWeight(id, w);
-                } catch (Exception ignored) {}
+                String id = e.getKey().toString().trim().toUpperCase();
+                if (!"S1".equals(id) && !"S2".equals(id) && !"S4".equals(id)) {
+                    model.setSoftConstraintEnabled(id, false);
+                    model.setSoftConstraintWeight(id, 0);
+                    continue;
+                }
+                int w = ((Number) e.getValue()).intValue();
+                model.setSoftConstraintWeight(id, w);
+                model.setSoftConstraintEnabled(id, w > 0);
             }
         }
     }

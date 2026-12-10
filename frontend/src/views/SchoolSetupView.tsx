@@ -34,8 +34,17 @@ import type {
 } from '../api/types';
 import { computeDayBellTimeline } from '../utils/studioUtils';
 import { DEFAULT_CONSTRAINTS } from '../utils/constraintDefaults';
-import { useExperienceMode } from '../context/experienceModeStore';
 import { getHardRuleCopy, getSoftRuleCopy } from '../utils/plainLanguage';
+import {
+  applySoftWeightUpdate,
+  countActiveSoftObjectives,
+  isImplementedSoftObjective,
+  mergeServerConstraints,
+  resetConstraintsToDefaults,
+  resolveSoftObjectiveState,
+  sumActiveSoftWeights,
+  toggleSoftConstraintUpdate,
+} from '../utils/softObjectiveState';
 import './setup.css';
 
 export interface SchoolSetupViewProps {
@@ -57,7 +66,6 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   activeTab: controlledTab,
   onTabChange,
 }) => {
-  const { mode: experienceMode, isAdvancedMode } = useExperienceMode();
   const [internalTab, setInternalTab] = useState<SetupTab>('structure');
   const activeTab = controlledTab ?? internalTab;
 
@@ -167,17 +175,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setFeedbackMsg(null);
     try {
       const res = await client.getSetupModel();
-      const serverConstraints = res.model.constraints;
-      const mergedConstraints: ConstraintsSetupDto = {
-        hardConstraints: {
-          ...DEFAULT_CONSTRAINTS.hardConstraints,
-          ...(serverConstraints?.hardConstraints || {}),
-        },
-        softConstraints: {
-          ...DEFAULT_CONSTRAINTS.softConstraints,
-          ...(serverConstraints?.softConstraints || {}),
-        },
-      };
+      const mergedConstraints = mergeServerConstraints(res.model.constraints);
       setModel({
         ...res.model,
         constraints: mergedConstraints,
@@ -289,17 +287,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
         },
       };
       const res = await client.updateSetupModel(modelToSave);
-      const serverConstraints = res.model.constraints;
-      const mergedConstraints: ConstraintsSetupDto = {
-        hardConstraints: {
-          ...DEFAULT_CONSTRAINTS.hardConstraints,
-          ...(serverConstraints?.hardConstraints || {}),
-        },
-        softConstraints: {
-          ...DEFAULT_CONSTRAINTS.softConstraints,
-          ...(serverConstraints?.softConstraints || {}),
-        },
-      };
+      const mergedConstraints = mergeServerConstraints(res.model.constraints);
       setModel({
         ...res.model,
         constraints: mergedConstraints,
@@ -337,17 +325,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setFeedbackMsg(null);
     try {
       const res = await client.resetSetupModel();
-      const serverConstraints = res.model.constraints;
-      const mergedConstraints: ConstraintsSetupDto = {
-        hardConstraints: {
-          ...DEFAULT_CONSTRAINTS.hardConstraints,
-          ...(serverConstraints?.hardConstraints || {}),
-        },
-        softConstraints: {
-          ...DEFAULT_CONSTRAINTS.softConstraints,
-          ...(serverConstraints?.softConstraints || {}),
-        },
-      };
+      const mergedConstraints = mergeServerConstraints(res.model.constraints);
       setModel({
         ...res.model,
         constraints: mergedConstraints,
@@ -371,16 +349,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   // -----------------------------------------------------------------------
   const currentConstraints = useMemo<ConstraintsSetupDto>(() => {
     if (!model || !model.constraints) return DEFAULT_CONSTRAINTS;
-    return {
-      hardConstraints: {
-        ...DEFAULT_CONSTRAINTS.hardConstraints,
-        ...model.constraints.hardConstraints,
-      },
-      softConstraints: {
-        ...DEFAULT_CONSTRAINTS.softConstraints,
-        ...model.constraints.softConstraints,
-      },
-    };
+    return mergeServerConstraints(model.constraints);
   }, [model]);
 
   const handleToggleHardConstraint = (id: string) => {
@@ -429,18 +398,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
 
   const handleToggleSoftConstraint = (id: string) => {
     if (isSaving || !model) return;
-    const target = currentConstraints.softConstraints[id];
-    if (!target) return;
-    const updatedConstraints: ConstraintsSetupDto = {
-      ...currentConstraints,
-      softConstraints: {
-        ...currentConstraints.softConstraints,
-        [id]: {
-          ...target,
-          enabled: !target.enabled,
-        },
-      },
-    };
+    const updatedConstraints = toggleSoftConstraintUpdate(currentConstraints, id);
+    if (!updatedConstraints) return;
     setModel({
       ...model,
       constraints: updatedConstraints,
@@ -451,20 +410,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
 
   const handleSoftWeightChange = (id: string, weight: number) => {
     if (isSaving || !model) return;
-    const target = currentConstraints.softConstraints[id];
-    if (!target) return;
-    const clampedWeight = Math.max(0, Math.min(500, Math.round(weight)));
-    const updatedConstraints: ConstraintsSetupDto = {
-      ...currentConstraints,
-      softConstraints: {
-        ...currentConstraints.softConstraints,
-        [id]: {
-          ...target,
-          weight: clampedWeight,
-          enabled: clampedWeight > 0 ? target.enabled : false,
-        },
-      },
-    };
+    const updatedConstraints = applySoftWeightUpdate(currentConstraints, id, weight);
+    if (!updatedConstraints) return;
     setModel({
       ...model,
       constraints: updatedConstraints,
@@ -478,13 +425,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     if (!window.confirm('Reset all hard and soft constraints to official SIES APJ School default settings?')) {
       return;
     }
+    const resetConstraints = resetConstraintsToDefaults();
     setModel({
       ...model,
-      constraints: JSON.parse(JSON.stringify(DEFAULT_CONSTRAINTS)),
+      constraints: resetConstraints,
     });
-    setIsDirty(true);
+    setIsDirty(false);
+    queueConstraintSync(resetConstraints);
     setFeedbackMsg({
-      text: 'Constraints reset to official SIES APJ School defaults. Click "Save Configuration" to persist.',
+      text: 'Constraints reset to official SIES APJ School defaults and synced with the timetable engine.',
       type: 'success',
     });
   };
@@ -1224,18 +1173,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   };
 
   const hardList = useMemo(() => Object.values(currentConstraints.hardConstraints), [currentConstraints]);
-  const softList = useMemo(() => Object.values(currentConstraints.softConstraints), [currentConstraints]);
   const activeHardCount = useMemo(() => hardList.filter((c) => c.enabled).length, [hardList]);
   const mandatoryCount = useMemo(() => hardList.filter((c) => c.mandatory).length, [hardList]);
-  const isImplementedSoft = (c: { id: string; implementationStatus?: string }) =>
-    c.implementationStatus !== 'NOT_IMPLEMENTED' && c.id !== 'S3' && c.id !== 'S5' && c.id !== 'S6';
   const activeSoftCount = useMemo(
-    () => softList.filter((c) => isImplementedSoft(c) && c.enabled && c.weight > 0).length,
-    [softList]
+    () => countActiveSoftObjectives(currentConstraints),
+    [currentConstraints]
   );
   const totalSoftWeight = useMemo(
-    () => softList.reduce((acc, c) => acc + (isImplementedSoft(c) && c.enabled ? c.weight : 0), 0),
-    [softList]
+    () => sumActiveSoftWeights(currentConstraints),
+    [currentConstraints]
   );
 
   if (isLoading || !model) {
@@ -2683,7 +2629,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
 
             {/* School Rules Summary */}
             <h3 style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', margin: '1rem 0 0.5rem' }}>
-              {isAdvancedMode ? 'Hard Constraint Axioms Enforced (H1–H10)' : 'Automatic School Scheduling Rules Enforced'}
+              Mandatory School Scheduling Rules Enforced (H1–H10)
             </h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
               <div style={{ padding: '0.75rem 1rem', backgroundColor: 'var(--bg-canvas)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border)' }}>
@@ -2821,7 +2767,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
           {/* Summary Banner */}
           <div className="constraints-summary-banner">
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">{isAdvancedMode ? 'Hard Rules' : 'Mandatory Rules'}</span>
+              <span className="constraint-stat-box__label">Mandatory Rules</span>
               <div className="constraint-stat-box__val">
                 {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 10 Active</span>
               </div>
@@ -2831,22 +2777,22 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             </div>
 
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">{isAdvancedMode ? 'Mandatory Invariants' : 'Locked Core Rules'}</span>
+              <span className="constraint-stat-box__label">Locked Integrity Rules</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-jade)' }}>
                 {mandatoryCount} <span style={{ fontSize: 'var(--text-sm)' }}>Locked</span>
               </div>
               <span className="constraint-stat-box__sub">
-                {isAdvancedMode ? 'H3, H4, H9 strictly enforced' : 'No teacher clashes or missing classes'}
+                No teacher clashes or missing classes (H3, H4, H9)
               </span>
             </div>
 
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">{isAdvancedMode ? 'Soft Objectives' : 'Scheduling Preferences'}</span>
+              <span className="constraint-stat-box__label">Scheduling Preferences</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-brand)' }}>
-                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ {isAdvancedMode ? '6 Active' : '3 Active'}</span>
+                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 3 Supported Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                {isAdvancedMode ? `Total Priority Weight: ${totalSoftWeight}` : 'Used to keep daily schedules balanced'}
+                Total weight: {totalSoftWeight} (S3, S5, S6 Not Evaluated)
               </span>
             </div>
 
@@ -2859,7 +2805,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   onClick={() => handleSelectTab('review')}
                   rightIcon={<ArrowRight size={14} />}
                 >
-                  {isAdvancedMode ? 'Pre-flight Audit' : 'Review & Finish Setup'}
+                  Review &amp; Finish Setup
                 </Button>
               </div>
             </div>
@@ -2871,12 +2817,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div className="constraints-section__title-group">
                 <h3>
                   <Shield size={18} className="text-jade" />{' '}
-                  {isAdvancedMode ? 'Hard Constraints (Operational Rules)' : 'Mandatory School Rules'}
+                  Mandatory School Rules (H1–H10)
                 </h3>
                 <p>
-                  {isAdvancedMode
-                    ? 'Rules that must be satisfied for a mathematically valid, conflict-free timetable. Mandatory rules (H3, H4, H9) cannot be disabled.'
-                    : 'Rules the timetable must obey so every class and teacher schedule works cleanly without clashes.'}
+                  Rules the timetable must satisfy so every class and teacher schedule works cleanly without clashes. Core rules (H3, H4, H9) cannot be disabled.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -2892,7 +2836,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
                 const isEnabled = isMandatory ? true : Boolean(c.enabled);
-                const copy = getHardRuleCopy(id, c.name, c.description, experienceMode);
+                const copy = getHardRuleCopy(id, c.name, c.description);
 
                 return (
                   <div
@@ -2902,7 +2846,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                     <div>
                       <div className="constraint-card__header">
                         <div className="constraint-card__title-row">
-                          {isAdvancedMode && <span className="constraint-id-badge">{c.id}</span>}
+                          <span className="constraint-id-badge">{c.id}</span>
                           <h4 className="constraint-card__name">{copy.title}</h4>
                         </div>
                         {isMandatory ? (
@@ -3023,19 +2967,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div className="constraints-section__title-group">
                 <h3>
                   <SlidersHorizontal size={18} className="text-brand" />{' '}
-                  {isAdvancedMode ? 'Soft Constraints (Optimization Objectives)' : 'Scheduling Preferences'}
+                  Scheduling Preferences (S1–S6)
                 </h3>
                 <p>
-                  {isAdvancedMode
-                    ? 'Preferences that the CP-SAT solver attempts to maximize or minimize. Higher weights assign higher priority to satisfying the objective.'
-                    : 'Goals the scheduler tries to satisfy for a healthier school week. Higher priority puts greater focus on that preference.'}
+                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Only Active preferences (S1, S2, S4) affect scheduling and quality scoring.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Badge variant={activeSoftCount > 0 ? 'gold' : 'neutral'} size="sm">
-                  {isAdvancedMode
-                    ? `${activeSoftCount} / 3 Implemented Active (S3/5/6 Unscored)`
-                    : `${activeSoftCount} of 3 Active`}
+                <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="sm">
+                  {activeSoftCount} of 3 Supported Active
                 </Badge>
               </div>
             </div>
@@ -3044,9 +2984,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               {['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((id) => {
                 const c = currentConstraints.softConstraints[id];
                 if (!c) return null;
-                const implemented = isImplementedSoft(c);
-                const isEnabled = implemented && Boolean(c.enabled && c.weight > 0);
-                const softCopy = getSoftRuleCopy(id, c.name, c.description, experienceMode);
+                const implemented = isImplementedSoftObjective(c);
+                const objState = resolveSoftObjectiveState(c);
+                const isEnabled = objState === 'ACTIVE';
+                const softCopy = getSoftRuleCopy(id, c.name, c.description);
 
                 return (
                   <div
@@ -3056,12 +2997,34 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                     <div>
                       <div className="constraint-card__header">
                         <div className="constraint-card__title-row">
-                          {isAdvancedMode && <span className="constraint-id-badge is-soft">{c.id}</span>}
+                          <span className="constraint-id-badge is-soft">{c.id}</span>
                           <h4 className="constraint-card__name">{softCopy.title}</h4>
+                          <Badge
+                            variant={
+                              objState === 'ACTIVE'
+                                ? 'jade'
+                                : objState === 'INACTIVE'
+                                ? 'neutral'
+                                : 'gold'
+                            }
+                            size="sm"
+                          >
+                            {objState === 'ACTIVE'
+                              ? 'Active'
+                              : objState === 'INACTIVE'
+                              ? 'Inactive'
+                              : 'Not Evaluated'}
+                          </Badge>
                         </div>
                         <label
                           className="sies-toggle-label"
-                          title={!implemented ? 'Inactive: not used in current automatic scoring' : isEnabled ? 'Turn off preference' : 'Turn on preference'}
+                          title={
+                            !implemented
+                              ? 'Not Evaluated: unavailable due to unresolved specification conflict'
+                              : isEnabled
+                              ? 'Turn preference off (Inactive)'
+                              : 'Turn preference on (Active)'
+                          }
                         >
                           <input
                             type="checkbox"
@@ -3076,29 +3039,22 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       <p className="constraint-card__desc">{softCopy.description}</p>
                       {!implemented && (
                         <p style={{ margin: '0.35rem 0 0', fontSize: '0.73rem', color: 'var(--color-gold)', lineHeight: 1.4 }}>
-                          {isAdvancedMode ? (
-                            <>
-                              <strong>Not Evaluated:</strong> {c.specConflictNote ?? 'Not implemented in CP-SAT or scored by validator.'}
-                            </>
-                          ) : (
-                            <>
-                              <strong>Inactive Preference:</strong> {softCopy.inactiveNote}
-                            </>
-                          )}
+                          <strong>Not Evaluated (0 Influence):</strong>{' '}
+                          {c.specConflictNote ?? softCopy.inactiveNote ?? 'Not implemented in CP-SAT or scored by validator.'}
                         </p>
                       )}
                     </div>
 
                     <div className="constraint-card__params">
                       <div className="constraint-param-row">
-                        <label>{isAdvancedMode ? 'Optimization Weight:' : 'Priority Level:'}</label>
+                        <label>Priority Weight:</label>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                           <input
                             type="number"
                             min={0}
                             max={500}
                             step={5}
-                            value={c.weight}
+                            value={implemented ? c.weight : 0}
                             disabled={!implemented}
                             onChange={(e) =>
                               implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
@@ -3106,7 +3062,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                             className="constraint-param-input"
                           />
                           <span className="constraint-weight-val">
-                            {!implemented ? (isAdvancedMode ? 'Unscored' : 'Inactive') : c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
+                            {!implemented
+                              ? 'N/A'
+                              : !isEnabled
+                              ? 'Off'
+                              : c.weight >= 100
+                              ? 'High'
+                              : c.weight >= 50
+                              ? 'Med'
+                              : 'Low'}
                           </span>
                         </div>
                       </div>
@@ -3117,7 +3081,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                           min={0}
                           max={300}
                           step={5}
-                          value={c.weight}
+                          value={implemented ? c.weight : 0}
                           disabled={!implemented}
                           onChange={(e) =>
                             implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
@@ -3126,15 +3090,13 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       </div>
 
                       <span style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', display: 'flex', justifyContent: 'space-between' }}>
-                        <span>{isAdvancedMode ? `SIES Default: ${c.defaultWeight}` : `School Default: ${c.defaultWeight}`}</span>
+                        <span>{implemented ? `School Default: ${c.defaultWeight}` : 'Priority Controls Locked'}</span>
                         <span>
                           {!implemented
-                            ? isAdvancedMode
-                              ? 'Not Implemented in Solver'
-                              : 'Inactive (Not Scored)'
+                            ? 'Not Evaluated (No Effect)'
                             : isEnabled
                             ? 'Active'
-                            : 'Off'}
+                            : 'Inactive'}
                         </span>
                       </span>
                     </div>
