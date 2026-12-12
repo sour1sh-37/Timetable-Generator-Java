@@ -242,6 +242,41 @@ public class CpSatTimetableSolver {
             }
             System.out.printf("  ✓ [Phase 1] Feasible baseline found in %.3f seconds (build: %.3fs).\n", satDuration, build1Seconds);
 
+            if (cancelFlag.get() || Thread.currentThread().isInterrupted()) {
+                double totalFailDuration = (System.currentTimeMillis() - tStart) / 1000.0;
+                SolverProfiling cancelProfiling = new SolverProfiling(
+                        build1Seconds, satDuration, 0.0, 0.0, totalFailDuration, currentMemoryMb(),
+                        varCount, phase1Constraints, satStatus, null
+                );
+                SolverTelemetry cancelTelemetry = new SolverTelemetry(
+                        "CANCELLED",
+                        satStatus.name(),
+                        null,
+                        satWallTime,
+                        0.0,
+                        totalFailDuration,
+                        phase1TotalVars,
+                        phase1Constraints,
+                        0L,
+                        0L,
+                        satConflicts,
+                        satBranches,
+                        0L,
+                        0L,
+                        null,
+                        null,
+                        null,
+                        null
+                );
+                throw new SolverFailedException(
+                        "Timetable generation was cancelled by user.",
+                        "CANCELLED",
+                        satStatus,
+                        cancelProfiling,
+                        cancelTelemetry
+                );
+            }
+
             // =============================================================
             // PHASE 2: Optimization with Soft Constraints & Warm Start Hints
             // =============================================================
@@ -282,6 +317,9 @@ public class CpSatTimetableSolver {
             optSolver.getParameters().setRandomSeed(config.getRandomSeed());
 
             activeSolverInstance = optSolver;
+            if (cancelFlag.get() || Thread.currentThread().isInterrupted()) {
+                optSolver.stopSearch();
+            }
             long tOptStart = System.currentTimeMillis();
             CpSolverStatus optStatus;
             try {

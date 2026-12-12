@@ -67,12 +67,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [accentSuccessMsg, setAccentSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const timer = setTimeout(() => {
       setAccentColor(getStoredAccentColor());
       setDisplayMode(getStoredDisplayMode());
+      setUrlInput(currentBaseUrl);
       setAccentSuccessMsg(null);
-    }
-  }, [isOpen]);
+      setShutdownConfirmed(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isOpen, currentBaseUrl]);
 
   const isOnline = Boolean(health && health.status === 'UP');
 

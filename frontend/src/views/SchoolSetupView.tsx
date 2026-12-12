@@ -150,8 +150,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
         nextSnapshotRef.current = null;
         try {
           await client.updateConstraints(toSend);
+          setFeedbackMsg((prev) => (prev?.type === 'error' ? null : prev));
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.warn('Auto-sync of constraints failed:', err);
+          setIsDirty(true);
+          setFeedbackMsg({
+            text: `Could not sync rule change to the scheduling service (${msg}). Click Save & Validate Configuration to retry.`,
+            type: 'error',
+          });
         }
       }
       isSyncingRef.current = false;
@@ -169,7 +176,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     }
   };
 
-  // Load Model from Server
+  // Load Model from Server (intentionally excludes allocClassFilter so changing the filter dropdown never resets unsaved edits)
   const loadSetupModel = useCallback(async () => {
     setIsLoading(true);
     setFeedbackMsg(null);
@@ -182,8 +189,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       });
       setValidation(res.validation);
       setIsDirty(false);
-      if (res.model.classes.length > 0 && !allocClassFilter) {
-        setAllocClassFilter(res.model.classes[0]);
+      if (res.model.classes.length > 0) {
+        setAllocClassFilter((prev) => prev || res.model.classes[0]);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -191,7 +198,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [client, allocClassFilter]);
+  }, [client]);
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect

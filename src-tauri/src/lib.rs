@@ -555,9 +555,10 @@ pub fn run() {
             // 6. Manage state
             app.manage(app_state);
 
-            // 7. Inject backend URL into main webview window
+            // 7. Inject actual bound backend URL into main webview window (handles fallback port if 8080 was busy)
+            let actual_port = *app.state::<AppState>().bound_port.lock().unwrap();
             if let Some(main_window) = app.get_webview_window("main") {
-                let init_js = format!("window.__SIES_BACKEND_URL__ = 'http://127.0.0.1:{port}';");
+                let init_js = format!("window.__SIES_BACKEND_URL__ = 'http://127.0.0.1:{actual_port}';");
                 let _ = main_window.eval(&init_js);
             }
 

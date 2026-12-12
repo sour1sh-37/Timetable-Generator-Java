@@ -25,33 +25,34 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       and strong preservation preferences.</li>
  * </ol>
  *
- * <p><b>Documented Objective Hierarchy & Penalty Scaling (strict radix over baseline soft weights S1=100, S2=80, S4=40):</b>
+ * <p><b>Documented Objective Hierarchy & Penalty Scaling (strict radix over configured soft weights S1, S2, S4 in 1..500):</b>
  * <ul>
  *   <li>Priority 1 — Hard Constraints H1–H10 & {@code HARD_LOCK}: Enforced as strict solver feasibility constraints.</li>
  *   <li>Priority 2/3 — Protection & Minimal Disruption:
- *       {@code W_MOVE_PROTECTED = 50_000} per moved {@code PROTECTED} slot (50x flexible weight),
- *       {@code W_MOVE_FLEXIBLE = 1_000} per moved {@code FLEXIBLE} slot (&gt; max single-slot S1+S2+S4 swing so
- *       soft optimization never causes unnecessary churn).</li>
+ *       {@code W_MOVE_PROTECTED = 12_500_000} per moved {@code PROTECTED} slot (50x flexible weight),
+ *       {@code W_MOVE_FLEXIBLE = 250_000} per moved {@code FLEXIBLE} slot (&gt; 5x max scaled S1+S2+S4 swing so
+ *       soft optimization even at max weight=500 never causes unnecessary churn).</li>
  *   <li>Priority 4 — Teacher Workload & Roster Stability:
- *       {@code W_TEACHER_DISRUPTED = 500} per additional teacher whose schedule changes,
- *       {@code W_TEACHER_DAY_LOAD_DELTA = 400} per period shift in a teacher's daily lecture count.</li>
+ *       {@code W_TEACHER_DISRUPTED = 125_000} per additional teacher whose schedule changes,
+ *       {@code W_TEACHER_DAY_LOAD_DELTA = 100_000} per period shift in a teacher's daily lecture count.</li>
  *   <li>Priority 5 — Class Stability:
- *       {@code W_CLASS_DISRUPTED = 300} per additional class disturbed beyond the edited class.</li>
+ *       {@code W_CLASS_DISRUPTED = 75_000} per additional class disturbed beyond the edited class.</li>
  *   <li>Priority 6/7 — Evaluated Soft Objectives & Tie-Breaking Placement Quality:
- *       Actual {@code S1 (w=100)}, {@code S2 (w=80)}, {@code S4 (w=40)} objective at {@code 1x} scale,
- *       plus lightweight placement tie-breakers ({@code +15} day change, {@code +5} period shift, strictly
- *       &lt; {@code wS4=40} so they only break ties among equal soft scores).</li>
+ *       Actual {@code S1}, {@code S2}, {@code S4} penalties scaled by {@code SOFT_OBJECTIVE_SCALE = 25}
+ *       so even minimum weight {@code 1} ({@code 25}) outranks placement tie-breakers ({@code +15} day shift,
+ *       {@code +5} period shift; max single-slot {@code 20}), while reported metrics reflect unscaled validator units.</li>
  *   <li>{@code S3}, {@code S5}, {@code S6} remain {@code NOT_EVALUATED} with weight {@code 0}.</li>
  * </ul>
  */
 public class AdaptiveRepairSolver {
 
-    // Documented integer objective weights (overflow-safe in int64: worst case < 1e8 << 9e18)
-    public static final int W_MOVE_PROTECTED = 50_000;
-    public static final int W_MOVE_FLEXIBLE = 1_000;
-    public static final int W_TEACHER_DISRUPTED = 500;
-    public static final int W_TEACHER_DAY_LOAD_DELTA = 400;
-    public static final int W_CLASS_DISRUPTED = 300;
+    // Documented integer objective weights (overflow-safe in int64: worst case < 1e10 << 9e18)
+    public static final int W_MOVE_PROTECTED = 12_500_000;
+    public static final int W_MOVE_FLEXIBLE = 250_000;
+    public static final int W_TEACHER_DISRUPTED = 125_000;
+    public static final int W_TEACHER_DAY_LOAD_DELTA = 100_000;
+    public static final int W_CLASS_DISRUPTED = 75_000;
+    public static final int SOFT_OBJECTIVE_SCALE = 25;
     public static final int W_PLACEMENT_DAY_SHIFT = 15;
     public static final int W_PLACEMENT_PERIOD_SHIFT = 5;
 
@@ -1224,6 +1225,9 @@ public class AdaptiveRepairSolver {
         solver.getParameters().setRandomSeed(config.getRandomSeed());
 
         activeSolverInstance = solver;
+        if (cancelFlag.get() || Thread.currentThread().isInterrupted()) {
+            solver.stopSearch();
+        }
         long tSolveStart = System.currentTimeMillis();
         CpSolverStatus satStatus;
         try {
@@ -1468,11 +1472,11 @@ public class AdaptiveRepairSolver {
                 model.addAbsEquality(loadDelta, LinearExpr.newBuilder().add(tDayLoad).add(-baselineTotalOnDay).build());
                 obj.addTerm(loadDelta, W_TEACHER_DAY_LOAD_DELTA);
 
-                // S4 deviation from average daily load (Priority 7)
+                // S4 deviation from average daily load (Priority 6)
                 if (evalS4 && weeklyLoad > numDays) {
                     IntVar s4Dev = model.newIntVar(0, pCount, String.format("rs4_t%d_d%d", tIdx, d));
                     model.addAbsEquality(s4Dev, LinearExpr.newBuilder().add(tDayLoad).add(-avgDaily).build());
-                    obj.addTerm(s4Dev, wS4);
+                    obj.addTerm(s4Dev, (long) wS4 * SOFT_OBJECTIVE_SCALE);
                 }
             }
         }
@@ -1494,33 +1498,35 @@ public class AdaptiveRepairSolver {
                 // Check whether allocation has any unlocked variables in this class
                 if (evalS1) {
                     int targetMax = (k <= numDays) ? 1 : 2;
-                    for (int d = 0; d < numDays; d++) {
-                        int pCount = config.getDailyPeriods(days.get(d));
-                        int frozenDayAlloc = 0;
-                        List<BoolVar> freeDayAlloc = new ArrayList<>();
-                        for (int p = 0; p < pCount; p++) {
-                            SlotKey sk = SlotKey.of(sc, days.get(d), p + 1);
-                            if (!unlocked.contains(sk)) {
-                                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
-                                if (sa != null && Objects.equals(sa.allocation(), a)) {
-                                    frozenDayAlloc++;
+                    if (k > targetMax) {
+                        for (int d = 0; d < numDays; d++) {
+                            int pCount = config.getDailyPeriods(days.get(d));
+                            int frozenDayAlloc = 0;
+                            List<BoolVar> freeDayAlloc = new ArrayList<>();
+                            for (int p = 0; p < pCount; p++) {
+                                SlotKey sk = SlotKey.of(sc, days.get(d), p + 1);
+                                if (!unlocked.contains(sk)) {
+                                    ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                    if (sa != null && Objects.equals(sa.allocation(), a)) {
+                                        frozenDayAlloc++;
+                                    }
+                                } else if (vars[c][d][p] != null && vars[c][d][p].containsKey(aIdx)) {
+                                    freeDayAlloc.add(vars[c][d][p].get(aIdx));
                                 }
-                            } else if (vars[c][d][p] != null && vars[c][d][p].containsKey(aIdx)) {
-                                freeDayAlloc.add(vars[c][d][p].get(aIdx));
                             }
-                        }
-                        if (!freeDayAlloc.isEmpty()) {
-                            IntVar dLoad = model.newIntVar(0, pCount, String.format("rs1L_c%d_a%d_d%d", c, aIdx, d));
-                            LinearExprBuilder dSum = LinearExpr.newBuilder().add(frozenDayAlloc);
-                            freeDayAlloc.forEach(dSum::add);
-                            model.addEquality(dLoad, dSum.build());
+                            if (!freeDayAlloc.isEmpty()) {
+                                IntVar dLoad = model.newIntVar(0, pCount, String.format("rs1L_c%d_a%d_d%d", c, aIdx, d));
+                                LinearExprBuilder dSum = LinearExpr.newBuilder().add(frozenDayAlloc);
+                                freeDayAlloc.forEach(dSum::add);
+                                model.addEquality(dLoad, dSum.build());
 
-                            IntVar excess = model.newIntVar(0, pCount, String.format("rs1E_c%d_a%d_d%d", c, aIdx, d));
-                            model.addMaxEquality(excess, new LinearArgument[]{
-                                    LinearExpr.constant(0),
-                                    LinearExpr.newBuilder().add(dLoad).add(-targetMax).build()
-                            });
-                            obj.addTerm(excess, wS1);
+                                IntVar excess = model.newIntVar(0, pCount, String.format("rs1E_c%d_a%d_d%d", c, aIdx, d));
+                                model.addMaxEquality(excess, new LinearArgument[]{
+                                        LinearExpr.constant(0),
+                                        LinearExpr.newBuilder().add(dLoad).add(-targetMax).build()
+                                });
+                                obj.addTerm(excess, (long) wS1 * SOFT_OBJECTIVE_SCALE);
+                            }
                         }
                     }
                 }
@@ -1565,7 +1571,7 @@ public class AdaptiveRepairSolver {
                                 LinearExpr.newBuilder().add(adj).add(1).build(),
                                 LinearExpr.newBuilder().add(hasDay[d]).add(hasDay[d + 1]).build()
                         );
-                        obj.addTerm(adj, wS2);
+                        obj.addTerm(adj, (long) wS2 * SOFT_OBJECTIVE_SCALE);
                     }
                 }
             }
@@ -2086,17 +2092,17 @@ public class AdaptiveRepairSolver {
                         "All hard scheduling constraints and HARD_LOCK slots enforced as strict feasibility requirements."),
                 new ObjectiveHierarchyDoc("PROTECTED Slot Displacement", W_MOVE_PROTECTED, "2 (50x Flexible)",
                         "Prevents moving PROTECTED assignments unless no pure-FLEXIBLE repair exists."),
-                new ObjectiveHierarchyDoc("FLEXIBLE Slot Displacement", W_MOVE_FLEXIBLE, "3 (10x S1)",
-                        "Strongly prefers minimal slot changes; dominates S1/S2/S4 tweaks so unaffected slots remain intact."),
+                new ObjectiveHierarchyDoc("FLEXIBLE Slot Displacement", W_MOVE_FLEXIBLE, "3 (> Max Soft Swing)",
+                        "Strongly prefers minimal slot changes; strictly dominates even w=500 S1/S2/S4 deltas so unaffected slots remain intact."),
                 new ObjectiveHierarchyDoc("Distinct Teachers Disrupted", W_TEACHER_DISRUPTED, "4a",
                         "Concentrates adjustments onto as few teachers as possible."),
                 new ObjectiveHierarchyDoc("Teacher Daily Load Shift", W_TEACHER_DAY_LOAD_DELTA, "4b",
                         "Minimizes shifts in each teacher's daily lecture count relative to baseline."),
                 new ObjectiveHierarchyDoc("Distinct Classes Disrupted", W_CLASS_DISRUPTED, "5",
                         "Prefers keeping repair moves inside already-affected classes."),
-                new ObjectiveHierarchyDoc("Evaluated Soft Objectives (S1, S2, S4)", 100, "6 (1x Weight)",
-                        "Preserves or improves existing evaluated soft objectives S1 (100), S2 (80), S4 (40); S3/S5/S6 remain NOT_EVALUATED."),
-                new ObjectiveHierarchyDoc("Subject Placement Tie-Breaker", W_PLACEMENT_DAY_SHIFT, "7 (< S4)",
+                new ObjectiveHierarchyDoc("Evaluated Soft Objectives (S1, S2, S4)", SOFT_OBJECTIVE_SCALE, "6 (25x Weight Scale)",
+                        "Preserves or improves existing evaluated soft objectives S1, S2, S4 across all valid weights (1..500); S3/S5/S6 remain NOT_EVALUATED."),
+                new ObjectiveHierarchyDoc("Subject Placement Tie-Breaker", W_PLACEMENT_DAY_SHIFT, "7 (< Scaled Soft)",
                         "Breaks ties among equal-disruption repairs by preferring original subject day/period alignment.")
         );
     }

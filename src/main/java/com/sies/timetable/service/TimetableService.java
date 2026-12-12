@@ -239,7 +239,7 @@ public class TimetableService {
             }
 
             // Step 5: Solve CP-SAT Model
-            if (listener != null) listener.onProgress(5, 7, "Solving CP-SAT constraint optimization model (Google OR-Tools)...");
+            if (listener != null) listener.onProgress(5, 7, "Finding conflict-free schedules and optimizing active preferences...");
             CpSatTimetableSolver.SolverResult solverResult = CpSatTimetableSolver.solve(recResult, config);
 
             if (solverResult.schedule() == null) {
@@ -330,26 +330,29 @@ public class TimetableService {
         long startMs = System.currentTimeMillis();
 
         try {
-            // Step 1: Pre-solve validation on manual model
-            if (listener != null) listener.onProgress(1, 7, "Validating manual allocations and timetable structure...");
-            ManualTimetableModel.ValidationReport report = manualModel.validate();
-            List<String> modelErrors = report.errors();
-            if (!modelErrors.isEmpty()) {
-                double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
-                SolverDiagnosticsService.SolverDiagnosticsReport diag =
-                        SolverDiagnosticsService.buildFromModelValidation(modelErrors, report, elapsed);
-                return new GenerationResult(false, "Validation failed:\n • " + String.join("\n • ", modelErrors),
-                        null, null, null, null, null, null, null, null, null, elapsed,
-                        null, null, null, diag);
+            // Step 1–3: Atomically validate and snapshot manual model under monitor lock
+            ManualTimetableModel.ValidationReport report;
+            synchronized (manualModel) {
+                if (listener != null) listener.onProgress(1, 7, "Validating manual allocations and timetable structure...");
+                report = manualModel.validate();
+                List<String> modelErrors = report.errors();
+                if (!modelErrors.isEmpty()) {
+                    double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                    SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                            SolverDiagnosticsService.buildFromModelValidation(modelErrors, report, elapsed);
+                    return new GenerationResult(false, "Validation failed:\n • " + String.join("\n • ", modelErrors),
+                            null, null, null, null, null, null, null, null, null, elapsed,
+                            null, null, null, diag);
+                }
+
+                // Step 2: Build SchoolConfig (calls overridable getStructureConfig() inside monitor lock)
+                if (listener != null) listener.onProgress(2, 7, "Configuring dynamic academic parameters and periods...");
+                config = manualModel.getStructureConfig();
+
+                // Step 3: Reconcile / Convert to domain model
+                if (listener != null) listener.onProgress(3, 7, "Reconciling atomic teaching allocations and teacher workloads...");
+                recResult = manualModel.toReconciliationResult(config);
             }
-
-            // Step 2: Build SchoolConfig
-            if (listener != null) listener.onProgress(2, 7, "Configuring dynamic academic parameters and periods...");
-            config = manualModel.getStructureConfig();
-
-            // Step 3: Reconcile / Convert to domain model
-            if (listener != null) listener.onProgress(3, 7, "Reconciling atomic teaching allocations and teacher workloads...");
-            recResult = manualModel.toReconciliationResult();
 
             // Step 4: Pre-solve Axiom Validation
             if (listener != null) listener.onProgress(4, 7, "Checking scheduling feasibility axioms...");
@@ -369,7 +372,7 @@ public class TimetableService {
             }
 
             // Step 5: Solve CP-SAT Model
-            if (listener != null) listener.onProgress(5, 7, "Solving CP-SAT constraint optimization model (Google OR-Tools)...");
+            if (listener != null) listener.onProgress(5, 7, "Finding conflict-free schedules and optimizing active preferences...");
             CpSatTimetableSolver.SolverResult solverResult = CpSatTimetableSolver.solve(recResult, config);
 
             if (solverResult.schedule() == null) {

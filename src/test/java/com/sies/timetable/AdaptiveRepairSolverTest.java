@@ -729,6 +729,35 @@ public class AdaptiveRepairSolverTest {
                 out.repair().totalElapsedMs(), out.repair().movedAssignments().size());
     }
 
+    @Test
+    public void testMinimalMoveDominanceWithMaxSoftWeightsAndHierarchyDoc() {
+        MultiClassFixture fx = createThreeClassSharedTeacherFixture();
+        // Push all supported soft weights to maximum (500) to confirm W_MOVE_FLEXIBLE still prevents extra churn
+        fx.config().setSoftConstraintEnabled("S1", true);
+        fx.config().setSoftConstraintEnabled("S2", true);
+        fx.config().setSoftConstraintEnabled("S4", true);
+        fx.config().setSoftConstraintWeight("S1", 500);
+        fx.config().setSoftConstraintWeight("S2", 500);
+        fx.config().setSoftConstraintWeight("S4", 500);
+
+        SchoolClass cA = fx.classes().get(0);
+        AdaptiveRepairSolver.RepairResult res = AdaptiveRepairSolver.repair(
+                fx.schedule(), fx.recResult(), fx.config(), Collections.emptyMap(),
+                new AdaptiveRepairSolver.RepairRequest(
+                        AdaptiveRepairSolver.RepairTrigger.SWAP,
+                        cA.getCanonicalName(), Day.MONDAY, 2, Day.TUESDAY, 2, null, 10
+                )
+        );
+        assertTrue(res.canApply());
+        assertTrue(res.independentValidationPassed());
+        assertTrue(res.movedAssignments().size() <= 4,
+                "Even with S1=S2=S4=500, repair must keep minimal swap/cascade (moved=" + res.movedAssignments().size() + ")");
+        assertTrue(res.metrics().objectiveHierarchy().stream()
+                .anyMatch(h -> h.name().contains("Evaluated Soft Objectives")
+                        && h.weight() == AdaptiveRepairSolver.SOFT_OBJECTIVE_SCALE),
+                "Documented objective hierarchy must expose actual SOFT_OBJECTIVE_SCALE");
+    }
+
     private record RepairBenchmarkTarget(String classId, Day d1, int p1, Day d2, int p2) {}
 
     private RepairBenchmarkTarget findRealisticConflictSwap(

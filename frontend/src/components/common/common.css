@@ -206,6 +206,8 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
   box-shadow: var(--shadow-sm);
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
@@ -249,6 +251,7 @@
 .app-card__body {
   padding: 1.25rem;
   flex: 1;
+  min-width: 0;
   background-color: var(--bg-surface);
 }
 

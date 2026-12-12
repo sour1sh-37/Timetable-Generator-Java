@@ -69,9 +69,11 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   };
 
   // Load setup data, solver telemetry & active timetable summary
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (showSpinner = true) => {
     try {
-      setIsLoading(true);
+      if (showSpinner) {
+        setIsLoading(true);
+      }
       const [setupRes, statusRes, summaryRes, diagRes] = await Promise.allSettled([
         client.getSetupModel(),
         client.getSolveStatus(),
@@ -99,17 +101,23 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   }, [client]);
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void loadData(false);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadData]);
 
-  // Solver status polling during execution
+  // Solver status polling during execution (and refresh summary/diagnostics only while running or initial load)
   useEffect(() => {
-    const isSolving = solverStatus?.status === 'RUNNING';
+    const isRunningNow = solverStatus?.status === 'RUNNING';
+    if (!isRunningNow && solverStatus !== null) {
+      return;
+    }
     const interval = setInterval(async () => {
       try {
         const status = await client.getSolveStatus();
         setSolverStatus(status);
-        if (status.status === 'COMPLETED' || status.status === 'FAILED' || status.status === 'CANCELLED') {
+        if (status.status !== 'RUNNING') {
           const [sumRes, diagRes] = await Promise.allSettled([
             client.getScheduleSummary(),
             client.getSolveDiagnostics(),
@@ -124,10 +132,10 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
       } catch (err) {
         console.warn('Polling solver status failed:', err);
       }
-    }, isSolving ? 1000 : 7000);
+    }, isRunningNow ? 1000 : 8000);
 
     return () => clearInterval(interval);
-  }, [client, solverStatus?.status]);
+  }, [client, solverStatus]);
 
   // Start Generation
   const handleStartGenerate = async () => {
@@ -137,7 +145,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
       await client.startSolve('preset');
       const status = await client.getSolveStatus();
       setSolverStatus(status);
-      setActionNotice({ type: 'info', message: 'CP-SAT optimization solver launched in background.' });
+      setActionNotice({ type: 'info', message: 'Timetable generation started in the background.' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setActionNotice({ type: 'error', message: `Generation launch failed: ${msg}` });
@@ -205,7 +213,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             variant="secondary"
             size="md"
             leftIcon={<RotateCcw size={15} />}
-            onClick={loadData}
+            onClick={() => void loadData(true)}
             isLoading={isLoading}
           >
             Recheck Readiness
@@ -252,6 +260,21 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
           <span>Results & Publication</span>
         </div>
       </nav>
+
+      {/* Stale Schedule Warning when School Setup or Rules changed since last generation */}
+      {!isSolving && scheduleSummary?.available && scheduleSummary?.isStale && (
+        <div className="validation-alert-banner is-warning" role="status" data-testid="generate-stale-schedule-banner">
+          <div className="validation-alert-banner__icon">
+            <AlertTriangle size={18} className="text-gold" />
+          </div>
+          <div className="validation-alert-banner__content">
+            <strong>School Settings Updated Since Last Generation</strong>
+            <p>
+              The active timetable in Timetable Studio reflects an earlier configuration. Click <strong>Re-Generate Timetable</strong> below when you are ready to apply your updated setup and preferences.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Action Notice Alert */}
       {actionNotice && (

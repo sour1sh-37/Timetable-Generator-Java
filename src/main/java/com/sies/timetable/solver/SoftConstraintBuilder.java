@@ -61,6 +61,10 @@ public class SoftConstraintBuilder {
                     TeachingAllocation a = allocs.get(aIdx);
                     int k = a.getPeriodCount();
                     int targetMax = (k <= numDays) ? 1 : 2;
+                    if (k <= targetMax) {
+                        // Mathematically 0 <= dayLoad <= k <= targetMax in all feasible schedules (excess == 0)
+                        continue;
+                    }
 
                     for (int d = 0; d < numDays; d++) {
                         int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
@@ -126,22 +130,30 @@ public class SoftConstraintBuilder {
         // S4: Teacher Daily Workload Balance
         // -------------------------------------------------------------
         if (config.isSoftConstraintEnabled("S4") && wS4 > 0) {
+            Map<Teacher, List<int[]>> teacherAllocIndices = new HashMap<>();
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                    teacherAllocIndices
+                            .computeIfAbsent(allocs.get(aIdx).getTeacher(), k -> new ArrayList<>())
+                            .add(new int[]{c, aIdx});
+                }
+            }
+
             for (Teacher teacher : recResult.teachers()) {
                 int weeklyLoad = teacher.getTotalWorkload();
                 if (weeklyLoad > numDays) {
                     int avgDaily = Math.round((float) weeklyLoad / Math.max(1, numDays));
+                    List<int[]> tAllocs = teacherAllocIndices.getOrDefault(teacher, Collections.emptyList());
 
                     for (int d = 0; d < numDays; d++) {
                         int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
                         LinearExprBuilder teacherDaySum = LinearExpr.newBuilder();
-                        for (int c = 0; c < numClasses; c++) {
-                            List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
-                            for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
-                                if (allocs.get(aIdx).getTeacher().equals(teacher)) {
-                                    for (int p = 0; p < numPeriodsForDay; p++) {
-                                        teacherDaySum.add(x[c][d][p][aIdx]);
-                                    }
-                                }
+                        for (int[] ca : tAllocs) {
+                            int c = ca[0];
+                            int aIdx = ca[1];
+                            for (int p = 0; p < numPeriodsForDay; p++) {
+                                teacherDaySum.add(x[c][d][p][aIdx]);
                             }
                         }
 

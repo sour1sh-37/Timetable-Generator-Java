@@ -6,6 +6,11 @@ import com.sies.timetable.reconciliation.AllocationReconciler;
 import com.sies.timetable.reconciliation.ReconciliationReport;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 /**
@@ -793,7 +798,7 @@ public class ManualTimetableModel {
     }
 
     @SuppressWarnings("unchecked")
-    public boolean persistScheduleToConfigFile(File cfgFile) {
+    public synchronized boolean persistScheduleToConfigFile(File cfgFile) {
         if (cfgFile == null) return false;
         try {
             org.yaml.snakeyaml.Yaml yaml = new org.yaml.snakeyaml.Yaml();
@@ -870,8 +875,20 @@ public class ManualTimetableModel {
                 parent.mkdirs();
             }
 
-            try (java.io.Writer writer = new java.io.FileWriter(cfgFile)) {
-                yaml.dump(data, writer);
+            Path targetPath = cfgFile.toPath();
+            Path parentPath = targetPath.getParent() != null ? targetPath.getParent() : Path.of(".");
+            Path tmpPath = Files.createTempFile(parentPath, cfgFile.getName() + ".", ".tmp");
+            try {
+                try (java.io.BufferedWriter writer = Files.newBufferedWriter(tmpPath, StandardCharsets.UTF_8)) {
+                    yaml.dump(data, writer);
+                }
+                try {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(tmpPath);
             }
             return true;
         } catch (Exception e) {

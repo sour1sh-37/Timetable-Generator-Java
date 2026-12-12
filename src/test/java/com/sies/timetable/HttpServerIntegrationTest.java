@@ -923,6 +923,34 @@ public class HttpServerIntegrationTest {
                     HttpResponse.BodyHandlers.ofString()
             );
             assertEquals(200, cancelResp.statusCode());
+
+            // 8. Non-numeric / null weight & setup types return 400 Bad Request cleanly (never 500)
+            HttpResponse<String> nonNumericWeight = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/constraints"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"softConstraints\":{\"S1\":{\"enabled\":true,\"weight\":\"abc\"}}}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(400, nonNumericWeight.statusCode());
+
+            HttpResponse<String> nullWeight = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/constraints"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"softConstraints\":{\"S1\":{\"enabled\":true,\"weight\":null}}}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(400, nullWeight.statusCode());
+
+            HttpResponse<String> badStdType = client.send(
+                    HttpRequest.newBuilder().uri(URI.create(server.getBaseUrl() + "/api/setup/model"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"startStandard\":\"five\",\"endStandard\":10}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertEquals(400, badStdType.statusCode());
         } finally {
             server.setLatestResultForTesting(null);
         }

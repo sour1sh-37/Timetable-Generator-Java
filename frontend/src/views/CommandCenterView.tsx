@@ -97,10 +97,12 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   };
 
   // Load Setup Model & Solver State from Authoritative Backend
-  const loadBackendData = useCallback(async () => {
+  const loadBackendData = useCallback(async (showSpinner = true) => {
     if (!client) return;
     try {
-      setIsLoadingSetup(true);
+      if (showSpinner) {
+        setIsLoadingSetup(true);
+      }
       const [setupRes, statusRes, summaryRes] = await Promise.allSettled([
         client.getSetupModel(),
         client.getSolveStatus(),
@@ -124,27 +126,34 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   }, [client]);
 
   useEffect(() => {
-    loadBackendData();
+    const timer = setTimeout(() => {
+      void loadBackendData(false);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadBackendData]);
 
-  // Solver status polling when running
+  // Solver status polling only while generation is actively running
   useEffect(() => {
     if (!client) return;
+    const isRunningNow = solverStatus?.status === 'RUNNING';
+    if (!isRunningNow && solverStatus !== null) {
+      return;
+    }
     const interval = setInterval(async () => {
       try {
         const status = await client.getSolveStatus();
         setSolverStatus(status);
-        if (status.status === 'COMPLETED' || status.status === 'FAILED' || status.status === 'CANCELLED') {
+        if (status.status !== 'RUNNING') {
           const sum = await client.getScheduleSummary();
           setScheduleSummary(sum);
         }
       } catch (err) {
         console.warn('Polling solver status failed:', err);
       }
-    }, solverStatus?.status === 'RUNNING' ? 1000 : 8000);
+    }, isRunningNow ? 1000 : 8000);
 
     return () => clearInterval(interval);
-  }, [client, solverStatus?.status]);
+  }, [client, solverStatus]);
 
   // Dynamic Statistics
   const totalClasses =

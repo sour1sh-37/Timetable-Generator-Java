@@ -413,4 +413,52 @@ public class SoftConstraintSystemTest {
             server.stop(0);
         }
     }
+
+    @Test
+    public void testS1SinglePeriodVariablePruningPreservesExactParity(@TempDir Path tempDir) throws Exception {
+        Loader.loadNativeLibraries();
+        ManualTimetableModel model = createCustomDaysModel(tempDir, List.of(Day.MONDAY, Day.TUESDAY), 2);
+        Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
+        Subject eng = new Subject("ENGLISH", SubjectCategory.CORE_ACADEMIC, false);
+        Subject art = new Subject("ART", SubjectCategory.ACTIVITY, false);
+        model.addSubject(math);
+        model.addSubject(eng);
+        model.addSubject(art);
+
+        SchoolClass sc = model.getGeneratedClasses().get(0);
+        ManualTimetableModel.ProfessorEntry t1 = new ManualTimetableModel.ProfessorEntry("Teacher One", "T01", false);
+        t1.addAllocation(new ManualTimetableModel.AllocationEntry(math, List.of(sc), 2)); // k=2 > targetMax=1 -> excess tracked
+        t1.addAllocation(new ManualTimetableModel.AllocationEntry(eng, List.of(sc), 1));  // k=1 <= targetMax=1 -> pruned
+        t1.addAllocation(new ManualTimetableModel.AllocationEntry(art, List.of(sc), 1));  // k=1 <= targetMax=1 -> pruned
+        model.addProfessor(t1);
+        model.setSoftConstraintWeight("S1", 200);
+        model.setSoftConstraintWeight("S2", 80);
+        model.setSoftConstraintWeight("S4", 40);
+
+        SchoolConfig cfg = model.buildSchoolConfig();
+        AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfg);
+
+        CpModel cpModel = new CpModel();
+        int numDays = cfg.getDays().size();
+        List<TeachingAllocation> allocs = rec.allocations();
+        IntVar[][][][] x = new IntVar[1][numDays][2][allocs.size()];
+        for (int d = 0; d < numDays; d++) {
+            for (int p = 0; p < 2; p++) {
+                for (int a = 0; a < allocs.size(); a++) {
+                    x[0][d][p][a] = cpModel.newBoolVar("x_" + d + "_" + p + "_" + a);
+                }
+            }
+        }
+        cpModel.minimize(SoftConstraintBuilder.buildObjective(cpModel, x, rec, cfg));
+
+        long excessVarCount = cpModel.model().getVariablesList().stream()
+                .filter(v -> v.getName().startsWith("excess_"))
+                .count();
+        assertEquals(2L, excessVarCount, "Only k=2 allocation (2 days) should build excess variables; k=1 allocations pruned");
+
+        CpSatTimetableSolver.SolverResult solved = CpSatTimetableSolver.solve(rec, cfg);
+        ScheduleValidator.ScheduleValidationResult val = ScheduleValidator.validate(solved.schedule(), rec, cfg, Collections.emptyList());
+        assertEquals(val.totalSoftPenalty(), Math.round(solved.objectiveValue()),
+                "Pruned S1 model must preserve exact 1:1 CP-SAT to ScheduleValidator parity");
+    }
 }

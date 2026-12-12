@@ -178,6 +178,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
   const [isApplyingEdit, setIsApplyingEdit] = useState<boolean>(false);
   const [editSuccessNotice, setEditSuccessNotice] = useState<string | null>(null);
+  const [editErrorNotice, setEditErrorNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const [isSyncingExports, setIsSyncingExports] = useState<boolean>(false);
@@ -186,9 +187,22 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     if (noticeTimerRef.current) {
       clearTimeout(noticeTimerRef.current);
     }
+    setEditErrorNotice(null);
     setEditSuccessNotice(message);
     noticeTimerRef.current = setTimeout(() => {
       setEditSuccessNotice(null);
+      noticeTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const showEditErrorNotice = useCallback((message: string, durationMs = 10000) => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    setEditSuccessNotice(null);
+    setEditErrorNotice(message);
+    noticeTimerRef.current = setTimeout(() => {
+      setEditErrorNotice(null);
       noticeTimerRef.current = null;
     }, durationMs);
   }, []);
@@ -357,7 +371,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       await client.startSolve('preset');
       fetchStatus();
     } catch (err: unknown) {
-      alert(`Failed to start solver: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Failed to start timetable generation: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -366,7 +380,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       await client.cancelSolve();
       fetchStatus();
     } catch (err: unknown) {
-      alert(`Failed to cancel solver: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Failed to stop timetable generation: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -403,7 +417,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       }
       setTimeout(() => setFolderOpenNotice(null), 6000);
     } catch (e) {
-      alert(`Could not open output folder: ${e instanceof Error ? e.message : String(e)}`);
+      showEditErrorNotice(`Could not open output folder: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setIsOpeningFolder(false);
     }
@@ -419,7 +433,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       await fetchSummary();
       showEditSuccessNotice('✓ All Excel, CSV, and PDF exports refreshed from the latest schedule.', 6000);
     } catch (err: unknown) {
-      alert(`Failed to synchronize exports: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Failed to synchronize exports: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsSyncingExports(false);
     }
@@ -693,7 +707,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         4000
       );
     } catch (err: unknown) {
-      alert(`Failed to update slot protection: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Failed to update period protection: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -724,7 +738,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return;
-      alert(`Adaptive repair preview failed: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Automatic repair preview failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (!controller.signal.aborted) {
         setIsRunningRepair(false);
@@ -785,15 +799,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           9000
         );
       } else {
-        alert(`Repair could not be applied: ${res.error || res.message || 'Validation failed'}`);
+        showEditErrorNotice(`Repair could not be applied: ${res.error || res.message || 'Validation failed'}`);
       }
     } catch (err: unknown) {
       if (err instanceof ApiError && err.statusCode === 409) {
-        alert(`Repair proposal is stale: ${err.message}. Refreshing latest schedule.`);
+        showEditErrorNotice(`Repair proposal is out of date: ${err.message}. Refreshed the latest schedule.`);
         handleCancelSelection();
         await Promise.all([fetchSummary(), fetchGrid(), fetchValidation()]);
       } else {
-        alert(`Failed to apply repair: ${err instanceof Error ? err.message : String(err)}`);
+        showEditErrorNotice(`Failed to apply repair: ${err instanceof Error ? err.message : String(err)}`);
       }
     } finally {
       setIsApplyingRepair(false);
@@ -843,17 +857,17 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           7000
         );
       } else {
-        alert(`Failed to apply edit: ${res.error || 'Unknown error'}`);
+        showEditErrorNotice(`Failed to apply edit: ${res.error || 'Unknown error'}`);
       }
     } catch (err: unknown) {
       if (err instanceof ApiError && err.statusCode === 409) {
-        alert(`Edit conflict detected: ${err.message}. Refreshing latest schedule so you can re-validate.`);
+        showEditErrorNotice(`Schedule was updated elsewhere: ${err.message}. Refreshed the latest timetable so you can re-validate.`);
         handleCancelSelection();
         await fetchSummary();
         await fetchGrid();
         await fetchValidation();
       } else {
-        alert(`Failed to apply edit: ${err instanceof Error ? err.message : String(err)}`);
+        showEditErrorNotice(`Failed to apply edit: ${err instanceof Error ? err.message : String(err)}`);
       }
     } finally {
       setIsApplyingEdit(false);
@@ -876,7 +890,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         );
       }
     } catch (err: unknown) {
-      alert(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Undo failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsApplyingEdit(false);
     }
@@ -897,7 +911,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         );
       }
     } catch (err: unknown) {
-      alert(`Redo failed: ${err instanceof Error ? err.message : String(err)}`);
+      showEditErrorNotice(`Redo failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsApplyingEdit(false);
     }
@@ -1092,6 +1106,24 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             <span>{solverStatus.message}</span>
             <span>{solverStatus.percent}% complete</span>
           </div>
+        </div>
+      )}
+
+      {/* Notice if inline studio error occurred */}
+      {editErrorNotice && (
+        <div
+          className="validation-alert-banner is-fail"
+          role="alert"
+          data-testid="edit-error-notice"
+          style={{ marginBottom: '0.75rem', justifyContent: 'space-between' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertTriangle size={18} className="text-terracotta" />
+            <span>{editErrorNotice}</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => setEditErrorNotice(null)} title="Dismiss alert">
+            <X size={14} />
+          </Button>
         </div>
       )}
 

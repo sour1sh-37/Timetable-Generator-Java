@@ -1992,8 +1992,15 @@ public class ScheduleEditorService {
                 }
             }
 
-            String summaryDesc = String.format("Adaptive repair (%s): %d slot(s) adjusted across %d class(es)",
-                    repairRes.strategyUsed().name(),
+            String stratDesc = switch (repairRes.strategyUsed()) {
+                case LOCAL_REPAIR -> "Local Repair";
+                case PROGRESSIVE_EXPANSION_RING_1 -> "Nearby Adjustment (Ring 1)";
+                case PROGRESSIVE_EXPANSION_RING_2 -> "Extended Adjustment (Ring 2)";
+                case GLOBAL_REOPTIMIZATION -> "Full-Timetable Adjustment";
+                default -> "Automatic Adjustment";
+            };
+            String summaryDesc = String.format("%s: %d slot(s) adjusted across %d class(es)",
+                    stratDesc,
                     repairRes.movedAssignments().size(),
                     repairRes.affectedClasses().size());
             pushUndoSnapshotLocked(summaryDesc, "ADAPTIVE_REPAIR");

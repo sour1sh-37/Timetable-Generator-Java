@@ -83,8 +83,15 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         nextSnapshotRef.current = null;
         try {
           await client.updateConstraints(toSend);
+          setFeedbackMsg((prev) => (prev?.type === 'error' ? null : prev));
         } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.warn('Auto-sync of constraints failed:', err);
+          setIsDirty(true);
+          setFeedbackMsg({
+            text: `Could not sync preference change to the scheduling service (${msg}). Click Save & Validate Configuration to retry.`,
+            type: 'error',
+          });
         }
       }
       isSyncingRef.current = false;
@@ -103,8 +110,10 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   };
 
   // Load Setup Model from backend
-  const loadData = useCallback(async () => {
-    setIsLoading(true);
+  const loadData = useCallback(async (showSpinner = true) => {
+    if (showSpinner) {
+      setIsLoading(true);
+    }
     setFeedbackMsg(null);
     try {
       const res = await client.getSetupModel();
@@ -123,7 +132,10 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
   }, [client]);
 
   useEffect(() => {
-    loadData();
+    const timer = setTimeout(() => {
+      void loadData(false);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadData]);
 
   // Current constraints with defaults

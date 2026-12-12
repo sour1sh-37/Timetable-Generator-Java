@@ -563,25 +563,30 @@ public class TimetableHttpServer {
                             return;
                         }
                         SchoolConfig wsConfig;
-                        try {
-                            wsConfig = SchoolConfig.load("config/school-config.yaml");
-                        } catch (Exception ignored) {
-                            wsConfig = activeModel.buildSchoolConfig();
-                        }
-                        // Overlay current in-memory constraint settings so workspace solves honor UI/API rule changes
-                        SchoolConfig activeCfg = activeModel.buildSchoolConfig();
-                        for (int h = 1; h <= 10; h++) {
-                            String hid = "H" + h;
-                            wsConfig.setHardConstraintEnabled(hid, activeCfg.isHardConstraintEnabled(hid));
-                        }
-                        wsConfig.setH2MaxContinuousLectures(activeCfg.getH2MaxContinuousLectures());
-                        wsConfig.setH5MaxConcurrentLabClasses(activeCfg.getH5MaxConcurrentLabClasses());
-                        wsConfig.setH6ProhibitedPeriod(activeCfg.getH6ProhibitedPeriod());
-                        wsConfig.setH8MaxActivityPeriodsPerDay(activeCfg.getH8MaxActivityPeriodsPerDay());
-                        for (int s = 1; s <= 6; s++) {
-                            String sid = "S" + s;
-                            wsConfig.setSoftConstraintEnabled(sid, activeCfg.isSoftConstraintEnabled(sid));
-                            wsConfig.setSoftConstraintWeight(sid, activeCfg.getWeight(sid, 0));
+                        synchronized (activeModel) {
+                            try {
+                                String cfgPath = (activeConfigFile != null && activeConfigFile.exists())
+                                        ? activeConfigFile.getAbsolutePath()
+                                        : "config/school-config.yaml";
+                                wsConfig = SchoolConfig.load(cfgPath);
+                            } catch (Exception ignored) {
+                                wsConfig = activeModel.buildSchoolConfig();
+                            }
+                            // Overlay current in-memory constraint settings so workspace solves honor UI/API rule changes
+                            SchoolConfig activeCfg = activeModel.buildSchoolConfig();
+                            for (int h = 1; h <= 10; h++) {
+                                String hid = "H" + h;
+                                wsConfig.setHardConstraintEnabled(hid, activeCfg.isHardConstraintEnabled(hid));
+                            }
+                            wsConfig.setH2MaxContinuousLectures(activeCfg.getH2MaxContinuousLectures());
+                            wsConfig.setH5MaxConcurrentLabClasses(activeCfg.getH5MaxConcurrentLabClasses());
+                            wsConfig.setH6ProhibitedPeriod(activeCfg.getH6ProhibitedPeriod());
+                            wsConfig.setH8MaxActivityPeriodsPerDay(activeCfg.getH8MaxActivityPeriodsPerDay());
+                            for (int s = 1; s <= 6; s++) {
+                                String sid = "S" + s;
+                                wsConfig.setSoftConstraintEnabled(sid, activeCfg.isSoftConstraintEnabled(sid));
+                                wsConfig.setSoftConstraintWeight(sid, activeCfg.getWeight(sid, 0));
+                            }
                         }
                         result = TimetableService.generate(detection, wsConfig, listener);
                     } else {
@@ -1776,6 +1781,17 @@ public class TimetableHttpServer {
         target.put(id, info);
     }
 
+    private static int requireInt(Object val, String fieldName) {
+        if (val instanceof Number n) {
+            double dv = n.doubleValue();
+            if (!Double.isFinite(dv) || Math.floor(dv) != dv) {
+                throw new IllegalArgumentException(fieldName + " must be a whole integer (received " + val + ").");
+            }
+            return n.intValue();
+        }
+        throw new IllegalArgumentException(fieldName + " must be an integer (received " + (val == null ? "null" : val) + ").");
+    }
+
     private void applyConstraintsMap(Map<?, ?> cMap, ManualTimetableModel model) {
         if (cMap == null) return;
 
@@ -1786,29 +1802,29 @@ public class TimetableHttpServer {
             for (Map.Entry<?, ?> e : hcMap.entrySet()) {
                 String id = e.getKey().toString().trim().toUpperCase();
                 if (e.getValue() instanceof Map<?, ?> em) {
-                    if (em.containsKey("enabled")) {
+                    if (em.containsKey("enabled") && em.get("enabled") != null) {
                         boolean en = Boolean.parseBoolean(em.get("enabled").toString());
                         model.setHardConstraintEnabled(id, en);
                     }
                     if ("H2".equalsIgnoreCase(id) && em.containsKey("maxContinuousLectures")) {
-                        model.setH2MaxContinuousLectures(((Number) em.get("maxContinuousLectures")).intValue());
+                        model.setH2MaxContinuousLectures(requireInt(em.get("maxContinuousLectures"), "H2.maxContinuousLectures"));
                     } else if ("H2".equalsIgnoreCase(id) && em.containsKey("max_continuous_lectures")) {
-                        model.setH2MaxContinuousLectures(((Number) em.get("max_continuous_lectures")).intValue());
+                        model.setH2MaxContinuousLectures(requireInt(em.get("max_continuous_lectures"), "H2.max_continuous_lectures"));
                     }
                     if ("H5".equalsIgnoreCase(id) && em.containsKey("maxConcurrentLabClasses")) {
-                        model.setH5MaxConcurrentLabClasses(((Number) em.get("maxConcurrentLabClasses")).intValue());
+                        model.setH5MaxConcurrentLabClasses(requireInt(em.get("maxConcurrentLabClasses"), "H5.maxConcurrentLabClasses"));
                     } else if ("H5".equalsIgnoreCase(id) && em.containsKey("max_concurrent_lab_classes")) {
-                        model.setH5MaxConcurrentLabClasses(((Number) em.get("max_concurrent_lab_classes")).intValue());
+                        model.setH5MaxConcurrentLabClasses(requireInt(em.get("max_concurrent_lab_classes"), "H5.max_concurrent_lab_classes"));
                     }
                     if ("H6".equalsIgnoreCase(id) && em.containsKey("prohibitedPeriod")) {
-                        model.setH6ProhibitedPeriod(((Number) em.get("prohibitedPeriod")).intValue());
+                        model.setH6ProhibitedPeriod(requireInt(em.get("prohibitedPeriod"), "H6.prohibitedPeriod"));
                     } else if ("H6".equalsIgnoreCase(id) && em.containsKey("prohibited_period")) {
-                        model.setH6ProhibitedPeriod(((Number) em.get("prohibited_period")).intValue());
+                        model.setH6ProhibitedPeriod(requireInt(em.get("prohibited_period"), "H6.prohibited_period"));
                     }
                     if ("H8".equalsIgnoreCase(id) && em.containsKey("maxActivityPeriodsPerDay")) {
-                        model.setH8MaxActivityPeriodsPerDay(((Number) em.get("maxActivityPeriodsPerDay")).intValue());
+                        model.setH8MaxActivityPeriodsPerDay(requireInt(em.get("maxActivityPeriodsPerDay"), "H8.maxActivityPeriodsPerDay"));
                     } else if ("H8".equalsIgnoreCase(id) && em.containsKey("max_activity_periods_per_day")) {
-                        model.setH8MaxActivityPeriodsPerDay(((Number) em.get("max_activity_periods_per_day")).intValue());
+                        model.setH8MaxActivityPeriodsPerDay(requireInt(em.get("max_activity_periods_per_day"), "H8.max_activity_periods_per_day"));
                     }
                 } else if (e.getValue() instanceof Boolean b) {
                     model.setHardConstraintEnabled(id, b);
@@ -1832,18 +1848,22 @@ public class TimetableHttpServer {
                 if (e.getValue() instanceof Map<?, ?> em) {
                     boolean hasEnabled = em.containsKey("enabled");
                     boolean hasWeight = em.containsKey("weight");
-                    if (hasWeight) {
-                        int w = ((Number) em.get("weight")).intValue();
-                        model.setSoftConstraintWeight(id, w);
-                        if (w == 0) {
+                    Integer parsedWeight = hasWeight ? requireInt(em.get("weight"), id + ".weight") : null;
+                    if (parsedWeight != null) {
+                        model.setSoftConstraintWeight(id, parsedWeight);
+                        if (parsedWeight == 0) {
                             model.setSoftConstraintEnabled(id, false);
                         } else if (!hasEnabled) {
                             model.setSoftConstraintEnabled(id, true);
                         }
                     }
                     if (hasEnabled) {
-                        boolean reqEnabled = Boolean.parseBoolean(em.get("enabled").toString());
-                        int curWeight = hasWeight ? ((Number) em.get("weight")).intValue() : model.getSoftConstraintWeight(id, 50);
+                        Object enObj = em.get("enabled");
+                        if (enObj == null) {
+                            throw new IllegalArgumentException(id + ".enabled cannot be null.");
+                        }
+                        boolean reqEnabled = Boolean.parseBoolean(enObj.toString());
+                        int curWeight = parsedWeight != null ? parsedWeight : model.getSoftConstraintWeight(id, 50);
                         model.setSoftConstraintEnabled(id, reqEnabled && curWeight > 0);
                     }
                 } else if (e.getValue() instanceof Boolean b) {
@@ -1861,7 +1881,7 @@ public class TimetableHttpServer {
                     model.setSoftConstraintWeight(id, 0);
                     continue;
                 }
-                int w = ((Number) e.getValue()).intValue();
+                int w = requireInt(e.getValue(), "weights." + id);
                 model.setSoftConstraintWeight(id, w);
                 model.setSoftConstraintEnabled(id, w > 0);
             }
@@ -1876,23 +1896,29 @@ public class TimetableHttpServer {
                 if ("GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                     Map<String, Object> response = new LinkedHashMap<>();
                     response.put("status", "SUCCESS");
-                    response.put("constraints", buildConstraintsDto(activeModel));
+                    synchronized (activeModel) {
+                        response.put("constraints", buildConstraintsDto(activeModel));
+                    }
                     sendJsonResponse(exchange, 200, response);
                 } else if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                     String body = readBody(exchange);
-                    if (!body.isBlank()) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> payload = objectMapper.readValue(body, Map.class);
-                        applyConstraintsMap(payload, activeModel);
-                        if (activeConfigFile != null) {
-                            activeModel.persistScheduleToConfigFile(activeConfigFile);
+                    Map<String, Object> constraintsDto;
+                    synchronized (activeModel) {
+                        if (!body.isBlank()) {
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> payload = objectMapper.readValue(body, Map.class);
+                            applyConstraintsMap(payload, activeModel);
+                            if (activeConfigFile != null) {
+                                activeModel.persistScheduleToConfigFile(activeConfigFile);
+                            }
+                            editorService.markScheduleStale();
                         }
-                        editorService.markScheduleStale();
+                        constraintsDto = buildConstraintsDto(activeModel);
                     }
                     Map<String, Object> response = new LinkedHashMap<>();
                     response.put("status", "SUCCESS");
                     response.put("message", "Constraints configuration updated successfully.");
-                    response.put("constraints", buildConstraintsDto(activeModel));
+                    response.put("constraints", constraintsDto);
                     sendJsonResponse(exchange, 200, response);
                 } else {
                     sendMethodNotAllowed(exchange, "GET, POST");
@@ -1932,10 +1958,15 @@ public class TimetableHttpServer {
 
             try {
                 if ("GET".equals(method)) {
-                    ManualTimetableModel.ValidationReport rep = activeModel.validate();
+                    ManualTimetableModel.ValidationReport rep;
+                    Map<String, Object> modelDto;
+                    synchronized (activeModel) {
+                        rep = activeModel.validate();
+                        modelDto = buildModelDto(activeModel);
+                    }
                     Map<String, Object> response = new LinkedHashMap<>();
                     response.put("status", "SUCCESS");
-                    response.put("model", buildModelDto(activeModel));
+                    response.put("model", modelDto);
                     response.put("validation", buildValidationDto(rep));
                     sendJsonResponse(exchange, 200, response);
                 } else if ("POST".equals(method)) {
@@ -1947,21 +1978,23 @@ public class TimetableHttpServer {
 
                     @SuppressWarnings("unchecked")
                     Map<String, Object> payload = objectMapper.readValue(body, Map.class);
-
-                    // 1. Academic Structure
-                    if (payload.containsKey("startStandard") && payload.containsKey("endStandard")) {
-                        int start = ((Number) payload.get("startStandard")).intValue();
-                        int end = ((Number) payload.get("endStandard")).intValue();
-                        activeModel.setStandardRange(start, end);
-                    }
-
-                    if (payload.containsKey("standardDivisions") && payload.get("standardDivisions") instanceof Map<?, ?> divMap) {
-                        for (Map.Entry<?, ?> entry : divMap.entrySet()) {
-                            int std = Integer.parseInt(entry.getKey().toString());
-                            int count = ((Number) entry.getValue()).intValue();
-                            activeModel.setDivisionsCount(std, count);
+                    ManualTimetableModel.ValidationReport rep;
+                    Map<String, Object> modelDto;
+                    synchronized (activeModel) {
+                        // 1. Academic Structure
+                        if (payload.containsKey("startStandard") && payload.containsKey("endStandard")) {
+                            int start = requireInt(payload.get("startStandard"), "startStandard");
+                            int end = requireInt(payload.get("endStandard"), "endStandard");
+                            activeModel.setStandardRange(start, end);
                         }
-                    }
+
+                        if (payload.containsKey("standardDivisions") && payload.get("standardDivisions") instanceof Map<?, ?> divMap) {
+                            for (Map.Entry<?, ?> entry : divMap.entrySet()) {
+                                int std = Integer.parseInt(entry.getKey().toString());
+                                int count = requireInt(entry.getValue(), "standardDivisions." + std);
+                                activeModel.setDivisionsCount(std, count);
+                            }
+                        }
 
                     // 2. Bell Schedule
                     if (payload.containsKey("bellSchedule") && payload.get("bellSchedule") instanceof Map<?, ?> bellMap) {
@@ -2209,20 +2242,22 @@ public class TimetableHttpServer {
                         }
                     }
 
-                    // 5. Constraints
-                    if (payload.containsKey("constraints") && payload.get("constraints") instanceof Map<?, ?> cMap) {
-                        applyConstraintsMap(cMap, activeModel);
-                    }
+                        // 5. Constraints
+                        if (payload.containsKey("constraints") && payload.get("constraints") instanceof Map<?, ?> cMap) {
+                            applyConstraintsMap(cMap, activeModel);
+                        }
 
-                    if (activeConfigFile != null) {
-                        activeModel.persistScheduleToConfigFile(activeConfigFile);
+                        if (activeConfigFile != null) {
+                            activeModel.persistScheduleToConfigFile(activeConfigFile);
+                        }
+                        editorService.markScheduleStale();
+                        rep = activeModel.validate();
+                        modelDto = buildModelDto(activeModel);
                     }
-                    editorService.markScheduleStale();
-                    ManualTimetableModel.ValidationReport rep = activeModel.validate();
                     Map<String, Object> response = new LinkedHashMap<>();
                     response.put("status", "SUCCESS");
                     response.put("message", "Model configuration updated and validated successfully.");
-                    response.put("model", buildModelDto(activeModel));
+                    response.put("model", modelDto);
                     response.put("validation", buildValidationDto(rep));
                     sendJsonResponse(exchange, 200, response);
                 } else {
@@ -2251,17 +2286,22 @@ public class TimetableHttpServer {
             }
 
             try {
-                activeModel.loadDefaultSchoolPreset();
-                if (activeConfigFile != null) {
-                    activeModel.persistScheduleToConfigFile(activeConfigFile);
+                ManualTimetableModel.ValidationReport rep;
+                Map<String, Object> modelDto;
+                synchronized (activeModel) {
+                    activeModel.loadDefaultSchoolPreset();
+                    if (activeConfigFile != null) {
+                        activeModel.persistScheduleToConfigFile(activeConfigFile);
+                    }
+                    editorService.markScheduleStale();
+                    rep = activeModel.validate();
+                    modelDto = buildModelDto(activeModel);
                 }
-                editorService.markScheduleStale();
-                ManualTimetableModel.ValidationReport rep = activeModel.validate();
 
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "SUCCESS");
                 response.put("message", "Reset active model to default SIES APJ School preset.");
-                response.put("model", buildModelDto(activeModel));
+                response.put("model", modelDto);
                 response.put("validation", buildValidationDto(rep));
 
                 sendJsonResponse(exchange, 200, response);
@@ -2282,7 +2322,10 @@ public class TimetableHttpServer {
             }
 
             try {
-                ManualTimetableModel.ValidationReport rep = activeModel.validate();
+                ManualTimetableModel.ValidationReport rep;
+                synchronized (activeModel) {
+                    rep = activeModel.validate();
+                }
 
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "SUCCESS");
