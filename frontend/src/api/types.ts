@@ -353,6 +353,7 @@ export interface SubjectSetupItem {
   name: string;
   category: 'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR';
   isLab: boolean;
+  isLinguistic?: boolean;
   weeklyPeriods?: number;
 }
 
@@ -445,6 +446,7 @@ export interface SetupModelDto {
   standardDivisions: Record<string, number>;
   classes: string[];
   subjects: SubjectSetupItem[];
+  linguisticSubjects?: string[];
   professors: ProfessorSetupItem[];
   bellSchedule: BellScheduleSetup;
   constraints?: ConstraintsSetupDto;
@@ -757,6 +759,8 @@ export interface ClassAnalyticsItem {
   maxAcademicStreakWithoutActivity: number;
   s1PenaltyUnits: number;
   s2PenaltyUnits: number;
+  s3PenaltyUnits?: number;
+  s6PenaltyUnits?: number;
   subjectBreakdown: SubjectShareItem[];
   insights: AnalyticsObservation[];
 }
@@ -788,6 +792,7 @@ export interface TeacherAnalyticsItem {
   freePeriodsByDay: Record<string, number[]>;
   s1AttributedPenalty: number;
   s2AttributedPenalty: number;
+  s5AttributedPenalty?: number;
   insights: AnalyticsObservation[];
 }
 
@@ -886,7 +891,10 @@ export interface SchoolOverviewMetrics {
   maxTeacherConsecutiveRunObserved: number;
   totalS1ConcentratedDays: number;
   totalS2ConsecutiveTwoPeriodOccurrences: number;
+  totalS3ClusteredWindows?: number;
   totalS4ImbalancedTeacherDays: number;
+  totalS5IdleGaps?: number;
+  totalS6HeavyAcademicRuns?: number;
   objectiveBreakdown: ObjectiveBreakdownItem[];
   observations: AnalyticsObservation[];
 }
@@ -1065,7 +1073,10 @@ export interface RepairObjectiveMetrics {
   qualityDelta: number;
   s1Delta: number;
   s2Delta: number;
+  s3Delta?: number;
   s4Delta: number;
+  s5Delta?: number;
+  s6Delta?: number;
   softObjectiveImpacts: Array<{
     constraintId: string;
     name: string;

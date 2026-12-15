@@ -31,6 +31,7 @@ subjects:
   activity: [P.E, P.E., COMPUTER, ART, CRAFT, MUSIC, LIBRARY, SCOUT & GUIDE, SELF
       DEFENCE, CCA]
   special_curricular: [VALUE EDUCATION, WATER SECURITY]
+  linguistic: [ENGLISH, HINDI, MARATHI, SANSKRIT]
   lab_resources: {COMPUTER: COMPUTER_LAB}
 solver: {time_limit_seconds: 60, num_search_workers: 8, random_seed: 42, log_search_progress: false}
 constraints:

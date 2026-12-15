@@ -27,12 +27,7 @@ export function resolveSoftObjectiveState(obj: {
   weight: number;
   implementationStatus?: ObjectiveImplementationStatus | string;
 }): UnifiedSoftObjectiveState {
-  if (
-    obj.implementationStatus === 'NOT_IMPLEMENTED' ||
-    obj.id === 'S3' ||
-    obj.id === 'S5' ||
-    obj.id === 'S6'
-  ) {
+  if (obj.implementationStatus === 'NOT_IMPLEMENTED') {
     return 'NOT_EVALUATED';
   }
   return obj.enabled && obj.weight > 0 ? 'ACTIVE' : 'INACTIVE';
@@ -103,11 +98,9 @@ const SOFT_PREFERENCE_PLAIN_COPY: Record<string, RulePlainCopy> = {
       'Places subjects with 2 periods per week on non-consecutive days for steadier weekly spacing.',
   },
   S3: {
-    title: 'Repeated Lecture Spacing / Morning Placement',
+    title: 'Space Repeated Subjects Evenly Through the Week',
     description:
-      'Not evaluated in automatic timetable generation or schedule scoring.',
-    inactiveNote:
-      'Not Evaluated: Conflicting definitions exist in the repository (repeated lecture spacing vs. morning core placement). Excluded from optimization and quality scoring.',
+      'Avoids crowding multi-period subjects (3+ lessons per week) onto back-to-back days when balanced spacing works.',
   },
   S4: {
     title: 'Keep Each Teacher’s Daily Workload Balanced',
@@ -115,18 +108,14 @@ const SOFT_PREFERENCE_PLAIN_COPY: Record<string, RulePlainCopy> = {
       'Distributes a teacher’s weekly lessons evenly across teaching days to prevent heavy overload days alongside light days.',
   },
   S5: {
-    title: 'Teacher Idle Gap Minimization / Time Window',
+    title: 'Minimize Teacher Mid-Day Waiting Gaps',
     description:
-      'Not evaluated in automatic timetable generation or schedule scoring.',
-    inactiveNote:
-      'Not Evaluated: Conflicting definitions exist in the repository (idle gap minimization vs. preferred time window). Excluded from optimization and quality scoring.',
+      'Groups each teacher’s lessons closer together within the day to cut unnecessary idle gaps between classes.',
   },
   S6: {
-    title: 'Academic Variety Sequencing / Afternoon Activities',
+    title: 'Prevent Long Runs of Heavy Academic Subjects',
     description:
-      'Not evaluated in automatic timetable generation or schedule scoring.',
-    inactiveNote:
-      'Not Evaluated: Conflicting definitions exist in the repository (academic sequencing vs. afternoon activity placement). Excluded from optimization and quality scoring.',
+      'Avoids scheduling more than 3 heavy academic periods in a row without an activity, special curricular, or language break.',
   },
 };
 
@@ -632,12 +621,17 @@ export function buildPlainInsightsFindings(
     });
   }
 
-  if (overview.totalS1ConcentratedDays === 0 && overview.totalS2ConsecutiveTwoPeriodOccurrences === 0) {
+  if (
+    overview.totalS1ConcentratedDays === 0 &&
+    overview.totalS2ConsecutiveTwoPeriodOccurrences === 0 &&
+    (overview.totalS3ClusteredWindows ?? 0) === 0
+  ) {
     findings.push({
       id: 'subject-spacing',
       severity: 'good',
       title: 'Subjects are spread nicely across school days',
-      whatItMeans: 'No classes have subjects clustered unnecessarily or two-period subjects scheduled on consecutive days.',
+      whatItMeans:
+        'No classes have subjects clustered unnecessarily or multi-period subjects grouped on consecutive days.',
       whyItMatters: 'Steady weekly spacing gives students regular practice without overload.',
       suggestedAction: { label: 'Inspect Subject Placement', section: 'subjects' },
     });

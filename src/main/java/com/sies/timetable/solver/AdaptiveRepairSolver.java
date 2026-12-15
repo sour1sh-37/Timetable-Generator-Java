@@ -25,33 +25,32 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       and strong preservation preferences.</li>
  * </ol>
  *
- * <p><b>Documented Objective Hierarchy & Penalty Scaling (strict radix over configured soft weights S1, S2, S4 in 1..500):</b>
+ * <p><b>Documented Objective Hierarchy & Penalty Scaling (strict radix over configured soft weights S1–S6 in 1..500):</b>
  * <ul>
  *   <li>Priority 1 — Hard Constraints H1–H10 & {@code HARD_LOCK}: Enforced as strict solver feasibility constraints.</li>
  *   <li>Priority 2/3 — Protection & Minimal Disruption:
- *       {@code W_MOVE_PROTECTED = 12_500_000} per moved {@code PROTECTED} slot (50x flexible weight),
- *       {@code W_MOVE_FLEXIBLE = 250_000} per moved {@code FLEXIBLE} slot (&gt; 5x max scaled S1+S2+S4 swing so
- *       soft optimization even at max weight=500 never causes unnecessary churn).</li>
+ *       {@code W_MOVE_PROTECTED = 25_000_000} per moved {@code PROTECTED} slot (50x flexible weight),
+ *       {@code W_MOVE_FLEXIBLE = 500_000} per moved {@code FLEXIBLE} slot (&gt; max scaled S1–S6 swing even at max weight=500 so
+ *       soft optimization never causes unnecessary churn).</li>
  *   <li>Priority 4 — Teacher Workload & Roster Stability:
- *       {@code W_TEACHER_DISRUPTED = 125_000} per additional teacher whose schedule changes,
- *       {@code W_TEACHER_DAY_LOAD_DELTA = 100_000} per period shift in a teacher's daily lecture count.</li>
+ *       {@code W_TEACHER_DISRUPTED = 250_000} per additional teacher whose schedule changes,
+ *       {@code W_TEACHER_DAY_LOAD_DELTA = 200_000} per period shift in a teacher's daily lecture count.</li>
  *   <li>Priority 5 — Class Stability:
- *       {@code W_CLASS_DISRUPTED = 75_000} per additional class disturbed beyond the edited class.</li>
+ *       {@code W_CLASS_DISRUPTED = 150_000} per additional class disturbed beyond the edited class.</li>
  *   <li>Priority 6/7 — Evaluated Soft Objectives & Tie-Breaking Placement Quality:
- *       Actual {@code S1}, {@code S2}, {@code S4} penalties scaled by {@code SOFT_OBJECTIVE_SCALE = 25}
+ *       Actual {@code S1}–{@code S6} penalties scaled by {@code SOFT_OBJECTIVE_SCALE = 25}
  *       so even minimum weight {@code 1} ({@code 25}) outranks placement tie-breakers ({@code +15} day shift,
  *       {@code +5} period shift; max single-slot {@code 20}), while reported metrics reflect unscaled validator units.</li>
- *   <li>{@code S3}, {@code S5}, {@code S6} remain {@code NOT_EVALUATED} with weight {@code 0}.</li>
  * </ul>
  */
 public class AdaptiveRepairSolver {
 
     // Documented integer objective weights (overflow-safe in int64: worst case < 1e10 << 9e18)
-    public static final int W_MOVE_PROTECTED = 12_500_000;
-    public static final int W_MOVE_FLEXIBLE = 250_000;
-    public static final int W_TEACHER_DISRUPTED = 125_000;
-    public static final int W_TEACHER_DAY_LOAD_DELTA = 100_000;
-    public static final int W_CLASS_DISRUPTED = 75_000;
+    public static final int W_MOVE_PROTECTED = 25_000_000;
+    public static final int W_MOVE_FLEXIBLE = 500_000;
+    public static final int W_TEACHER_DISRUPTED = 250_000;
+    public static final int W_TEACHER_DAY_LOAD_DELTA = 200_000;
+    public static final int W_CLASS_DISRUPTED = 150_000;
     public static final int SOFT_OBJECTIVE_SCALE = 25;
     public static final int W_PLACEMENT_DAY_SHIFT = 15;
     public static final int W_PLACEMENT_PERIOD_SHIFT = 5;
@@ -186,7 +185,10 @@ public class AdaptiveRepairSolver {
             double qualityDelta,
             int s1Delta,
             int s2Delta,
+            int s3Delta,
             int s4Delta,
+            int s5Delta,
+            int s6Delta,
             List<SoftImpactSummary> softObjectiveImpacts,
             List<TeacherWorkloadChange> teacherWorkloadChanges,
             List<ObjectiveHierarchyDoc> objectiveHierarchy
@@ -1438,9 +1440,12 @@ public class AdaptiveRepairSolver {
             obj.addTerm(tDisrupted, W_TEACHER_DISRUPTED);
         }
 
-        // Priority 4b & Priority 7 (S4): Teacher Daily Workload Stability + S4 Objective
+        // Priority 4b & Priority 6 (S4 & S5): Teacher Daily Workload Stability + S4 + S5 Idle Gaps
         int wS4 = config.getWeight("S4", 40);
         boolean evalS4 = config.isSoftConstraintEnabled("S4") && wS4 > 0;
+        int wS5 = config.getWeight("S5", 30);
+        boolean evalS5 = config.isSoftConstraintEnabled("S5") && wS5 > 0;
+
         for (int tIdx : affectedTeachersInScope) {
             Teacher teacher = recResult.teachers().get(tIdx);
             int weeklyLoad = teacher.getTotalWorkload();
@@ -1478,14 +1483,115 @@ public class AdaptiveRepairSolver {
                     model.addAbsEquality(s4Dev, LinearExpr.newBuilder().add(tDayLoad).add(-avgDaily).build());
                     obj.addTerm(s4Dev, (long) wS4 * SOFT_OBJECTIVE_SCALE);
                 }
+
+                // S5 teacher internal idle gaps on day d (Priority 6)
+                if (evalS5 && weeklyLoad >= 2 && pCount >= 3) {
+                    LinearArgument[] uArg = new LinearArgument[pCount];
+                    boolean[] canBe = new boolean[pCount];
+                    boolean[] mustBe = new boolean[pCount];
+                    for (int p = 0; p < pCount; p++) {
+                        if (frozenTeacherCount[tIdx][d][p] > 0) {
+                            uArg[p] = LinearExpr.constant(1);
+                            canBe[p] = true;
+                            mustBe[p] = true;
+                        } else {
+                            IntVar ft = freeTeachVarMap.get(tIdx + "_" + d + "_" + p);
+                            if (ft != null) {
+                                uArg[p] = ft;
+                                canBe[p] = true;
+                            } else {
+                                uArg[p] = LinearExpr.constant(0);
+                            }
+                        }
+                    }
+
+                    LinearArgument[] hasBefore = new LinearArgument[pCount];
+                    boolean[] preCan = new boolean[pCount];
+                    boolean[] preMust = new boolean[pCount];
+                    preCan[0] = canBe[0];
+                    preMust[0] = mustBe[0];
+                    hasBefore[0] = uArg[0];
+                    for (int p = 1; p <= pCount - 3; p++) {
+                        preCan[p] = preCan[p - 1] || canBe[p];
+                        preMust[p] = preMust[p - 1] || mustBe[p];
+                        if (preMust[p]) {
+                            hasBefore[p] = LinearExpr.constant(1);
+                        } else if (!preCan[p]) {
+                            hasBefore[p] = LinearExpr.constant(0);
+                        } else if (!preCan[p - 1]) {
+                            hasBefore[p] = uArg[p];
+                        } else if (!canBe[p]) {
+                            hasBefore[p] = hasBefore[p - 1];
+                        } else {
+                            IntVar hb = model.newBoolVar(String.format("rs5hb_t%d_d%d_p%d", tIdx, d, p));
+                            model.addGreaterOrEqual(hb, hasBefore[p - 1]);
+                            model.addGreaterOrEqual(hb, uArg[p]);
+                            model.addLessOrEqual(hb, LinearExpr.newBuilder().add(hasBefore[p - 1]).add(uArg[p]).build());
+                            hasBefore[p] = hb;
+                        }
+                    }
+
+                    LinearArgument[] hasAfter = new LinearArgument[pCount];
+                    boolean[] sufCan = new boolean[pCount];
+                    boolean[] sufMust = new boolean[pCount];
+                    sufCan[pCount - 1] = canBe[pCount - 1];
+                    sufMust[pCount - 1] = mustBe[pCount - 1];
+                    hasAfter[pCount - 1] = uArg[pCount - 1];
+                    for (int p = pCount - 2; p >= 2; p--) {
+                        sufCan[p] = sufCan[p + 1] || canBe[p];
+                        sufMust[p] = sufMust[p + 1] || mustBe[p];
+                        if (sufMust[p]) {
+                            hasAfter[p] = LinearExpr.constant(1);
+                        } else if (!sufCan[p]) {
+                            hasAfter[p] = LinearExpr.constant(0);
+                        } else if (!sufCan[p + 1]) {
+                            hasAfter[p] = uArg[p];
+                        } else if (!canBe[p]) {
+                            hasAfter[p] = hasAfter[p + 1];
+                        } else {
+                            IntVar ha = model.newBoolVar(String.format("rs5ha_t%d_d%d_p%d", tIdx, d, p));
+                            model.addGreaterOrEqual(ha, hasAfter[p + 1]);
+                            model.addGreaterOrEqual(ha, uArg[p]);
+                            model.addLessOrEqual(ha, LinearExpr.newBuilder().add(hasAfter[p + 1]).add(uArg[p]).build());
+                            hasAfter[p] = ha;
+                        }
+                    }
+
+                    for (int p = 1; p <= pCount - 2; p++) {
+                        if (!preCan[p - 1] || !sufCan[p + 1] || mustBe[p]) {
+                            continue; // gap always 0
+                        }
+                        if (preMust[p - 1] && sufMust[p + 1] && !canBe[p]) {
+                            continue; // constant gap == 1 (unmovable without changing boundary)
+                        }
+                        BoolVar gap = model.newBoolVar(String.format("rs5_t%d_d%d_p%d", tIdx, d, p));
+                        model.addLessOrEqual(gap, hasBefore[p - 1]);
+                        model.addLessOrEqual(gap, hasAfter[p + 1]);
+                        model.addLessOrEqual(LinearExpr.newBuilder().add(gap).add(uArg[p]).build(), 1);
+                        model.addGreaterOrEqual(
+                                gap,
+                                LinearExpr.newBuilder()
+                                        .add(hasBefore[p - 1])
+                                        .add(hasAfter[p + 1])
+                                        .addTerm(uArg[p], -1)
+                                        .add(-1)
+                                        .build()
+                        );
+                        obj.addTerm(gap, (long) wS5 * SOFT_OBJECTIVE_SCALE);
+                    }
+                }
             }
         }
 
-        // Priority 7 (S1 & S2): Evaluated Soft Objectives
+        // Priority 6 (S1, S2, S3, S6): Class-level Evaluated Soft Objectives
         int wS1 = config.getWeight("S1", 100);
         boolean evalS1 = config.isSoftConstraintEnabled("S1") && wS1 > 0;
         int wS2 = config.getWeight("S2", 80);
         boolean evalS2 = config.isSoftConstraintEnabled("S2") && wS2 > 0;
+        int wS3 = config.getWeight("S3", 50);
+        boolean evalS3 = config.isSoftConstraintEnabled("S3") && wS3 > 0;
+        int wS6 = config.getWeight("S6", 20);
+        boolean evalS6 = config.isSoftConstraintEnabled("S6") && wS6 > 0;
 
         for (int c : unlockedClasses) {
             SchoolClass sc = recResult.classes().get(c);
@@ -1572,6 +1678,167 @@ public class AdaptiveRepairSolver {
                                 LinearExpr.newBuilder().add(hasDay[d]).add(hasDay[d + 1]).build()
                         );
                         obj.addTerm(adj, (long) wS2 * SOFT_OBJECTIVE_SCALE);
+                    }
+                }
+
+                // S3: Spacing Between Repeated Subject Lectures (K >= 3)
+                if (evalS3 && numDays >= 2 && activeTargetsByClassAlloc[c][aIdx] > 0) {
+                    int windowLen = SoftConstraintBuilder.getS3WindowLength(k, numDays);
+                    int threshold = SoftConstraintBuilder.getS3DayThreshold(k, numDays);
+                    if (windowLen > 0 && threshold > 0 && windowLen <= numDays) {
+                        IntVar[] s3Flag = new IntVar[numDays];
+                        boolean[] canFlag = new boolean[numDays];
+                        boolean[] mustFlag = new boolean[numDays];
+                        for (int d = 0; d < numDays; d++) {
+                            int pCount = config.getDailyPeriods(days.get(d));
+                            int frozenDayAlloc = 0;
+                            List<BoolVar> freeDayAlloc = new ArrayList<>();
+                            for (int p = 0; p < pCount; p++) {
+                                SlotKey sk = SlotKey.of(sc, days.get(d), p + 1);
+                                if (!unlocked.contains(sk)) {
+                                    ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                    if (sa != null && Objects.equals(sa.allocation(), a)) {
+                                        frozenDayAlloc++;
+                                    }
+                                } else if (vars[c][d][p] != null && vars[c][d][p].containsKey(aIdx)) {
+                                    freeDayAlloc.add(vars[c][d][p].get(aIdx));
+                                }
+                            }
+                            if (pCount < threshold || frozenDayAlloc + freeDayAlloc.size() < threshold) {
+                                s3Flag[d] = model.newConstant(0);
+                            } else if (frozenDayAlloc >= threshold) {
+                                s3Flag[d] = model.newConstant(1);
+                                canFlag[d] = true;
+                                mustFlag[d] = true;
+                            } else {
+                                canFlag[d] = true;
+                                IntVar fl = model.newBoolVar(String.format("rs3f_c%d_a%d_d%d", c, aIdx, d));
+                                LinearExprBuilder dExpr = LinearExpr.newBuilder().add(frozenDayAlloc);
+                                freeDayAlloc.forEach(dExpr::add);
+                                LinearExpr totalOnDay = dExpr.build();
+                                model.addGreaterOrEqual(totalOnDay, LinearExpr.term(fl, threshold));
+                                model.addLessOrEqual(
+                                        totalOnDay,
+                                        LinearExpr.newBuilder()
+                                                .add(threshold - 1)
+                                                .addTerm(fl, pCount - threshold + 1)
+                                                .build()
+                                );
+                                s3Flag[d] = fl;
+                            }
+                        }
+
+                        for (int d = 0; d <= numDays - windowLen; d++) {
+                            boolean possible = true;
+                            boolean allFixed = true;
+                            for (int off = 0; off < windowLen; off++) {
+                                if (!canFlag[d + off]) {
+                                    possible = false;
+                                    break;
+                                }
+                                if (!mustFlag[d + off]) {
+                                    allFixed = false;
+                                }
+                            }
+                            if (!possible || allFixed) {
+                                continue;
+                            }
+                            IntVar clust = model.newBoolVar(String.format("rs3_c%d_a%d_d%d", c, aIdx, d));
+                            LinearExprBuilder winSum = LinearExpr.newBuilder();
+                            for (int off = 0; off < windowLen; off++) {
+                                model.addLessOrEqual(clust, s3Flag[d + off]);
+                                winSum.add(s3Flag[d + off]);
+                            }
+                            winSum.add(-(windowLen - 1));
+                            model.addGreaterOrEqual(clust, winSum.build());
+                            obj.addTerm(clust, (long) wS3 * SOFT_OBJECTIVE_SCALE);
+                        }
+                    }
+                }
+            }
+
+            // S6: Class Academic Variety & Sequencing (> 3 consecutive heavy periods)
+            if (evalS6) {
+                int runWindow = SoftConstraintBuilder.S6_MAX_CONSECUTIVE_HEAVY + 1;
+                Set<Integer> heavyIdx = new HashSet<>();
+                int totalHeavyK = 0;
+                for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                    TeachingAllocation a = allocs.get(aIdx);
+                    if (config.isHeavyAcademicSubject(a.getSubject())) {
+                        heavyIdx.add(aIdx);
+                        totalHeavyK += a.getPeriodCount();
+                    }
+                }
+                if (!heavyIdx.isEmpty() && totalHeavyK >= runWindow) {
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        if (pCount < runWindow) continue;
+
+                        boolean anyUnlockedOnDay = false;
+                        for (int p = 0; p < pCount; p++) {
+                            if (unlocked.contains(SlotKey.of(sc, day, p + 1))) {
+                                anyUnlockedOnDay = true;
+                                break;
+                            }
+                        }
+                        if (!anyUnlockedOnDay) continue;
+
+                        LinearArgument[] heavyExpr = new LinearArgument[pCount];
+                        boolean[] canHeavy = new boolean[pCount];
+                        boolean[] mustHeavy = new boolean[pCount];
+                        for (int p = 0; p < pCount; p++) {
+                            SlotKey sk = SlotKey.of(sc, day, p + 1);
+                            if (!unlocked.contains(sk)) {
+                                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                boolean h = sa != null && config.isHeavyAcademicSubject(sa.subject());
+                                canHeavy[p] = h;
+                                mustHeavy[p] = h;
+                                heavyExpr[p] = LinearExpr.constant(h ? 1 : 0);
+                            } else if (vars[c][d][p] != null) {
+                                LinearExprBuilder hSum = LinearExpr.newBuilder();
+                                int terms = 0;
+                                for (Map.Entry<Integer, BoolVar> e : vars[c][d][p].entrySet()) {
+                                    if (heavyIdx.contains(e.getKey())) {
+                                        hSum.add(e.getValue());
+                                        terms++;
+                                    }
+                                }
+                                if (terms > 0) {
+                                    canHeavy[p] = true;
+                                    heavyExpr[p] = hSum.build();
+                                } else {
+                                    heavyExpr[p] = LinearExpr.constant(0);
+                                }
+                            } else {
+                                heavyExpr[p] = LinearExpr.constant(0);
+                            }
+                        }
+
+                        for (int p = 0; p <= pCount - runWindow; p++) {
+                            boolean possible = true;
+                            boolean allFixed = true;
+                            for (int off = 0; off < runWindow; off++) {
+                                if (!canHeavy[p + off]) {
+                                    possible = false;
+                                    break;
+                                }
+                                if (!mustHeavy[p + off]) {
+                                    allFixed = false;
+                                }
+                            }
+                            if (!possible || allFixed) continue;
+
+                            BoolVar run4 = model.newBoolVar(String.format("rs6_c%d_d%d_p%d", c, d, p));
+                            LinearExprBuilder winSum = LinearExpr.newBuilder();
+                            for (int off = 0; off < runWindow; off++) {
+                                model.addLessOrEqual(run4, heavyExpr[p + off]);
+                                winSum.add(heavyExpr[p + off]);
+                            }
+                            winSum.add(-(runWindow - 1));
+                            model.addGreaterOrEqual(run4, winSum.build());
+                            obj.addTerm(run4, (long) wS6 * SOFT_OBJECTIVE_SCALE);
+                        }
                     }
                 }
             }
@@ -1860,11 +2127,11 @@ public class AdaptiveRepairSolver {
             teacherWorkloadChanges.add(new TeacherWorkloadChange(tCode, t.getFullName(), movedSlotsForT, dayDeltas));
         }
 
-        // Compute soft objective impacts preserving exact S1/S2/S4 evaluated vs S3/S5/S6 NOT_EVALUATED contract
+        // Compute soft objective impacts across all 6 evaluated objectives S1–S6
         Map<String, ScheduleValidator.ConstraintCheck> beforeChecks = indexChecks(baselineVal);
         Map<String, ScheduleValidator.ConstraintCheck> afterChecks = indexChecks(candVal);
         List<SoftImpactSummary> softImpacts = new ArrayList<>();
-        int s1Delta = 0, s2Delta = 0, s4Delta = 0;
+        int s1Delta = 0, s2Delta = 0, s3Delta = 0, s4Delta = 0, s5Delta = 0, s6Delta = 0;
 
         for (String cid : List.of("S1", "S2", "S3", "S4", "S5", "S6")) {
             ScheduleValidator.ConstraintCheck bc = beforeChecks.get(cid);
@@ -1873,19 +2140,22 @@ public class AdaptiveRepairSolver {
             int pBefore = evaluated && bc != null ? bc.penaltyScore() : 0;
             int pAfter = evaluated && ac != null ? ac.penaltyScore() : 0;
             int pDelta = pAfter - pBefore;
-            if ("S1".equals(cid)) s1Delta = pDelta;
-            if ("S2".equals(cid)) s2Delta = pDelta;
-            if ("S4".equals(cid)) s4Delta = pDelta;
+            switch (cid) {
+                case "S1" -> s1Delta = pDelta;
+                case "S2" -> s2Delta = pDelta;
+                case "S3" -> s3Delta = pDelta;
+                case "S4" -> s4Delta = pDelta;
+                case "S5" -> s5Delta = pDelta;
+                case "S6" -> s6Delta = pDelta;
+            }
 
             String name = ac != null ? ac.name() : (bc != null ? bc.name() : cid);
-            String st = ac != null ? ac.status() : "NOT_EVALUATED";
+            String st = ac != null ? ac.status() : "DISABLED";
             String note = ac != null && ac.definitionNote() != null
                     ? ac.definitionNote()
                     : (evaluated
                         ? "Evaluated in CP-SAT and ScheduleValidator."
-                        : ("DISABLED".equalsIgnoreCase(st)
-                            ? "Inactive (disabled by administrator; excluded from optimization)."
-                            : "Unscored placeholder objective (Not Evaluated)."));
+                        : "Inactive (disabled by administrator; excluded from optimization).");
             softImpacts.add(new SoftImpactSummary(cid, name, evaluated, pBefore, pAfter, pDelta, st, note));
         }
 
@@ -1908,7 +2178,10 @@ public class AdaptiveRepairSolver {
                 round2(candVal.overallQualityIndex() - baselineVal.overallQualityIndex()),
                 s1Delta,
                 s2Delta,
+                s3Delta,
                 s4Delta,
+                s5Delta,
+                s6Delta,
                 softImpacts,
                 teacherWorkloadChanges,
                 documentedHierarchy()
@@ -2081,7 +2354,7 @@ public class AdaptiveRepairSolver {
         int pen = baseVal != null ? baseVal.totalSoftPenalty() : 0;
         double q = baseVal != null ? round2(baseVal.overallQualityIndex()) : 0.0;
         return new RepairObjectiveMetrics(
-                0, 0, 0, 0, 0, pen, pen, 0, q, q, 0.0, 0, 0, 0,
+                0, 0, 0, 0, 0, pen, pen, 0, q, q, 0.0, 0, 0, 0, 0, 0, 0,
                 Collections.emptyList(), Collections.emptyList(), documentedHierarchy()
         );
     }
@@ -2093,15 +2366,15 @@ public class AdaptiveRepairSolver {
                 new ObjectiveHierarchyDoc("PROTECTED Slot Displacement", W_MOVE_PROTECTED, "2 (50x Flexible)",
                         "Prevents moving PROTECTED assignments unless no pure-FLEXIBLE repair exists."),
                 new ObjectiveHierarchyDoc("FLEXIBLE Slot Displacement", W_MOVE_FLEXIBLE, "3 (> Max Soft Swing)",
-                        "Strongly prefers minimal slot changes; strictly dominates even w=500 S1/S2/S4 deltas so unaffected slots remain intact."),
+                        "Strongly prefers minimal slot changes; strictly dominates even w=500 S1–S6 deltas so unaffected slots remain intact."),
                 new ObjectiveHierarchyDoc("Distinct Teachers Disrupted", W_TEACHER_DISRUPTED, "4a",
                         "Concentrates adjustments onto as few teachers as possible."),
                 new ObjectiveHierarchyDoc("Teacher Daily Load Shift", W_TEACHER_DAY_LOAD_DELTA, "4b",
                         "Minimizes shifts in each teacher's daily lecture count relative to baseline."),
                 new ObjectiveHierarchyDoc("Distinct Classes Disrupted", W_CLASS_DISRUPTED, "5",
                         "Prefers keeping repair moves inside already-affected classes."),
-                new ObjectiveHierarchyDoc("Evaluated Soft Objectives (S1, S2, S4)", SOFT_OBJECTIVE_SCALE, "6 (25x Weight Scale)",
-                        "Preserves or improves existing evaluated soft objectives S1, S2, S4 across all valid weights (1..500); S3/S5/S6 remain NOT_EVALUATED."),
+                new ObjectiveHierarchyDoc("Evaluated Soft Objectives (S1–S6)", SOFT_OBJECTIVE_SCALE, "6 (25x Weight Scale)",
+                        "Preserves or improves all six evaluated soft objectives (S1–S6) across configured weights (0..500)."),
                 new ObjectiveHierarchyDoc("Subject Placement Tie-Breaker", W_PLACEMENT_DAY_SHIFT, "7 (< Scaled Soft)",
                         "Breaks ties among equal-disruption repairs by preferring original subject day/period alignment.")
         );

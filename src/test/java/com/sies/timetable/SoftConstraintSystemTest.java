@@ -133,12 +133,15 @@ public class SoftConstraintSystemTest {
         assertEquals(250L * 2 * 3, coeffs.getOrDefault("excess", 0L), "S1 coefficient sum must equal wS1 * allocs * days");
         assertEquals(150L * 2, coeffs.getOrDefault("adj", 0L), "S2 coefficient sum must equal wS2 * adjacent pairs");
         assertEquals(95L * 3, coeffs.getOrDefault("dev", 0L), "S4 coefficient sum must equal wS4 * teacher days");
-        assertEquals(3, coeffs.size(), "Only S1 (excess), S2 (adj), and S4 (dev) terms may exist; S3/S5/S6 excluded");
+        assertEquals(3, coeffs.size(), "On 3-day/2-period grid only S1 (excess), S2 (adj), and S4 (dev) terms apply");
 
-        // Now disable S1, set S2 weight=0, disable S4 -> zero objective terms built!
+        // Now disable S1, S2, S3, S4, S5, S6 -> zero objective terms built!
         cfg.setSoftConstraintEnabled("S1", false);
         cfg.setSoftConstraintWeight("S2", 0);
+        cfg.setSoftConstraintEnabled("S3", false);
         cfg.setSoftConstraintEnabled("S4", false);
+        cfg.setSoftConstraintEnabled("S5", false);
+        cfg.setSoftConstraintEnabled("S6", false);
         CpModel disabledModel = new CpModel();
         IntVar[][][][] xd = new IntVar[1][numDays][2][allocs.size()];
         for (int d = 0; d < numDays; d++) {
@@ -151,7 +154,7 @@ public class SoftConstraintSystemTest {
         LinearExpr objDisabled = SoftConstraintBuilder.buildObjective(disabledModel, xd, rec, cfg);
         disabledModel.minimize(objDisabled);
         assertEquals(0, disabledModel.model().getObjective().getVarsCount(),
-                "Disabling all supported objectives must produce empty objective regardless of S3/S5/S6");
+                "Disabling all S1-S6 objectives must produce empty objective");
     }
 
     @Test
@@ -243,7 +246,7 @@ public class SoftConstraintSystemTest {
         assertEquals(220, allOn.totalSoftPenalty());
         assertEquals(100.0 - (220.0 / 500.0), allOn.overallQualityIndex(), 1e-6);
 
-        // Disable S4 -> S4 status must be DISABLED (0 penalty); S3/S5/S6 remain NOT_EVALUATED even with weight=0 or 500
+        // Disable S4 and S3 -> both must report DISABLED (0 penalty), while active S5 & S6 report OPTIMIZED
         cfg.setSoftConstraintEnabled("S4", false);
         cfg.setSoftConstraintEnabled("S3", false);
         cfg.setSoftConstraintWeight("S3", 0);
@@ -257,11 +260,17 @@ public class SoftConstraintSystemTest {
         assertFalse(cS4.activeInSolver());
         assertEquals(0, cS4.penaltyScore());
 
-        for (String unimplId : List.of("S3", "S5", "S6")) {
-            ScheduleValidator.ConstraintCheck uc = s4Off.checks().stream().filter(c -> unimplId.equals(c.constraintId())).findFirst().orElseThrow();
-            assertEquals("NOT_EVALUATED", uc.status(), unimplId + " must always report NOT_EVALUATED cleanly");
-            assertEquals("NOT_IMPLEMENTED", uc.implementationStatus());
-            assertFalse(uc.activeInSolver());
+        ScheduleValidator.ConstraintCheck cS3 = s4Off.checks().stream().filter(c -> "S3".equals(c.constraintId())).findFirst().orElseThrow();
+        assertEquals("DISABLED", cS3.status());
+        assertEquals("DISABLED", cS3.implementationStatus());
+        assertFalse(cS3.activeInSolver());
+        assertEquals(0, cS3.penaltyScore());
+
+        for (String activeRem : List.of("S5", "S6")) {
+            ScheduleValidator.ConstraintCheck uc = s4Off.checks().stream().filter(c -> activeRem.equals(c.constraintId())).findFirst().orElseThrow();
+            assertEquals("OPTIMIZED", uc.status(), activeRem + " must report OPTIMIZED when active");
+            assertEquals("IMPLEMENTED_AND_EVALUATED", uc.implementationStatus());
+            assertTrue(uc.activeInSolver());
             assertEquals(0, uc.penaltyScore());
         }
 
@@ -318,7 +327,7 @@ public class SoftConstraintSystemTest {
             );
             assertEquals(400, badCompatResp.statusCode());
 
-            // 2. Valid update + attempted activation of S3/S5/S6 -> supported updated, S3/S5/S6 forced inert & weight=0
+            // 2. Valid update across all S1..S6: S1,S3,S4,S5 enabled; S2 & S6 disabled
             String updatePayload = """
                     {
                       "softConstraints": {
@@ -327,7 +336,7 @@ public class SoftConstraintSystemTest {
                         "S3": {"enabled": true, "weight": 300},
                         "S4": {"enabled": true, "weight": 1},
                         "S5": {"enabled": true, "weight": 200},
-                        "S6": {"enabled": true, "weight": 100}
+                        "S6": {"enabled": false, "weight": 100}
                       }
                     }
                     """;
@@ -350,15 +359,22 @@ public class SoftConstraintSystemTest {
             assertFalse(softDto.get("S2").get("enabled").asBoolean());
             assertEquals("DISABLED", softDto.get("S2").get("implementationStatus").asText());
 
+            assertEquals(300, softDto.get("S3").get("weight").asInt());
+            assertTrue(softDto.get("S3").get("enabled").asBoolean());
+            assertTrue(softDto.get("S3").get("activeInSolver").asBoolean());
+            assertEquals("IMPLEMENTED_AND_EVALUATED", softDto.get("S3").get("implementationStatus").asText());
+
             assertEquals(1, softDto.get("S4").get("weight").asInt());
             assertTrue(softDto.get("S4").get("activeInSolver").asBoolean());
 
-            for (String unimpl : List.of("S3", "S5", "S6")) {
-                assertFalse(softDto.get(unimpl).get("enabled").asBoolean(), unimpl + " enabled must stay false");
-                assertEquals(0, softDto.get(unimpl).get("weight").asInt(), unimpl + " weight must remain 0");
-                assertFalse(softDto.get(unimpl).get("activeInSolver").asBoolean());
-                assertEquals("NOT_IMPLEMENTED", softDto.get(unimpl).get("implementationStatus").asText());
-            }
+            assertEquals(200, softDto.get("S5").get("weight").asInt());
+            assertTrue(softDto.get("S5").get("enabled").asBoolean());
+            assertTrue(softDto.get("S5").get("activeInSolver").asBoolean());
+            assertEquals("IMPLEMENTED_AND_EVALUATED", softDto.get("S5").get("implementationStatus").asText());
+
+            assertFalse(softDto.get("S6").get("enabled").asBoolean());
+            assertFalse(softDto.get("S6").get("activeInSolver").asBoolean());
+            assertEquals("DISABLED", softDto.get("S6").get("implementationStatus").asText());
 
             // 3. Reload persisted YAML directly via SchoolConfig.load and verify exact persistence
             assertTrue(yamlFile.exists());
@@ -366,11 +382,14 @@ public class SoftConstraintSystemTest {
             assertEquals(500, reloaded.getWeight("S1", 0));
             assertTrue(reloaded.isSoftConstraintEnabled("S1"));
             assertFalse(reloaded.isSoftConstraintEnabled("S2"));
+            assertTrue(reloaded.isSoftConstraintEnabled("S3"));
+            assertEquals(300, reloaded.getWeight("S3", 0));
             assertEquals(1, reloaded.getWeight("S4", 0));
-            assertFalse(reloaded.isSoftConstraintEnabled("S3"));
-            assertEquals(0, reloaded.getWeight("S3", 99));
+            assertTrue(reloaded.isSoftConstraintEnabled("S5"));
+            assertEquals(200, reloaded.getWeight("S5", 0));
+            assertFalse(reloaded.isSoftConstraintEnabled("S6"));
 
-            // 4. Verify EditPreview & AdaptiveRepairSolver respect disabled S2 vs active S1/S4 vs NOT_EVALUATED S3/S5/S6
+            // 4. Verify EditPreview & AdaptiveRepairSolver respect active S1,S3,S4,S5 vs DISABLED S2,S6
             Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
             activeModel.clearSubjects();
             activeModel.addSubject(math);
@@ -397,18 +416,26 @@ public class SoftConstraintSystemTest {
                     .filter(i -> "S2".equals(i.constraintId())).findFirst().orElseThrow();
             var s3Impact = editOutcome.preview().softObjectiveImpacts().stream()
                     .filter(i -> "S3".equals(i.constraintId())).findFirst().orElseThrow();
+            var s6Impact = editOutcome.preview().softObjectiveImpacts().stream()
+                    .filter(i -> "S6".equals(i.constraintId())).findFirst().orElseThrow();
             assertEquals("DISABLED", s2Impact.status());
             assertFalse(s2Impact.evaluated());
-            assertEquals("NOT_EVALUATED", s3Impact.status());
-            assertFalse(s3Impact.evaluated());
+            assertEquals("OPTIMIZED", s3Impact.status());
+            assertTrue(s3Impact.evaluated());
+            assertEquals("DISABLED", s6Impact.status());
+            assertFalse(s6Impact.evaluated());
 
             ScheduleEditorService.RepairPreviewOutcome repairPreview = editor.previewRepair(
                     "5-A", "REPAIR_CONFLICTS", null, null, null, null, null, 15
             );
             var repairS2 = repairPreview.repair().metrics().softObjectiveImpacts().stream()
                     .filter(i -> "S2".equals(i.constraintId())).findFirst().orElseThrow();
+            var repairS3 = repairPreview.repair().metrics().softObjectiveImpacts().stream()
+                    .filter(i -> "S3".equals(i.constraintId())).findFirst().orElseThrow();
             assertEquals("DISABLED", repairS2.statusAfter());
             assertFalse(repairS2.evaluated());
+            assertEquals("OPTIMIZED", repairS3.statusAfter());
+            assertTrue(repairS3.evaluated());
         } finally {
             server.stop(0);
         }

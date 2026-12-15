@@ -486,25 +486,18 @@ public class ScheduleEditorServiceTest {
         assertTrue(valA.preview().otherExistingWarningsCount() >= 1,
                 "Unrelated Class B warning must be counted in otherExistingWarningsCount, not attributed to Class A");
 
-        // Verify S3, S5, S6 report NOT_EVALUATED in validator & evaluated=false in preview with 0 delta
+        // Verify all soft objectives S1–S6 report OPTIMIZED in validator and evaluated=true in preview
         for (ScheduleValidator.ConstraintCheck chk : postPrepVal.checks()) {
-            if ("S3".equals(chk.constraintId()) || "S5".equals(chk.constraintId()) || "S6".equals(chk.constraintId())) {
-                assertEquals("NOT_EVALUATED", chk.status(),
-                        "Stubbed constraint " + chk.constraintId() + " must not report OPTIMIZED");
-                assertEquals(0, chk.penaltyScore());
+            if (chk.constraintId().startsWith("S")) {
+                assertEquals("OPTIMIZED", chk.status(),
+                        "Evaluated constraint " + chk.constraintId() + " must report OPTIMIZED when active");
+                assertTrue(chk.activeInSolver());
             }
         }
+        assertEquals(6, valA.preview().softObjectiveImpacts().size());
         for (ScheduleEditorService.SoftObjectiveImpact imp : valA.preview().softObjectiveImpacts()) {
-            if ("S3".equals(imp.constraintId()) || "S5".equals(imp.constraintId()) || "S6".equals(imp.constraintId())) {
-                assertFalse(imp.evaluated(), imp.constraintId() + " must report evaluated=false");
-                assertEquals(0, imp.penaltyBefore());
-                assertEquals(0, imp.penaltyAfter());
-                assertEquals(0, imp.penaltyDelta());
-                assertTrue(imp.note().toLowerCase().contains("not scored"),
-                        "Stub note should explicitly state objective is not scored");
-            } else {
-                assertTrue(imp.evaluated(), imp.constraintId() + " should report evaluated=true");
-            }
+            assertTrue(imp.evaluated(), imp.constraintId() + " should report evaluated=true when active");
+            assertEquals("OPTIMIZED", imp.status());
         }
     }
 

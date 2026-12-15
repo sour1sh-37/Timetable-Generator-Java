@@ -10,16 +10,26 @@ public class Subject implements Comparable<Subject> {
     private final String normalizedName;
     private final SubjectCategory category;
     private final boolean requiresLab;
+    private final boolean linguistic;
 
     public Subject(String name, String normalizedName, SubjectCategory category, boolean requiresLab) {
+        this(name, normalizedName, category, requiresLab, false);
+    }
+
+    public Subject(String name, String normalizedName, SubjectCategory category, boolean requiresLab, boolean linguistic) {
         this.name = name;
         this.normalizedName = normalizedName;
         this.category = category;
         this.requiresLab = requiresLab;
+        this.linguistic = linguistic;
     }
 
     public Subject(String name, SubjectCategory category, boolean requiresLab) {
-        this(name, name, category, requiresLab);
+        this(name, name, category, requiresLab, false);
+    }
+
+    public Subject(String name, SubjectCategory category, boolean requiresLab, boolean linguistic) {
+        this(name, name, category, requiresLab, linguistic);
     }
 
     public String getName() {
@@ -44,6 +54,10 @@ public class Subject implements Comparable<Subject> {
 
     public boolean isRequiresLab() {
         return requiresLab;
+    }
+
+    public boolean isLinguistic() {
+        return linguistic;
     }
 
     public boolean isPhysicalEducation() {

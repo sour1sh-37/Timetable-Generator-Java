@@ -251,7 +251,7 @@ public class TimetableHttpServer {
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "UP");
                 response.put("service", "SIES APJ School Timetable Generator Engine");
-                response.put("apiVersion", "1.3.0");
+                response.put("apiVersion", "1.4.0");
                 response.put("port", getPort());
                 response.put("timestamp", System.currentTimeMillis());
                 response.put("jvm", jvmStats);
@@ -1555,9 +1555,11 @@ public class TimetableHttpServer {
             sm.put("name", s.getName());
             sm.put("category", s.getCategory() != null ? s.getCategory().name() : "CORE_ACADEMIC");
             sm.put("isLab", s.isRequiresLab());
+            sm.put("isLinguistic", model.isLinguisticSubject(s));
             subjectsList.add(sm);
         }
         dto.put("subjects", subjectsList);
+        dto.put("linguisticSubjects", new ArrayList<>(model.getLinguisticSubjects()));
 
         List<Map<String, Object>> profsList = new ArrayList<>();
         for (ManualTimetableModel.ProfessorEntry p : model.getProfessors()) {
@@ -1695,20 +1697,20 @@ public class TimetableHttpServer {
                 "Separates 2-period subjects by at least one intervening day for optimal pedagogical retention.",
                 model.isSoftConstraintEnabled("S2"), model.getSoftConstraintWeight("S2", 80), 80);
 
-        addSoftConstraintInfo(sc, "S3", "Core Subjects Morning Placement",
-                "Prefers placing core academic subjects (Maths, Science, English) in morning high-attention periods.",
+        addSoftConstraintInfo(sc, "S3", "Spacing Between Repeated Subject Lectures",
+                "Spaces multi-period subjects (3+ periods/week) across the week and avoids consecutive-day clustering.",
                 model.isSoftConstraintEnabled("S3"), model.getSoftConstraintWeight("S3", 50), 50);
 
         addSoftConstraintInfo(sc, "S4", "Teacher Daily Workload Balance",
                 "Minimizes variance in daily teaching periods per teacher across the working week.",
                 model.isSoftConstraintEnabled("S4"), model.getSoftConstraintWeight("S4", 40), 40);
 
-        addSoftConstraintInfo(sc, "S5", "Preferred Teacher Time Window",
-                "Minimizes idle waiting gaps and promotes compact instructional blocks in teacher timetables.",
+        addSoftConstraintInfo(sc, "S5", "Teacher Idle Gap Minimization",
+                "Minimizes unassigned idle gap periods between a teacher's first and last class each day.",
                 model.isSoftConstraintEnabled("S5"), model.getSoftConstraintWeight("S5", 30), 30);
 
-        addSoftConstraintInfo(sc, "S6", "Activity Subject Afternoon Placement",
-                "Prefers scheduling co-curricular arts, music, and craft activities during afternoon sessions.",
+        addSoftConstraintInfo(sc, "S6", "Class Academic Variety & Sequencing",
+                "Avoids clustering more than 3 consecutive heavy academic periods without a co-curricular, special, or linguistic break.",
                 model.isSoftConstraintEnabled("S6"), model.getSoftConstraintWeight("S6", 20), 20);
 
         root.put("softConstraints", sc);
@@ -1731,7 +1733,7 @@ public class TimetableHttpServer {
 
     private void addSoftConstraintInfo(Map<String, Object> target, String id, String name, String desc,
                                        boolean enabled, int weight, int defaultWeight) {
-        boolean implementedInSolver = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
+        boolean implementedInSolver = id.matches("S[1-6]");
         boolean activeInSolver = implementedInSolver && enabled && weight > 0;
         String implStatus = !implementedInSolver
                 ? "NOT_IMPLEMENTED"
@@ -1757,23 +1759,20 @@ public class TimetableHttpServer {
                 info.put("hasDefinitionConflict", false);
             }
             case "S3" -> {
-                info.put("canonicalDefinition", "docs/CONSTRAINTS.md & sample-constraints.csv: Spacing / Gap Between Repeated Subject Lectures.");
-                info.put("hasDefinitionConflict", true);
-                info.put("specConflictNote", "Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md (repeated lecture spacing) and legacy UI (Core Subjects Morning Placement).");
+                info.put("canonicalDefinition", "Spacing Between Repeated Subject Lectures (K>=3 balanced pigeonhole spacing avoiding consecutive-day clusters).");
+                info.put("hasDefinitionConflict", false);
             }
             case "S4" -> {
                 info.put("canonicalDefinition", "Teacher Daily Workload Balance around weekly mean L_t / days (L1 linear deviation in solver & validator).");
                 info.put("hasDefinitionConflict", false);
             }
             case "S5" -> {
-                info.put("canonicalDefinition", "docs/CONSTRAINTS.md & sample-constraints.csv: Teacher Idle Gap Minimization (compact schedules).");
-                info.put("hasDefinitionConflict", true);
-                info.put("specConflictNote", "Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md (idle gap minimization) and legacy UI (Preferred Teacher Time Window).");
+                info.put("canonicalDefinition", "Teacher Idle Gap Minimization (minimizes unassigned gap periods between a teacher's first and last class per day).");
+                info.put("hasDefinitionConflict", false);
             }
             case "S6" -> {
-                info.put("canonicalDefinition", "docs/CONSTRAINTS.md & sample-constraints.csv: Class Academic Variety & Sequencing (>3 rigorous academic periods).");
-                info.put("hasDefinitionConflict", true);
-                info.put("specConflictNote", "Not implemented in CP-SAT or scored by validator. Conflicting definitions exist between docs/CONSTRAINTS.md (academic sequencing) and legacy UI (Activity Subject Afternoon Placement).");
+                info.put("canonicalDefinition", "Class Academic Variety & Sequencing (penalizes >3 consecutive heavy academic periods without co-curricular, special, or linguistic breaks).");
+                info.put("hasDefinitionConflict", false);
             }
             default -> info.put("hasDefinitionConflict", false);
         }
@@ -1838,11 +1837,7 @@ public class TimetableHttpServer {
         if (scObj instanceof Map<?, ?> scMap) {
             for (Map.Entry<?, ?> e : scMap.entrySet()) {
                 String id = e.getKey().toString().trim().toUpperCase();
-                boolean implemented = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
-                if (!implemented) {
-                    // Unevaluated placeholders (S3, S5, S6) cannot be activated until formally reconciled and implemented
-                    model.setSoftConstraintEnabled(id, false);
-                    model.setSoftConstraintWeight(id, 0);
+                if (!id.matches("S[1-6]")) {
                     continue;
                 }
                 if (e.getValue() instanceof Map<?, ?> em) {
@@ -1872,13 +1867,11 @@ public class TimetableHttpServer {
             }
         }
 
-        // Backward-compatible weights map (supported S1/S2/S4; rejects negative or >500 weights)
+        // Backward-compatible weights map (all S1..S6; rejects negative or >500 weights)
         if (cMap.containsKey("weights") && cMap.get("weights") instanceof Map<?, ?> wMap) {
             for (Map.Entry<?, ?> e : wMap.entrySet()) {
                 String id = e.getKey().toString().trim().toUpperCase();
-                if (!"S1".equals(id) && !"S2".equals(id) && !"S4".equals(id)) {
-                    model.setSoftConstraintEnabled(id, false);
-                    model.setSoftConstraintWeight(id, 0);
+                if (!id.matches("S[1-6]")) {
                     continue;
                 }
                 int w = requireInt(e.getValue(), "weights." + id);
@@ -2181,8 +2174,19 @@ public class TimetableHttpServer {
                     }
 
                     // 3. Subjects
+                    if (payload.containsKey("linguisticSubjects") && payload.get("linguisticSubjects") instanceof List<?> lingList) {
+                        List<String> lingNames = new ArrayList<>();
+                        for (Object o : lingList) {
+                            if (o != null && !o.toString().trim().isEmpty()) {
+                                lingNames.add(o.toString().trim());
+                            }
+                        }
+                        activeModel.setLinguisticSubjects(lingNames);
+                    }
                     if (payload.containsKey("subjects") && payload.get("subjects") instanceof List<?> subList) {
+                        Set<String> prevLing = new LinkedHashSet<>(activeModel.getLinguisticSubjects());
                         activeModel.clearSubjects();
+                        Set<String> updatedLing = new LinkedHashSet<>();
                         for (Object sObj : subList) {
                             if (sObj instanceof Map<?, ?> sm) {
                                 String code = sm.get("code") != null ? sm.get("code").toString() : "";
@@ -2195,8 +2199,17 @@ public class TimetableHttpServer {
                                     cat = SubjectCategory.CORE_ACADEMIC;
                                 }
                                 boolean isLab = Boolean.TRUE.equals(sm.get("isLab"));
-                                activeModel.addSubject(new Subject(name, code, cat, isLab));
+                                boolean isLing = sm.containsKey("isLinguistic")
+                                        ? Boolean.TRUE.equals(sm.get("isLinguistic"))
+                                        : prevLing.contains(code.toUpperCase().trim());
+                                if (isLing) {
+                                    updatedLing.add(code.toUpperCase().trim());
+                                }
+                                activeModel.addSubject(new Subject(name, code, cat, isLab, isLing));
                             }
+                        }
+                        if (!payload.containsKey("linguisticSubjects")) {
+                            activeModel.setLinguisticSubjects(updatedLing);
                         }
                     }
 
@@ -2222,7 +2235,8 @@ public class TimetableHttpServer {
                                             String sCode = am.get("subjectCode") != null ? am.get("subjectCode").toString() : "";
                                             Subject subj = activeModel.findSubject(sCode);
                                             if (subj == null) {
-                                                subj = new Subject(sCode, sCode, SubjectCategory.CORE_ACADEMIC, false);
+                                                subj = new Subject(sCode, sCode, SubjectCategory.CORE_ACADEMIC, false,
+                                                        activeModel.getLinguisticSubjects().contains(sCode.toUpperCase().trim()));
                                                 activeModel.addSubject(subj);
                                             }
                                             int weekly = am.get("weeklyLectures") != null ? ((Number) am.get("weeklyLectures")).intValue() : 1;

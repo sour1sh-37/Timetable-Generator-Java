@@ -21,76 +21,68 @@ import {
 } from '../src/utils/softObjectiveState.ts';
 import { DEFAULT_CONSTRAINTS } from '../src/utils/constraintDefaults.ts';
 
-test('getHardRuleCopy and getSoftRuleCopy produce unified administrator copy and classify S3/S5/S6 strictly as Not Evaluated', () => {
+test('getHardRuleCopy and getSoftRuleCopy produce unified administrator copy for all active rules S1-S6', () => {
   const h4 = getHardRuleCopy('H4', 'No Teacher Double-Booking', 'Strict clash rule');
   assert.match(h4.title, /One Teacher in One Class/i);
   assert.equal(h4.technicalName, 'No Teacher Double-Booking');
 
-  for (const activeId of ['S1', 'S2', 'S4']) {
+  for (const activeId of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) {
     const soft = getSoftRuleCopy(activeId, 'Fallback Name', 'Fallback Desc');
     assert.ok(soft.title.length > 5);
+    assert.ok(soft.description.length > 10);
     assert.equal(soft.inactiveNote, undefined);
-  }
-
-  for (const unimplId of ['S3', 'S5', 'S6']) {
-    const soft = getSoftRuleCopy(unimplId, 'Legacy Title', 'Legacy Desc');
-    assert.match(soft.inactiveNote ?? '', /Not Evaluated/i);
-    assert.match(soft.inactiveNote ?? '', /Excluded from optimization/i);
   }
 });
 
-test('resolveSoftObjectiveState and state transitions enforce Active, Inactive, and Not Evaluated semantics cleanly', () => {
+test('resolveSoftObjectiveState and state transitions enforce Active and Inactive semantics across S1-S6 cleanly', () => {
   const baseline = resetConstraintsToDefaults();
-  assert.equal(countActiveSoftObjectives(baseline), 3);
-  assert.equal(sumActiveSoftWeights(baseline), 220);
+  assert.equal(countActiveSoftObjectives(baseline), 6);
+  assert.equal(sumActiveSoftWeights(baseline), 320);
 
-  assert.equal(resolveSoftObjectiveState(baseline.softConstraints.S1), 'ACTIVE');
-  assert.equal(resolveSoftObjectiveState(baseline.softConstraints.S3), 'NOT_EVALUATED');
-  assert.equal(baseline.softConstraints.S3.enabled, false);
-  assert.equal(baseline.softConstraints.S3.weight, 0);
-
-  // Guard: unevaluated S3/S5/S6 ignore toggles and weight changes
-  assert.equal(toggleSoftConstraintUpdate(baseline, 'S3'), null);
-  assert.equal(applySoftWeightUpdate(baseline, 'S5', 300), null);
+  for (const sid of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']) {
+    assert.equal(resolveSoftObjectiveState(baseline.softConstraints[sid]), 'ACTIVE');
+    assert.equal(baseline.softConstraints[sid].enabled, true);
+    assert.ok(baseline.softConstraints[sid].weight > 0);
+  }
 
   // Sliding weight to 0 moves S1 to Inactive; raising it above 0 re-activates S1 cleanly
   const zeroed = applySoftWeightUpdate(baseline, 'S1', 0);
   assert.ok(zeroed);
   assert.equal(resolveSoftObjectiveState(zeroed.softConstraints.S1), 'INACTIVE');
   assert.equal(zeroed.softConstraints.S1.enabled, false);
-  assert.equal(countActiveSoftObjectives(zeroed), 2);
-  assert.equal(sumActiveSoftWeights(zeroed), 120);
+  assert.equal(countActiveSoftObjectives(zeroed), 5);
+  assert.equal(sumActiveSoftWeights(zeroed), 220);
 
   const restored = applySoftWeightUpdate(zeroed, 'S1', 150);
   assert.ok(restored);
   assert.equal(resolveSoftObjectiveState(restored.softConstraints.S1), 'ACTIVE');
   assert.equal(restored.softConstraints.S1.enabled, true);
   assert.equal(restored.softConstraints.S1.weight, 150);
-  assert.equal(countActiveSoftObjectives(restored), 3);
-  assert.equal(sumActiveSoftWeights(restored), 270);
+  assert.equal(countActiveSoftObjectives(restored), 6);
+  assert.equal(sumActiveSoftWeights(restored), 370);
 
-  // Pausing via toggle preserves configured weight for easy resume
-  const paused = toggleSoftConstraintUpdate(restored, 'S1');
+  // Pausing via toggle preserves configured weight for easy resume (tested on S1 and recovered S3/S5/S6)
+  const paused = toggleSoftConstraintUpdate(restored, 'S3');
   assert.ok(paused);
-  assert.equal(resolveSoftObjectiveState(paused.softConstraints.S1), 'INACTIVE');
-  assert.equal(paused.softConstraints.S1.weight, 150);
-  assert.equal(sumActiveSoftWeights(paused), 120);
+  assert.equal(resolveSoftObjectiveState(paused.softConstraints.S3), 'INACTIVE');
+  assert.equal(paused.softConstraints.S3.weight, 50);
+  assert.equal(sumActiveSoftWeights(paused), 320);
 
-  const resumed = toggleSoftConstraintUpdate(paused, 'S1');
+  const resumed = toggleSoftConstraintUpdate(paused, 'S3');
   assert.ok(resumed);
-  assert.equal(resolveSoftObjectiveState(resumed.softConstraints.S1), 'ACTIVE');
-  assert.equal(resumed.softConstraints.S1.weight, 150);
+  assert.equal(resolveSoftObjectiveState(resumed.softConstraints.S3), 'ACTIVE');
+  assert.equal(resumed.softConstraints.S3.weight, 50);
 
-  // Merging tainted server payload cannot activate S3/S5/S6
+  // Server updates for S5 weight and toggle apply cleanly; only explicit NOT_IMPLEMENTED stays NOT_EVALUATED
   const merged = mergeServerConstraints({
     softConstraints: {
       ...DEFAULT_CONSTRAINTS.softConstraints,
-      S3: { ...DEFAULT_CONSTRAINTS.softConstraints.S3, enabled: true, weight: 99 },
+      S5: { ...DEFAULT_CONSTRAINTS.softConstraints.S5, enabled: true, weight: 95 },
     },
   });
-  assert.equal(merged.softConstraints.S3.enabled, false);
-  assert.equal(merged.softConstraints.S3.weight, 0);
-  assert.equal(resolveSoftObjectiveState(merged.softConstraints.S3), 'NOT_EVALUATED');
+  assert.equal(merged.softConstraints.S5.enabled, true);
+  assert.equal(merged.softConstraints.S5.weight, 95);
+  assert.equal(resolveSoftObjectiveState(merged.softConstraints.S5), 'ACTIVE');
 });
 
 test('formatProtectionDisplay, formatDestinationDisplay, and formatSuggestionImpactBadge return unified school labels', () => {

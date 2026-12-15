@@ -404,7 +404,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
               </div>
               <div className="readiness-audit-card__item">
                 <span>Scheduling Preferences</span>
-                <strong>Evaluated Goals Ready (S1, S2, S4)</strong>
+                <strong>Evaluated Goals Ready (S1–S6)</strong>
               </div>
             </div>
           </div>
@@ -845,7 +845,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                 {typeof scheduleSummary?.qualityIndex === 'number' ? `${scheduleSummary.qualityIndex.toFixed(1)} / 100` : '—'}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                Preference impact: {scheduleSummary?.totalSoftPenalty ?? 0} penalty units (S1, S2, S4)
+                Preference impact: {scheduleSummary?.totalSoftPenalty ?? 0} penalty units (S1–S6)
               </span>
             </div>
 

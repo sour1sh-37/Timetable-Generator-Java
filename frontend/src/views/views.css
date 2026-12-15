@@ -379,7 +379,7 @@
   flex: 1;
 }
 
-.validation-alert-banner__content strong {
+.validation-alert-banner__content > strong {
   display: block;
   font-size: var(--text-xs);
 }

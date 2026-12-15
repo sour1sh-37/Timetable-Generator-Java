@@ -48,6 +48,7 @@ public class ManualTimetableModel {
 
     // 3. Subjects
     private final List<Subject> subjects = new ArrayList<>();
+    private final Set<String> linguisticSubjects = new LinkedHashSet<>(SchoolConfig.DEFAULT_LINGUISTIC_SUBJECTS);
 
     // 4. Professors & Allocations
     private final List<ProfessorEntry> professors = new ArrayList<>();
@@ -425,12 +426,40 @@ public class ManualTimetableModel {
     public void addSubject(Subject s) {
         if (s != null && !subjects.contains(s)) {
             subjects.add(s);
+            if (s.isLinguistic()) {
+                linguisticSubjects.add(s.getNormalizedName().toUpperCase().trim());
+            }
         }
+    }
+
+    public Set<String> getLinguisticSubjects() {
+        return Collections.unmodifiableSet(linguisticSubjects);
+    }
+
+    public void setLinguisticSubjects(Collection<String> names) {
+        linguisticSubjects.clear();
+        if (names != null) {
+            for (String n : names) {
+                if (n != null && !n.trim().isEmpty()) {
+                    linguisticSubjects.add(n.toUpperCase().trim());
+                }
+            }
+        }
+    }
+
+    public boolean isLinguisticSubject(Subject s) {
+        if (s == null) return false;
+        return s.isLinguistic() || linguisticSubjects.contains(s.getNormalizedName().toUpperCase().trim());
     }
 
     public void updateSubject(int index, Subject s) {
         if (index >= 0 && index < subjects.size()) {
             subjects.set(index, s);
+            if (s != null) {
+                String key = s.getNormalizedName().toUpperCase().trim();
+                if (s.isLinguistic()) linguisticSubjects.add(key);
+                else linguisticSubjects.remove(key);
+            }
         }
     }
 
@@ -464,6 +493,15 @@ public class ManualTimetableModel {
             int idx = subjects.indexOf(s);
             if (idx >= 0) {
                 subjects.set(idx, newSubject);
+                if (newSubject != null) {
+                    String oldKey = s.getNormalizedName().toUpperCase().trim();
+                    String newKey = newSubject.getNormalizedName().toUpperCase().trim();
+                    if (!oldKey.equals(newKey)) {
+                        linguisticSubjects.remove(oldKey);
+                    }
+                    if (newSubject.isLinguistic()) linguisticSubjects.add(newKey);
+                    else linguisticSubjects.remove(newKey);
+                }
                 for (ProfessorEntry p : professors) {
                     for (AllocationEntry a : p.getAllocations()) {
                         if (a.getSubject().equals(s)) {
@@ -793,6 +831,13 @@ public class ManualTimetableModel {
                 cfg.getLabResources().put(s.getNormalizedName(), "COMPUTER_LAB");
             }
         }
+        Set<String> effectiveLinguistic = new LinkedHashSet<>(linguisticSubjects);
+        for (Subject s : subjects) {
+            if (s.isLinguistic()) {
+                effectiveLinguistic.add(s.getNormalizedName().toUpperCase().trim());
+            }
+        }
+        cfg.setLinguisticSubjects(effectiveLinguistic);
         cfg.recomputePeriodsFromConfig();
         return cfg;
     }
@@ -866,6 +911,12 @@ public class ManualTimetableModel {
                 periodTimings.put("recess", recTime);
             }
             scheduleMap.put("period_timings", periodTimings);
+
+            // Persist subjects linguistic classification for S6 while preserving YAML taxonomy
+            Map<String, Object> subjectsMap = (Map<String, Object>) data.computeIfAbsent("subjects", k -> new LinkedHashMap<>());
+            List<String> sortedLing = new ArrayList<>(tmpCfg.getLinguisticSubjects());
+            Collections.sort(sortedLing);
+            subjectsMap.put("linguistic", sortedLing);
 
             // Persist structured constraints
             data.put("constraints", tmpCfg.toConstraintsMap());
@@ -985,7 +1036,9 @@ public class ManualTimetableModel {
             this.h6ProhibitedPeriod = config.getH6ProhibitedPeriod();
             this.h8MaxActivityPeriodsPerDay = config.getH8MaxActivityPeriodsPerDay();
 
-            // 3. Subjects
+            // 3. Subjects & linguistic break classification (S6)
+            this.linguisticSubjects.clear();
+            this.linguisticSubjects.addAll(config.getLinguisticSubjects());
             this.subjects.clear();
             this.subjects.addAll(rec.subjects());
 
@@ -1023,7 +1076,7 @@ public class ManualTimetableModel {
                     int pCount = Integer.parseInt(parts[1]);
                     Subject subj = findSubject(sName);
                     if (subj == null) {
-                        subj = new Subject(sName, sName, config.categorizeSubject(sName), config.isLabRequired(sName));
+                        subj = new Subject(sName, sName, config.categorizeSubject(sName), config.isLabRequired(sName), config.isLinguisticSubject(sName));
                         this.subjects.add(subj);
                     }
                     prof.addAllocation(new AllocationEntry(subj, entry.getValue(), pCount));

@@ -87,6 +87,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   const [newSubjName, setNewSubjName] = useState('');
   const [newSubjCategory, setNewSubjCategory] = useState<'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR'>('CORE_ACADEMIC');
   const [newSubjIsLab, setNewSubjIsLab] = useState(false);
+  const [newSubjIsLinguistic, setNewSubjIsLinguistic] = useState(false);
 
   const [newProfCode, setNewProfCode] = useState('');
   const [newProfName, setNewProfName] = useState('');
@@ -105,6 +106,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     name: string;
     category: 'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR';
     isLab: boolean;
+    isLinguistic: boolean;
   } | null>(null);
   const [editSubjectError, setEditSubjectError] = useState<string | null>(null);
 
@@ -527,14 +529,21 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       name: newSubjName.trim(),
       category: newSubjCategory,
       isLab: newSubjIsLab,
+      isLinguistic: newSubjCategory === 'CORE_ACADEMIC' && newSubjIsLinguistic,
       weeklyPeriods: 4,
     };
+    const nextLing = newSubj.isLinguistic
+      ? Array.from(new Set([...(model.linguisticSubjects ?? []), code]))
+      : (model.linguisticSubjects ?? []).filter((c) => c !== code);
     setModel({
       ...model,
       subjects: [...model.subjects, newSubj],
+      linguisticSubjects: nextLing,
     });
     setNewSubjCode('');
     setNewSubjName('');
+    setNewSubjIsLab(false);
+    setNewSubjIsLinguistic(false);
     setIsDirty(true);
   };
 
@@ -561,6 +570,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       name: subj.name,
       category: subj.category as any,
       isLab: subj.isLab,
+      isLinguistic: Boolean(subj.isLinguistic),
     });
     setEditSubjectError(null);
   };
@@ -582,6 +592,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       return;
     }
 
+    const effectiveLing = editingSubject.category === 'CORE_ACADEMIC' && editingSubject.isLinguistic;
     const updatedSubjects = model.subjects.map((s) =>
       s.code === editingSubject.originalCode
         ? {
@@ -590,9 +601,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             name: newName,
             category: editingSubject.category,
             isLab: editingSubject.isLab,
+            isLinguistic: effectiveLing,
           }
         : s
     );
+
+    const updatedLinguistic = updatedSubjects.filter((s) => Boolean(s.isLinguistic)).map((s) => s.code);
 
     // Cascade to professor allocations if code or name changed
     const updatedProfessors = model.professors.map((p) => ({
@@ -611,6 +625,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setModel({
       ...model,
       subjects: updatedSubjects,
+      linguisticSubjects: updatedLinguistic,
       professors: updatedProfessors,
     });
     setIsDirty(true);
@@ -1498,7 +1513,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 </select>
               </div>
 
-              <div className="setup-field" style={{ justifyContent: 'center' }}>
+              <div className="setup-field" style={{ justifyContent: 'center', gap: '0.45rem' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
@@ -1507,6 +1522,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   />
                   <span>Requires Lab Facility</span>
                 </label>
+                {newSubjCategory === 'CORE_ACADEMIC' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={newSubjIsLinguistic}
+                      onChange={(e) => setNewSubjIsLinguistic(e.target.checked)}
+                    />
+                    <span>Linguistic Break (S6)</span>
+                  </label>
+                )}
               </div>
 
               <Button variant="primary" size="sm" type="submit">
@@ -1550,6 +1575,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       <td>
                         {subj.isLab ? (
                           <span style={{ color: 'var(--color-gold)' }}>Exclusive Lab Resource</span>
+                        ) : subj.isLinguistic ? (
+                          <span style={{ color: 'var(--color-jade)' }}>Linguistic Break (S6)</span>
                         ) : (
                           <span style={{ color: 'var(--color-ivory-subtle)' }}>Standard Classroom</span>
                         )}
@@ -2796,10 +2823,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraint-stat-box">
               <span className="constraint-stat-box__label">Scheduling Preferences</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-brand)' }}>
-                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 3 Supported Active</span>
+                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 6 Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                Total weight: {totalSoftWeight} (S3, S5, S6 Not Evaluated)
+                Total weight: {totalSoftWeight} across S1–S6
               </span>
             </div>
 
@@ -2977,12 +3004,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   Scheduling Preferences (S1–S6)
                 </h3>
                 <p>
-                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Only Active preferences (S1, S2, S4) affect scheduling and quality scoring.
+                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Active preferences (S1–S6) directly guide scheduling and quality scoring.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="sm">
-                  {activeSoftCount} of 3 Supported Active
+                  {activeSoftCount} of 6 Active
                 </Badge>
               </div>
             </div>
@@ -3182,10 +3209,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>SOFT OBJECTIVES</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-brand)', marginTop: '0.15rem' }}>
-                  {activeSoftCount} / 3 Evaluated Active (Weight: {totalSoftWeight})
+                  {activeSoftCount} / 6 Evaluated Active (Weight: {totalSoftWeight})
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
-                  S1, S2, S4 Weighted • S3, S5, S6 Unscored
+                  All S1–S6 Weighted &amp; Evaluated in Solver
                 </div>
               </div>
 
@@ -3358,7 +3385,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               </select>
             </div>
 
-            <div className="setup-field" style={{ marginBottom: '1.5rem' }}>
+            <div className="setup-field" style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -3367,6 +3394,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 />
                 <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>Requires Dedicated Lab Facility (Single Computer Lab Exclusive)</span>
               </label>
+              {editingSubject.category === 'CORE_ACADEMIC' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={editingSubject.isLinguistic}
+                    onChange={(e) => setEditingSubject({ ...editingSubject, isLinguistic: e.target.checked })}
+                  />
+                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>Linguistic Break Subject (counts as S6 variety break between heavy quantitative runs)</span>
+                </label>
+              )}
             </div>
 
             <div className="modal-actions-bar">

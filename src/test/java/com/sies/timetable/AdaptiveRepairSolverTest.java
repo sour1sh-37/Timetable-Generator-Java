@@ -397,17 +397,11 @@ public class AdaptiveRepairSolverTest {
         assertEquals(1, forcedRes.metrics().protectedAssignmentsMovedCount(),
                 "When no FLEXIBLE route exists, PROTECTED slot must be allowed to move");
 
-        // Verify documented hierarchy & S3/S5/S6 remain unscored/NOT_EVALUATED
+        // Verify documented hierarchy & all six S1–S6 evaluated soft objectives
         assertFalse(forcedRes.metrics().objectiveHierarchy().isEmpty());
+        assertEquals(6, forcedRes.metrics().softObjectiveImpacts().size());
         for (AdaptiveRepairSolver.SoftImpactSummary s : forcedRes.metrics().softObjectiveImpacts()) {
-            if ("S3".equals(s.constraintId()) || "S5".equals(s.constraintId()) || "S6".equals(s.constraintId())) {
-                assertFalse(s.evaluated());
-                assertEquals(0, s.penaltyBefore());
-                assertEquals(0, s.penaltyAfter());
-                assertEquals(0, s.penaltyDelta());
-            } else {
-                assertTrue(s.evaluated());
-            }
+            assertTrue(s.evaluated(), s.constraintId() + " must be evaluated when active");
         }
 
         // Now escalate VB MONDAY P2 to HARD_LOCK -> NO valid repair exists -> INFEASIBLE!
@@ -732,13 +726,11 @@ public class AdaptiveRepairSolverTest {
     @Test
     public void testMinimalMoveDominanceWithMaxSoftWeightsAndHierarchyDoc() {
         MultiClassFixture fx = createThreeClassSharedTeacherFixture();
-        // Push all supported soft weights to maximum (500) to confirm W_MOVE_FLEXIBLE still prevents extra churn
-        fx.config().setSoftConstraintEnabled("S1", true);
-        fx.config().setSoftConstraintEnabled("S2", true);
-        fx.config().setSoftConstraintEnabled("S4", true);
-        fx.config().setSoftConstraintWeight("S1", 500);
-        fx.config().setSoftConstraintWeight("S2", 500);
-        fx.config().setSoftConstraintWeight("S4", 500);
+        // Push all six soft weights S1-S6 to maximum (500) to confirm W_MOVE_FLEXIBLE still prevents extra churn
+        for (String sid : List.of("S1", "S2", "S3", "S4", "S5", "S6")) {
+            fx.config().setSoftConstraintEnabled(sid, true);
+            fx.config().setSoftConstraintWeight(sid, 500);
+        }
 
         SchoolClass cA = fx.classes().get(0);
         AdaptiveRepairSolver.RepairResult res = AdaptiveRepairSolver.repair(

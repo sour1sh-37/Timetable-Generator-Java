@@ -3,6 +3,7 @@ package com.sies.timetable.validator;
 import com.sies.timetable.config.SchoolConfig;
 import com.sies.timetable.model.*;
 import com.sies.timetable.reconciliation.AllocationReconciler;
+import com.sies.timetable.solver.SoftConstraintBuilder;
 
 import java.io.BufferedWriter;
 import java.io.FileWriter;
@@ -673,12 +674,84 @@ public class ScheduleValidator {
                     "IMPLEMENTED_AND_EVALUATED", true, null));
         }
 
-        // S3: Core Subjects Morning Placement vs Spacing (not implemented or scored)
-        String s3Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S3 as 'Spacing / Gap Between Repeated Subject Lectures', whereas legacy UI defines 'Core Subjects Morning Placement'. Neither is implemented in CP-SAT.";
-        checks.add(new ConstraintCheck("S3", "Core Subjects Morning Placement", "SOFT",
-                "NOT_EVALUATED", 0, 0,
-                "Not implemented in solver or scored by validator (has 0 optimization or quality impact).",
-                "NOT_IMPLEMENTED", false, s3Note));
+        // S3: Spacing Between Repeated Subject Lectures (K >= 3)
+        int wS3 = config.getWeight("S3", 50);
+        if (!config.isSoftConstraintEnabled("S3") || wS3 == 0) {
+            checks.add(new ConstraintCheck("S3", "Spacing Between Repeated Subject Lectures", "SOFT",
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
+                    "DISABLED", false, null));
+        } else {
+            int s3Clusters = 0;
+            List<Day> dayList = config.getDays();
+            for (SchoolClass sc : recResult.classes()) {
+                for (TeachingAllocation a : recResult.allocations().stream().filter(al -> al.getSchoolClass().equals(sc)).toList()) {
+                    int k = a.getPeriodCount();
+                    int windowLen = SoftConstraintBuilder.getS3WindowLength(k, numDays);
+                    int threshold = SoftConstraintBuilder.getS3DayThreshold(k, numDays);
+                    if (windowLen <= 0 || threshold <= 0 || windowLen > numDays) {
+                        continue;
+                    }
+
+                    @SuppressWarnings("unchecked")
+                    List<ScheduleAssignment>[] byDay = new List[numDays];
+                    boolean[] flagged = new boolean[numDays];
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = dayList.get(d);
+                        List<ScheduleAssignment> dAssigns = schedule.getAssignmentsForClassAndDay(sc, day).stream()
+                                .filter(sa -> Objects.equals(sa.allocation(), a))
+                                .sorted(Comparator.comparingInt(ScheduleAssignment::getPeriodIndex))
+                                .toList();
+                        byDay[d] = dAssigns;
+                        flagged[d] = dAssigns.size() >= threshold;
+                    }
+
+                    for (int d = 0; d <= numDays - windowLen; d++) {
+                        boolean clustered = true;
+                        for (int offset = 0; offset < windowLen; offset++) {
+                            if (!flagged[d + offset]) {
+                                clustered = false;
+                                break;
+                            }
+                        }
+                        if (clustered) {
+                            s3Clusters++;
+                            totalSoftPenalty += wS3;
+
+                            List<String> dayNames = new ArrayList<>(windowLen);
+                            List<String> periodTokens = new ArrayList<>(windowLen);
+                            for (int offset = 0; offset < windowLen; offset++) {
+                                dayNames.add(dayList.get(d + offset).getDisplayName());
+                                periodTokens.add(byDay[d + offset].stream()
+                                        .map(sa -> "P" + sa.getPeriodIndex())
+                                        .collect(Collectors.joining(", ")));
+                            }
+                            String dayLabel = String.join(" & ", dayNames);
+                            String periodLabel = String.join(" & ", periodTokens);
+                            String summaryCtx = (threshold == 1)
+                                    ? String.format("%d consecutive teaching days (%s)", windowLen, dayLabel)
+                                    : String.format("%d consecutive %d+-lecture days (%s)", windowLen, threshold, dayLabel);
+
+                            violations.add(new ViolationDetail(
+                                    "S3", "Repeated Lecture Clustering", "SOFT",
+                                    dayLabel, periodLabel, sc.getDisplayName(),
+                                    a.getTeacher().getFullName() + " (" + a.getTeacher().getCode() + ")",
+                                    a.getSubject().getNormalizedName(),
+                                    "",
+                                    summaryCtx,
+                                    String.format("Subject with %d weekly periods has %d+ clustered sessions across %s instead of balanced spacing.",
+                                            k, windowLen, dayLabel),
+                                    wS3
+                            ));
+                        }
+                    }
+                }
+            }
+            int s3Penalty = s3Clusters * wS3;
+            checks.add(new ConstraintCheck("S3", "Spacing Between Repeated Subject Lectures", "SOFT",
+                    "OPTIMIZED", s3Clusters, s3Penalty,
+                    "Clustered multi-day repetition windows: " + s3Clusters + " (Penalty: " + s3Penalty + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
+        }
 
         // S4: Teacher Daily Workload Balance
         int wS4 = config.getWeight("S4", 40);
@@ -728,19 +801,148 @@ public class ScheduleValidator {
             totalSoftPenalty += s4Penalty;
         }
 
-        // S5: Preferred Teacher Time Window vs Idle Gap Minimization (not implemented or scored)
-        String s5Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S5 as 'Teacher Idle Gap Minimization', whereas legacy UI defines 'Preferred Teacher Time Window'. Neither is implemented in CP-SAT.";
-        checks.add(new ConstraintCheck("S5", "Preferred Teacher Time Window", "SOFT",
-                "NOT_EVALUATED", 0, 0,
-                "Not implemented in solver or scored by validator (has 0 optimization or quality impact).",
-                "NOT_IMPLEMENTED", false, s5Note));
+        // S5: Teacher Idle Gap Minimization
+        int wS5 = config.getWeight("S5", 30);
+        if (!config.isSoftConstraintEnabled("S5") || wS5 == 0) {
+            checks.add(new ConstraintCheck("S5", "Teacher Idle Gap Minimization", "SOFT",
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
+                    "DISABLED", false, null));
+        } else {
+            int s5TotalGaps = 0;
+            for (Teacher t : recResult.teachers()) {
+                if (t.getTotalWorkload() < 2) {
+                    continue;
+                }
+                for (Day d : config.getDays()) {
+                    int pDay = config.getDailyPeriods(d);
+                    if (pDay < 3) {
+                        continue;
+                    }
+                    List<ScheduleAssignment> tDayAssigns = schedule.getAssignmentsForTeacherAndDay(t, d);
+                    if (tDayAssigns.isEmpty()) {
+                        continue;
+                    }
+                    Set<Integer> busyPeriods = new HashSet<>();
+                    for (ScheduleAssignment sa : tDayAssigns) {
+                        busyPeriods.add(sa.getPeriodIndex());
+                    }
+                    if (busyPeriods.size() < 2) {
+                        continue;
+                    }
+                    int firstP = Collections.min(busyPeriods);
+                    int lastP = Collections.max(busyPeriods);
+                    List<Integer> gapPeriods = new ArrayList<>();
+                    for (int p = firstP + 1; p < lastP; p++) {
+                        if (!busyPeriods.contains(p)) {
+                            gapPeriods.add(p);
+                        }
+                    }
+                    if (!gapPeriods.isEmpty()) {
+                        int gaps = gapPeriods.size();
+                        s5TotalGaps += gaps;
+                        int pen = gaps * wS5;
+                        totalSoftPenalty += pen;
 
-        // S6: Activity Subject Afternoon Placement vs Academic Variety (not implemented or scored)
-        String s6Note = "Unscored placeholder: docs/CONSTRAINTS.md defines S6 as 'Class Academic Variety & Sequencing (>3 rigorous academic periods)', whereas legacy UI defines 'Activity Subject Afternoon Placement'. Neither is implemented in CP-SAT.";
-        checks.add(new ConstraintCheck("S6", "Activity Subject Afternoon Placement", "SOFT",
-                "NOT_EVALUATED", 0, 0,
-                "Not implemented in solver or scored by validator (has 0 optimization or quality impact).",
-                "NOT_IMPLEMENTED", false, s6Note));
+                        violations.add(new ViolationDetail(
+                                "S5", "Teacher Internal Idle Gap", "SOFT",
+                                d.getDisplayName(),
+                                gapPeriods.stream().map(p -> "P" + p).collect(Collectors.joining(", ")),
+                                tDayAssigns.stream().map(sa -> sa.schoolClass().getDisplayName()).distinct().collect(Collectors.joining(", ")),
+                                t.getFullName() + " (" + t.getCode() + ")",
+                                tDayAssigns.stream().map(sa -> sa.subject().getNormalizedName()).distinct().collect(Collectors.joining(", ")),
+                                "",
+                                String.format("%d idle gap(s) between P%d and P%d on %s", gaps, firstP, lastP, d.getDisplayName()),
+                                String.format("Teacher has %d unassigned gap period(s) (%s) between first lecture P%d and last lecture P%d on %s.",
+                                        gaps, gapPeriods.stream().map(p -> "P" + p).collect(Collectors.joining(", ")),
+                                        firstP, lastP, d.getDisplayName()),
+                                pen
+                        ));
+                    }
+                }
+            }
+            int s5Penalty = s5TotalGaps * wS5;
+            checks.add(new ConstraintCheck("S5", "Teacher Idle Gap Minimization", "SOFT", "OPTIMIZED", s5TotalGaps, s5Penalty,
+                    "Teacher internal idle gap periods: " + s5TotalGaps + " (Penalty: " + s5Penalty + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
+        }
+
+        // S6: Class Academic Variety & Sequencing (> 3 consecutive heavy quantitative/academic periods)
+        int wS6 = config.getWeight("S6", 20);
+        if (!config.isSoftConstraintEnabled("S6") || wS6 == 0) {
+            checks.add(new ConstraintCheck("S6", "Class Academic Variety & Sequencing", "SOFT",
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
+                    "DISABLED", false, null));
+        } else {
+            int s6Runs = 0;
+            int runWindow = SoftConstraintBuilder.S6_MAX_CONSECUTIVE_HEAVY + 1;
+            for (SchoolClass sc : recResult.classes()) {
+                int totalHeavyRequired = recResult.allocations().stream()
+                        .filter(al -> al.getSchoolClass().equals(sc) && config.isHeavyAcademicSubject(al.getSubject()))
+                        .mapToInt(TeachingAllocation::getPeriodCount)
+                        .sum();
+                if (totalHeavyRequired < runWindow) {
+                    continue;
+                }
+
+                for (Day d : config.getDays()) {
+                    int pDay = config.getDailyPeriods(d);
+                    if (pDay < runWindow) {
+                        continue;
+                    }
+                    Map<Integer, List<ScheduleAssignment>> byPeriod = schedule.getAssignmentsForClassAndDay(sc, d).stream()
+                            .collect(Collectors.groupingBy(ScheduleAssignment::getPeriodIndex));
+
+                    boolean[] isHeavy = new boolean[pDay + 1];
+                    for (int p = 1; p <= pDay; p++) {
+                        List<ScheduleAssignment> slotAssigns = byPeriod.getOrDefault(p, Collections.emptyList());
+                        isHeavy[p] = slotAssigns.stream().anyMatch(sa -> config.isHeavyAcademicSubject(sa.subject()));
+                    }
+
+                    for (int startP = 1; startP <= pDay - runWindow + 1; startP++) {
+                        boolean allHeavy = true;
+                        for (int offset = 0; offset < runWindow; offset++) {
+                            if (!isHeavy[startP + offset]) {
+                                allHeavy = false;
+                                break;
+                            }
+                        }
+                        if (allHeavy) {
+                            s6Runs++;
+                            totalSoftPenalty += wS6;
+
+                            List<ScheduleAssignment> winAssigns = new ArrayList<>();
+                            List<String> periodTokens = new ArrayList<>(runWindow);
+                            for (int offset = 0; offset < runWindow; offset++) {
+                                int pIdx = startP + offset;
+                                periodTokens.add("P" + pIdx);
+                                winAssigns.addAll(byPeriod.getOrDefault(pIdx, Collections.emptyList()));
+                            }
+                            String periodLabel = String.join(", ", periodTokens);
+                            String subjs = winAssigns.stream().map(sa -> sa.subject().getNormalizedName()).collect(Collectors.joining(", "));
+                            String teachers = winAssigns.stream().map(sa -> sa.teacher().getCode()).distinct().collect(Collectors.joining(", "));
+
+                            violations.add(new ViolationDetail(
+                                    "S6", "Heavy Academic Clustering", "SOFT",
+                                    d.getDisplayName(),
+                                    periodLabel,
+                                    sc.getDisplayName(),
+                                    teachers,
+                                    subjs,
+                                    "",
+                                    String.format("%d consecutive heavy academic periods (P%d–P%d)", runWindow, startP, startP + runWindow - 1),
+                                    String.format("Class %s has %d consecutive heavy quantitative/science periods (P%d–P%d: %s) on %s without an activity or language break.",
+                                            sc.getDisplayName(), runWindow, startP, startP + runWindow - 1, subjs, d.getDisplayName()),
+                                    wS6
+                            ));
+                        }
+                    }
+                }
+            }
+            int s6Penalty = s6Runs * wS6;
+            checks.add(new ConstraintCheck("S6", "Class Academic Variety & Sequencing", "SOFT", "OPTIMIZED", s6Runs, s6Penalty,
+                    "Heavy >3 consecutive academic run windows: " + s6Runs + " (Penalty: " + s6Penalty + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
+        }
 
         double qualityIndex = (totalHardViolations == 0) ? Math.max(50.0, 100.0 - (totalSoftPenalty / 500.0)) : 0.0;
 

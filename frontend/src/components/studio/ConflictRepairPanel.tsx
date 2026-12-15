@@ -349,23 +349,23 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
               </div>
             </div>
             <div className="repair-stat-tile">
-              <div className="repair-stat-tile__label">Preference Impact (S1/S2/S4)</div>
-              <div className="repair-stat-tile__value" style={{ fontSize: '0.84rem' }}>
+              <div className="repair-stat-tile__label">Preference Impact (S1–S6)</div>
+              <div className="repair-stat-tile__value" style={{ fontSize: '0.8rem' }}>
                 {repairPreview.metrics.softPenaltyDelta > 0 ? '+' : ''}
-                {repairPreview.metrics.softPenaltyDelta} (S1{' '}
-                {repairPreview.metrics.s1Delta >= 0 ? `+${repairPreview.metrics.s1Delta}` : repairPreview.metrics.s1Delta},
-                S2{' '}
-                {repairPreview.metrics.s2Delta >= 0 ? `+${repairPreview.metrics.s2Delta}` : repairPreview.metrics.s2Delta},
-                S4{' '}
-                {repairPreview.metrics.s4Delta >= 0 ? `+${repairPreview.metrics.s4Delta}` : repairPreview.metrics.s4Delta})
+                {repairPreview.metrics.softPenaltyDelta} (
+                {repairPreview.metrics.softObjectiveImpacts
+                  .filter((imp) => imp.evaluated)
+                  .map((imp) => `${imp.constraintId} ${imp.penaltyDelta >= 0 ? `+${imp.penaltyDelta}` : imp.penaltyDelta}`)
+                  .join(', ') || 'All Inactive'}
+                )
               </div>
             </div>
           </div>
 
           <div style={{ fontSize: '0.73rem', color: 'var(--color-text-tertiary)' }}>
             Strategy: <strong>{formatRepairStrategyLabel(repairPreview.strategyUsed)}</strong> • Elapsed:{' '}
-            {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision} • Independent H1–H10 check:{' '}
-            {repairPreview.independentValidationPassed ? 'PASS' : 'FAIL'} • S3, S5, S6 remain NOT EVALUATED.
+            {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision} • Independent H1–H10 &amp; S1–S6 check:{' '}
+            {repairPreview.independentValidationPassed ? 'PASS' : 'FAIL'}.
           </div>
 
           {repairPreview.conflicts.introducedByEditConflicts.map((c, i) => (

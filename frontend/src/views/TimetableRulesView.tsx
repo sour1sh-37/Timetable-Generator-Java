@@ -538,11 +538,11 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
           <div className="rules-stat-card__val">
             {activeSoftCount}{' '}
             <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>
-              / 3 Supported Active
+              / 6 Active
             </span>
           </div>
           <span className="rules-stat-card__sub">
-            Combined priority weight: {totalSoftWeight} (S3, S5, S6 Not Evaluated)
+            Combined priority weight across S1–S6: {totalSoftWeight}
           </span>
         </div>
       </section>
@@ -598,7 +598,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         >
           <SlidersHorizontal size={16} />
           <span>Scheduling Preferences</span>
-          <span className="rules-nav-tab__badge">{activeSoftCount}/3</span>
+          <span className="rules-nav-tab__badge">{activeSoftCount}/6</span>
         </button>
       </nav>
 
@@ -1130,20 +1130,20 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                 </p>
               </div>
               <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="md">
-                {activeSoftCount} of 3 Supported Active
+                {activeSoftCount} of 6 Active
               </Badge>
             </div>
 
-            <div className="validation-alert-banner is-warning" style={{ marginBottom: '0.85rem' }}>
+            <div className="validation-alert-banner is-pass" style={{ marginBottom: '0.85rem' }}>
               <div className="validation-alert-banner__icon">
-                <AlertTriangle size={18} className="text-gold" />
+                <Info size={18} className="text-jade" />
               </div>
               <div className="validation-alert-banner__content">
-                <strong>Preference States Explained — Active, Inactive &amp; Not Evaluated</strong>
+                <strong>Preference States Explained — Active &amp; Inactive</strong>
                 <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
-                  <strong>Active</strong> preferences (S1, S2, S4 when enabled) directly steer timetable generation and quality scoring by their priority weight.{' '}
-                  <strong>Inactive</strong> preferences are turned off and have zero solver influence.{' '}
-                  <strong>Not Evaluated</strong> items (S3, S5, S6) are locked because conflicting catalog definitions exist; their priority sliders are disabled so they never mislead or affect scheduling.
+                  All six scheduling preferences (<strong>S1–S6</strong>) are evaluated by the timetable engine.{' '}
+                  <strong>Active</strong> preferences directly guide generation, repair, and quality scoring by their priority weight.{' '}
+                  <strong>Inactive</strong> preferences are turned off and have zero solver or score influence. Configure linguistic break subjects for <strong>S6</strong> under School Setup → Subjects.
                 </p>
               </div>
             </div>
@@ -1291,7 +1291,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
               </summary>
               <div className="rules-disclosure__content">
                 <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
-                  Supported objectives (<strong>S1</strong>, <strong>S2</strong>, <strong>S4</strong>) enter the CP-SAT minimization objective directly with their configured integer weights (<code>0–500</code>). Setting weight to <code>0</code> or toggling a preference to <strong>Inactive</strong> omits its objective terms and penalty calculation in both the solver and post-solve validator. <strong>S3</strong>, <strong>S5</strong>, and <strong>S6</strong> remain marked <code>NOT_IMPLEMENTED</code> / <code>Not Evaluated</code> because <code>docs/CONSTRAINTS.md</code> and legacy catalog names conflict.
+                  All six soft objectives (<strong>S1–S6</strong>) enter the CP-SAT minimization objective directly with their configured integer weights (<code>0–500</code>) and are independently verified 1:1 by <code>ScheduleValidator</code> and <code>AdaptiveRepairSolver</code>: weekly subject spread (<strong>S1</strong>), 2-period non-consecutive days (<strong>S2</strong>), 3+ repeated-lecture spacing (<strong>S3</strong>), teacher daily workload balance (<strong>S4</strong>), teacher idle gap minimization (<strong>S5</strong>), and heavy academic sequencing variety (<strong>S6</strong>). Setting weight to <code>0</code> or toggling a preference to <strong>Inactive</strong> omits its objective terms and penalty calculation cleanly.
                 </p>
               </div>
             </details>
@@ -1304,7 +1304,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         <div className="rules-footer-bar__status">
           <span>
             Rules summary: <strong>{activeHardCount}/10 mandatory rules on</strong> •{' '}
-            <strong>{activeSoftCount}/3 supported preferences active</strong> (S3, S5, S6 Not Evaluated)
+            <strong>{activeSoftCount}/6 preferences active</strong>
           </span>
           {isDirty && (
             <Badge variant="gold" size="sm" icon={<AlertTriangle size={12} />}>

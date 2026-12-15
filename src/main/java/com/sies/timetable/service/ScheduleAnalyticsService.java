@@ -73,6 +73,8 @@ public class ScheduleAnalyticsService {
             int maxAcademicStreakWithoutActivity,
             int s1PenaltyUnits,
             int s2PenaltyUnits,
+            int s3PenaltyUnits,
+            int s6PenaltyUnits,
             List<SubjectShareItem> subjectBreakdown,
             List<AnalyticsObservation> insights
     ) {}
@@ -104,6 +106,7 @@ public class ScheduleAnalyticsService {
             Map<String, List<Integer>> freePeriodsByDay,
             int s1AttributedPenalty,
             int s2AttributedPenalty,
+            int s5AttributedPenalty,
             List<AnalyticsObservation> insights
     ) {}
 
@@ -202,7 +205,10 @@ public class ScheduleAnalyticsService {
             int maxTeacherConsecutiveRunObserved,
             int totalS1ConcentratedDays,
             int totalS2ConsecutiveTwoPeriodOccurrences,
+            int totalS3ClusteredWindows,
             int totalS4ImbalancedTeacherDays,
+            int totalS5IdleGaps,
+            int totalS6HeavyAcademicRuns,
             List<ObjectiveBreakdownItem> objectiveBreakdown,
             List<AnalyticsObservation> observations
     ) {}
@@ -264,10 +270,13 @@ public class ScheduleAnalyticsService {
         // Pre-index validation penalty contributions
         Map<String, Integer> s1PenaltyByClass = new HashMap<>();
         Map<String, Integer> s2PenaltyByClass = new HashMap<>();
+        Map<String, Integer> s3PenaltyByClass = new HashMap<>();
+        Map<String, Integer> s6PenaltyByClass = new HashMap<>();
         Map<String, Integer> s1PenaltyByTeacher = new HashMap<>();
         Map<String, Integer> s2PenaltyByTeacher = new HashMap<>();
         Map<String, Integer> s4PenaltyByTeacher = new HashMap<>();
         Map<String, Integer> s4DevsByTeacher = new HashMap<>();
+        Map<String, Integer> s5PenaltyByTeacher = new HashMap<>();
 
         for (ScheduleValidator.ViolationDetail v : valResult.getSoftViolations()) {
             if ("S1".equals(v.constraintId())) {
@@ -276,22 +285,28 @@ public class ScheduleAnalyticsService {
             } else if ("S2".equals(v.constraintId())) {
                 if (v.className() != null) s2PenaltyByClass.merge(v.className(), v.penaltyScore(), Integer::sum);
                 if (v.teacher() != null) s2PenaltyByTeacher.merge(v.teacher(), v.penaltyScore(), Integer::sum);
+            } else if ("S3".equals(v.constraintId())) {
+                if (v.className() != null) s3PenaltyByClass.merge(v.className(), v.penaltyScore(), Integer::sum);
             } else if ("S4".equals(v.constraintId())) {
                 if (v.teacher() != null) {
                     s4PenaltyByTeacher.merge(v.teacher(), v.penaltyScore(), Integer::sum);
                     int wS4 = Math.max(1, config.getWeight("S4", 40));
                     s4DevsByTeacher.merge(v.teacher(), v.penaltyScore() / wS4, Integer::sum);
                 }
+            } else if ("S5".equals(v.constraintId())) {
+                if (v.teacher() != null) s5PenaltyByTeacher.merge(v.teacher(), v.penaltyScore(), Integer::sum);
+            } else if ("S6".equals(v.constraintId())) {
+                if (v.className() != null) s6PenaltyByClass.merge(v.className(), v.penaltyScore(), Integer::sum);
             }
         }
 
         List<ClassAnalyticsItem> classItems = computeClassAnalytics(
                 schedule, recResult, config, days, weeklySlotsPerClass,
-                s1PenaltyByClass, s2PenaltyByClass
+                s1PenaltyByClass, s2PenaltyByClass, s3PenaltyByClass, s6PenaltyByClass
         );
         List<TeacherAnalyticsItem> teacherItems = computeTeacherAnalytics(
                 schedule, recResult, config, days, weeklySlotsPerClass,
-                s1PenaltyByTeacher, s2PenaltyByTeacher, s4PenaltyByTeacher, s4DevsByTeacher
+                s1PenaltyByTeacher, s2PenaltyByTeacher, s4PenaltyByTeacher, s4DevsByTeacher, s5PenaltyByTeacher
         );
         List<SubjectAnalyticsItem> subjectItems = computeSubjectAnalytics(
                 schedule, recResult, config, days, valResult
@@ -325,7 +340,9 @@ public class ScheduleAnalyticsService {
             List<Day> days,
             int weeklySlotsPerClass,
             Map<String, Integer> s1PenaltyByClass,
-            Map<String, Integer> s2PenaltyByClass
+            Map<String, Integer> s2PenaltyByClass,
+            Map<String, Integer> s3PenaltyByClass,
+            Map<String, Integer> s6PenaltyByClass
     ) {
         List<ClassAnalyticsItem> result = new ArrayList<>(recResult.classes().size());
         for (SchoolClass sc : recResult.classes()) {
@@ -460,6 +477,8 @@ public class ScheduleAnalyticsService {
 
             int s1Pen = s1PenaltyByClass.getOrDefault(sc.getDisplayName(), 0);
             int s2Pen = s2PenaltyByClass.getOrDefault(sc.getDisplayName(), 0);
+            int s3Pen = s3PenaltyByClass.getOrDefault(sc.getDisplayName(), 0);
+            int s6Pen = s6PenaltyByClass.getOrDefault(sc.getDisplayName(), 0);
 
             List<AnalyticsObservation> insights = new ArrayList<>();
             if (freePeriods > 0) {
@@ -478,11 +497,11 @@ public class ScheduleAnalyticsService {
                         "CLASS", sc.getCanonicalName()
                 ));
             }
-            if (s1Pen > 0 || s2Pen > 0) {
+            if (s1Pen > 0 || s2Pen > 0 || s3Pen > 0 || s6Pen > 0) {
                 insights.add(new AnalyticsObservation(
-                        "SOFT_OBJECTIVES", "ADVISORY", "Evaluated Soft Objective Concentration",
-                        String.format("Class %s carries %d S1 concentration penalty and %d S2 consecutive-day penalty.",
-                                sc.getDisplayName(), s1Pen, s2Pen),
+                        "SOFT_OBJECTIVES", "ADVISORY", "Evaluated Soft Objective Penalties",
+                        String.format("Class %s carries S1=%d, S2=%d, S3=%d, S6=%d soft penalty units.",
+                                sc.getDisplayName(), s1Pen, s2Pen, s3Pen, s6Pen),
                         "CLASS", sc.getCanonicalName()
                 ));
             }
@@ -494,7 +513,7 @@ public class ScheduleAnalyticsService {
                     core, act, lab, spec, compLab, uniqueSubjects.size(),
                     dailyScheduled, dailyDistinctSubjects,
                     maxConsecSameSubj, maxSameSubjInDay, repeatedDayInstances, maxAcademicStreak,
-                    s1Pen, s2Pen, shares, insights
+                    s1Pen, s2Pen, s3Pen, s6Pen, shares, insights
             ));
         }
         return result;
@@ -509,7 +528,8 @@ public class ScheduleAnalyticsService {
             Map<String, Integer> s1PenaltyByTeacher,
             Map<String, Integer> s2PenaltyByTeacher,
             Map<String, Integer> s4PenaltyByTeacher,
-            Map<String, Integer> s4DevsByTeacher
+            Map<String, Integer> s4DevsByTeacher,
+            Map<String, Integer> s5PenaltyByTeacher
     ) {
         Map<Teacher, String> ctOfMap = new HashMap<>();
         for (ClassTeacherMapping ctm : recResult.classTeacherMappings().values()) {
@@ -616,6 +636,8 @@ public class ScheduleAnalyticsService {
             int s2Pen = s2PenaltyByTeacher.getOrDefault(formattedKey, 0);
             int s4Pen = s4PenaltyByTeacher.getOrDefault(formattedKey, 0);
             int s4Devs = s4DevsByTeacher.getOrDefault(formattedKey, 0);
+            int s5Pen = s5PenaltyByTeacher.getOrDefault(formattedKey, 0);
+            boolean s5Active = config.isSoftConstraintEnabled("S5") && config.getWeight("S5", 30) > 0;
 
             List<AnalyticsObservation> insights = new ArrayList<>();
             if (scheduledWeekly == 0 || t.isFreeTeacher()) {
@@ -634,11 +656,11 @@ public class ScheduleAnalyticsService {
                             "TEACHER", t.getCode()
                     ));
                 }
-                if (internalIdleGaps >= 6) {
+                if (internalIdleGaps >= 6 || s5Pen > 0) {
                     insights.add(new AnalyticsObservation(
-                            "IDLE_GAPS", "ADVISORY", "Elevated Internal Waiting Gaps",
-                            String.format("%s has %d internal idle gap period(s) between first and last classes (in addition to %d edge free periods). Note: S5 gap minimization is currently not active.",
-                                    t.getCode(), internalIdleGaps, edgeFreePeriods),
+                            "IDLE_GAPS", "ADVISORY", "Internal Waiting Gaps",
+                            String.format("%s has %d internal idle gap period(s) between first and last classes (edge free: %d; S5 gap %s, penalty: %d).",
+                                    t.getCode(), internalIdleGaps, edgeFreePeriods, s5Active ? "active" : "paused", s5Pen),
                             "TEACHER", t.getCode()
                     ));
                 }
@@ -661,7 +683,7 @@ public class ScheduleAnalyticsService {
                     internalIdleGaps, edgeFreePeriods, totalFree,
                     maxConsecObserved, twoPeriodSessions,
                     assignedClasses.size(), assignedClasses, subjectsTaught, freePeriodsByDay,
-                    s1Pen, s2Pen, insights
+                    s1Pen, s2Pen, s5Pen, insights
             ));
         }
         return result;
@@ -903,7 +925,7 @@ public class ScheduleAnalyticsService {
                 .max().orElse(0);
 
         List<ObjectiveBreakdownItem> objBreakdown = new ArrayList<>();
-        int s1Count = 0, s2Count = 0, s4Count = 0;
+        int s1Count = 0, s2Count = 0, s3Count = 0, s4Count = 0, s5Count = 0, s6Count = 0;
         for (ScheduleValidator.ConstraintCheck chk : valResult.checks()) {
             if ("SOFT".equalsIgnoreCase(chk.type())) {
                 objBreakdown.add(new ObjectiveBreakdownItem(
@@ -917,12 +939,18 @@ public class ScheduleAnalyticsService {
                         chk.details(),
                         chk.definitionNote()
                 ));
-                if ("S1".equals(chk.constraintId())) s1Count = chk.violationCount();
-                else if ("S2".equals(chk.constraintId())) s2Count = chk.violationCount();
-                else if ("S4".equals(chk.constraintId())) s4Count = chk.violationCount();
+                switch (chk.constraintId()) {
+                    case "S1" -> s1Count = chk.violationCount();
+                    case "S2" -> s2Count = chk.violationCount();
+                    case "S3" -> s3Count = chk.violationCount();
+                    case "S4" -> s4Count = chk.violationCount();
+                    case "S5" -> s5Count = chk.violationCount();
+                    case "S6" -> s6Count = chk.violationCount();
+                }
             }
         }
 
+        boolean s5Active = genResult.config().isSoftConstraintEnabled("S5") && genResult.config().getWeight("S5", 30) > 0;
         List<AnalyticsObservation> observations = new ArrayList<>();
         if (unscheduledAllocationCount > 0) {
             observations.add(new AnalyticsObservation(
@@ -947,6 +975,13 @@ public class ScheduleAnalyticsService {
                     "SCHOOL", "S2"
             ));
         }
+        if (s3Count > 0) {
+            observations.add(new AnalyticsObservation(
+                    "S3_SPACING", "ADVISORY", "Repeated Lecture Day Clustering",
+                    String.format("%d multi-period lecture cluster(s) occur across consecutive days under active rules (S3).", s3Count),
+                    "SCHOOL", "S3"
+            ));
+        }
         if (s1Count > 0) {
             observations.add(new AnalyticsObservation(
                     "S1_CONCENTRATION", "ADVISORY", "Same-Day Subject Concentration",
@@ -957,9 +992,16 @@ public class ScheduleAnalyticsService {
         if (workload.totalInternalIdleGaps() > 0) {
             observations.add(new AnalyticsObservation(
                     "TEACHER_GAPS", "INFO", "Internal Teacher Idle Windows Measured",
-                    String.format("%d internal idle gap period(s) occur between active teachers' first and last classes (in addition to %d edge free slots). Idle gap minimization (S5) is currently unimplemented.",
-                            workload.totalInternalIdleGaps(), workload.totalEdgeFreePeriods()),
+                    String.format("%d internal idle gap period(s) occur between active teachers' first and last classes (in addition to %d edge free slots). S5 idle gap minimization is %s.",
+                            workload.totalInternalIdleGaps(), workload.totalEdgeFreePeriods(), s5Active ? "active" : "paused"),
                     "SCHOOL", "WORKLOAD"
+            ));
+        }
+        if (s6Count > 0) {
+            observations.add(new AnalyticsObservation(
+                    "S6_VARIETY", "ADVISORY", "Heavy Academic Period Clustering",
+                    String.format("%d window(s) of >3 consecutive heavy quantitative/science periods detected under S6.", s6Count),
+                    "SCHOOL", "S6"
             ));
         }
         if (!valResult.allHardConstraintsPassed()) {
@@ -1004,7 +1046,10 @@ public class ScheduleAnalyticsService {
                 maxConsecRun,
                 s1Count,
                 s2Count,
+                s3Count,
                 s4Count,
+                s5Count,
+                s6Count,
                 objBreakdown,
                 observations
         );

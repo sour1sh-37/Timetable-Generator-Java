@@ -1654,7 +1654,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                         <div className="soft-impacts-panel" style={{ marginTop: '0.45rem' }}>
                           <div className="soft-impacts-panel__header">
                             <strong>Scheduling Preferences (S1–S6)</strong>
-                            <span>Active preferences update this score; Inactive or Not Evaluated items have 0 impact.</span>
+                            <span>Active preferences update this score; Inactive preferences have 0 impact.</span>
                           </div>
                           <div className="soft-impacts-grid">
                             {editValidation.preview.softObjectiveImpacts.map((imp) => {
@@ -1992,7 +1992,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">Evaluated Preference Penalty (S1, S2, S4)</div>
+              <div className="diag-stat-title">Evaluated Preference Penalty (S1–S6)</div>
               <div className="diag-stat-val text-terracotta">
                 {validation?.totalSoftPenalty ?? summary.totalSoftPenalty ?? 0} Penalty Units
               </div>

@@ -21,6 +21,19 @@ public class HardConstraintBuilder {
             AllocationReconciler.ReconciliationResult recResult,
             SchoolConfig config
     ) {
+        applyHardConstraintsWithTeacherVars(model, x, recResult, config);
+    }
+
+    /**
+     * Applies H1–H10 and returns the built {@code isTeaching[teacherIdx][dayIdx][periodIdx]} Boolean array
+     * so downstream soft objectives (S4, S5) can reuse H4 teacher-slot variables without duplicating expressions.
+     */
+    public static IntVar[][][] applyHardConstraintsWithTeacherVars(
+            CpModel model,
+            IntVar[][][][] x, // [classIdx][dayIdx][periodIdx][allocIdx]
+            AllocationReconciler.ReconciliationResult recResult,
+            SchoolConfig config
+    ) {
         int numClasses = recResult.classes().size();
         int numDays = config.getDays().size();
 
@@ -312,6 +325,8 @@ public class HardConstraintBuilder {
                 }
             }
         }
+
+        return isTeaching;
     }
 
     private static void applyConsecutiveLimits(CpModel model, IntVar[] dayTeaching, int startIdx, int endIdx, int maxCont) {

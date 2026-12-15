@@ -33,9 +33,13 @@ public class SchoolConfig {
     private int weeklyRequiredPeriodsPerClass = 48;
     private Map<Integer, Period> periods;
     private Map<Object, String> periodTimingsMap;
+    public static final List<String> DEFAULT_LINGUISTIC_SUBJECTS =
+            List.of("ENGLISH", "MARATHI", "HINDI", "SANSKRIT");
+
     private Set<String> coreAcademicSubjects;
     private Set<String> activitySubjects;
     private Set<String> specialCurricularSubjects;
+    private Set<String> linguisticSubjects = new LinkedHashSet<>(DEFAULT_LINGUISTIC_SUBJECTS);
     private Map<String, String> labResources;
     private int timeLimitSeconds;
     private int numSearchWorkers;
@@ -183,6 +187,7 @@ public class SchoolConfig {
         cfg.coreAcademicSubjects = new HashSet<>();
         cfg.activitySubjects = new HashSet<>();
         cfg.specialCurricularSubjects = new HashSet<>();
+        cfg.linguisticSubjects = new LinkedHashSet<>(DEFAULT_LINGUISTIC_SUBJECTS);
         cfg.labResources = new HashMap<>();
 
         if (subjMap != null) {
@@ -194,6 +199,16 @@ public class SchoolConfig {
 
             List<String> specList = (List<String>) subjMap.get("special_curricular");
             if (specList != null) for (String s : specList) cfg.specialCurricularSubjects.add(s.toUpperCase().trim());
+
+            if (subjMap.containsKey("linguistic") && subjMap.get("linguistic") instanceof List<?> lingList) {
+                // Explicit configuration replaces migration defaults (even if empty [])
+                cfg.linguisticSubjects.clear();
+                for (Object item : lingList) {
+                    if (item != null && !item.toString().trim().isEmpty()) {
+                        cfg.linguisticSubjects.add(item.toString().toUpperCase().trim());
+                    }
+                }
+            }
 
             Map<String, String> labs = (Map<String, String>) subjMap.get("lab_resources");
             if (labs != null) {
@@ -740,6 +755,49 @@ public class SchoolConfig {
     public Set<String> getSpecialCurricularSubjects() { return specialCurricularSubjects; }
     public Map<String, String> getLabResources() { return labResources; }
 
+    public Set<String> getLinguisticSubjects() {
+        return linguisticSubjects != null ? linguisticSubjects : Collections.emptySet();
+    }
+
+    public void setLinguisticSubjects(Collection<String> subjects) {
+        if (this.linguisticSubjects == null) {
+            this.linguisticSubjects = new LinkedHashSet<>();
+        } else {
+            this.linguisticSubjects.clear();
+        }
+        if (subjects != null) {
+            for (String s : subjects) {
+                if (s != null && !s.trim().isEmpty()) {
+                    this.linguisticSubjects.add(s.toUpperCase().trim());
+                }
+            }
+        }
+    }
+
+    public boolean isLinguisticSubject(String subjectName) {
+        if (subjectName == null || linguisticSubjects == null) return false;
+        return linguisticSubjects.contains(subjectName.toUpperCase().trim());
+    }
+
+    public boolean isLinguisticSubject(Subject subject) {
+        if (subject == null) return false;
+        if (subject.isLinguistic()) return true;
+        return isLinguisticSubject(subject.getNormalizedName()) || isLinguisticSubject(subject.getName());
+    }
+
+    /**
+     * Heavy quantitative/academic subject used for S6 (Class Academic Variety and Sequencing).
+     * Co-curricular activities, special curricular classes, and linguistic subjects provide breaks.
+     */
+    public boolean isHeavyAcademicSubject(Subject subject) {
+        if (subject == null) return false;
+        SubjectCategory cat = subject.getCategory();
+        if (cat != SubjectCategory.CORE_ACADEMIC && cat != SubjectCategory.LAB) {
+            return false;
+        }
+        return !isLinguisticSubject(subject);
+    }
+
     // =========================================================================
     // Constraint Configuration Helpers
     // =========================================================================
@@ -924,6 +982,7 @@ public class SchoolConfig {
         cfg.specialCurricularSubjects = new HashSet<>(Arrays.asList(
                 "VALUE EDUCATION", "WATER SECURITY"
         ));
+        cfg.linguisticSubjects = new LinkedHashSet<>(DEFAULT_LINGUISTIC_SUBJECTS);
         cfg.labResources = new HashMap<>();
         cfg.labResources.put("COMPUTER", "COMPUTER_LAB");
 

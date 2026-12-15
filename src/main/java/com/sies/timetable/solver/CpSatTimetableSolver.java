@@ -280,7 +280,7 @@ public class CpSatTimetableSolver {
             // =============================================================
             // PHASE 2: Optimization with Soft Constraints & Warm Start Hints
             // =============================================================
-            System.out.println("  [Phase 2] Optimizing soft constraints with warm start (S1, S2, S4 active; S3, S5, S6 unscored)...");
+            System.out.println("  [Phase 2] Optimizing soft constraints with warm start (S1–S6 configurable objectives)...");
             long tBuild2Start = System.currentTimeMillis();
             CpModel optModel = new CpModel();
             IntVar[][][][] xOpt = new IntVar[numClasses][numDays][][];
@@ -304,8 +304,8 @@ public class CpSatTimetableSolver {
                 }
             }
 
-            HardConstraintBuilder.applyHardConstraints(optModel, xOpt, recResult, config);
-            LinearExpr objective = SoftConstraintBuilder.buildObjective(optModel, xOpt, recResult, config);
+            IntVar[][][] optIsTeaching = HardConstraintBuilder.applyHardConstraintsWithTeacherVars(optModel, xOpt, recResult, config);
+            LinearExpr objective = SoftConstraintBuilder.buildObjective(optModel, xOpt, optIsTeaching, recResult, config);
             optModel.minimize(objective);
             double build2Seconds = (System.currentTimeMillis() - tBuild2Start) / 1000.0;
             long phase2Vars = optModel.model().getVariablesCount();

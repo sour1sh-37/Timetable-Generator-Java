@@ -184,7 +184,7 @@ public class SoftObjectiveTransparencyTest {
     }
 
     @Test
-    public void testS3S5S6RemainNotImplementedAcrossValidatorAndHttpApi(@TempDir Path tempDir) throws Exception {
+    public void testS3S5S6AreImplementedAcrossValidatorAndHttpApi(@TempDir Path tempDir) throws Exception {
         ManualTimetableModel model = createSixDayModel(tempDir, 2);
         model.setDivisionCount(5, 1);
         Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
@@ -195,33 +195,24 @@ public class SoftObjectiveTransparencyTest {
         t1.addAllocation(new ManualTimetableModel.AllocationEntry(math, List.of(sc), 12));
         model.addProfessor(t1);
 
-        SchoolConfig cfgLow = model.getStructureConfig();
-        SchoolConfig cfgHigh = model.getStructureConfig();
-        cfgHigh.setSoftConstraintWeight("S3", 500);
-        cfgHigh.setSoftConstraintWeight("S5", 500);
-        cfgHigh.setSoftConstraintWeight("S6", 500);
+        SchoolConfig cfg = model.getStructureConfig();
+        AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfg);
+        CpSatTimetableSolver.SolverResult res = CpSatTimetableSolver.solve(rec, cfg);
 
-        AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfgLow);
-        CpSatTimetableSolver.SolverResult res = CpSatTimetableSolver.solve(rec, cfgLow);
+        ScheduleValidator.ScheduleValidationResult val = ScheduleValidator.validate(res.schedule(), rec, cfg, Collections.emptyList());
+        assertEquals(val.totalSoftPenalty(), Math.round(res.objectiveValue()),
+                "CP-SAT objective and independent validator totalSoftPenalty must agree 1:1");
 
-        ScheduleValidator.ScheduleValidationResult valLow = ScheduleValidator.validate(res.schedule(), rec, cfgLow, Collections.emptyList());
-        ScheduleValidator.ScheduleValidationResult valHigh = ScheduleValidator.validate(res.schedule(), rec, cfgHigh, Collections.emptyList());
-        assertEquals(valLow.totalSoftPenalty(), valHigh.totalSoftPenalty(),
-                "Changing S3/S5/S6 weights must have ZERO impact on soft penalty");
-
-        for (String id : List.of("S3", "S5", "S6")) {
-            ScheduleValidator.ConstraintCheck chk = valHigh.checks().stream()
+        for (String id : List.of("S1", "S2", "S3", "S4", "S5", "S6")) {
+            ScheduleValidator.ConstraintCheck chk = val.checks().stream()
                     .filter(c -> id.equals(c.constraintId()))
                     .findFirst().orElseThrow();
-            assertEquals("NOT_EVALUATED", chk.status());
-            assertEquals("NOT_IMPLEMENTED", chk.implementationStatus());
-            assertFalse(chk.activeInSolver());
-            assertEquals(0, chk.penaltyScore());
-            assertNotNull(chk.definitionNote());
-            assertTrue(chk.definitionNote().contains("CONSTRAINTS.md"));
+            assertEquals("OPTIMIZED", chk.status(), id + " must be OPTIMIZED when enabled");
+            assertEquals("IMPLEMENTED_AND_EVALUATED", chk.implementationStatus());
+            assertTrue(chk.activeInSolver(), id + " must be activeInSolver");
         }
 
-        // Verify HTTP /api/constraints metadata honesty
+        // Verify HTTP /api/constraints metadata exposes all six implemented objectives accurately
         TimetableHttpServer server = new TimetableHttpServer(0);
         server.setConfigFile(tempDir.resolve("school-config.yaml").toFile());
         server.start();
@@ -234,16 +225,11 @@ public class SoftObjectiveTransparencyTest {
             assertEquals(200, resp.statusCode());
             JsonNode soft = mapper.readTree(resp.body()).get("constraints").get("softConstraints");
 
-            for (String activeId : List.of("S1", "S2", "S4")) {
+            for (String activeId : List.of("S1", "S2", "S3", "S4", "S5", "S6")) {
                 assertEquals("IMPLEMENTED_AND_EVALUATED", soft.get(activeId).get("implementationStatus").asText());
                 assertTrue(soft.get(activeId).get("activeInSolver").asBoolean());
                 assertFalse(soft.get(activeId).get("hasDefinitionConflict").asBoolean());
-            }
-            for (String unimplId : List.of("S3", "S5", "S6")) {
-                assertEquals("NOT_IMPLEMENTED", soft.get(unimplId).get("implementationStatus").asText());
-                assertFalse(soft.get(unimplId).get("activeInSolver").asBoolean());
-                assertTrue(soft.get(unimplId).get("hasDefinitionConflict").asBoolean());
-                assertNotNull(soft.get(unimplId).get("specConflictNote").asText());
+                assertTrue(soft.get(activeId).get("weight").asInt() > 0);
             }
         } finally {
             server.stop(0);

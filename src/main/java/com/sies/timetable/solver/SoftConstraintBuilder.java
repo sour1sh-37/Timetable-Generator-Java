@@ -12,18 +12,60 @@ import com.sies.timetable.reconciliation.AllocationReconciler;
 import java.util.*;
 
 /**
- * Builds and formulates Soft Constraints (S1–S6) as objective penalty expressions in CP-SAT.
- *
- * Currently implemented objectives:
- * - S1: Subject lectures evenly distributed throughout the week
- * - S2: Non-consecutive days for 2-period subjects (bi-directional day presence coupling)
- * - S4: Teacher daily workload balance around weekly mean
- *
- * Intentionally left unimplemented (S3, S5, S6):
- * Pending reconciliation of conflicting specification definitions between docs/CONSTRAINTS.md
- * (repetition spacing, teacher idle gaps, academic variety) and legacy UI DTOs.
+ * Builds and formulates all six Soft Constraints (S1–S6) as exact objective penalty
+ * expressions in CP-SAT:
+ * <ul>
+ *   <li><b>S1:</b> Even Weekly Subject Distribution ({@code <= 1/day} if {@code K <= |D|}, {@code <= 2/day} if {@code K > |D|})</li>
+ *   <li><b>S2:</b> Non-Consecutive Days for 2-Period Subjects ({@code K = 2})</li>
+ *   <li><b>S3:</b> Spacing Between Repeated Subject Lectures ({@code K >= 3}, penalizes consecutive-day clusters exceeding balanced pigeonhole run length)</li>
+ *   <li><b>S4:</b> Teacher Daily Workload Balance around rounded weekly mean</li>
+ *   <li><b>S5:</b> Teacher Idle Gap Minimization (internal waiting gaps between first and last class per day)</li>
+ *   <li><b>S6:</b> Class Academic Variety and Sequencing (penalizes {@code > 3} consecutive heavy quantitative/academic periods without a co-curricular, special, or linguistic break)</li>
+ * </ul>
  */
 public class SoftConstraintBuilder {
+
+    public static final int S6_MAX_CONSECUTIVE_HEAVY = 3;
+
+    /**
+     * Computes the sliding window length ({@code maxAllowedRun + 1}) for S3 repetition spacing.
+     * Applies only for {@code periodCount >= 3} so S2 ({@code K = 2}) is never double-counted.
+     *
+     * @return consecutive-day window length triggering an S3 penalty, or {@code 0} when not applicable
+     */
+    public static int getS3WindowLength(int periodCount, int numDays) {
+        if (numDays < 2 || periodCount <= 2) {
+            return 0;
+        }
+        if (periodCount < numDays) {
+            int maxAllowedRun = (int) Math.ceil((double) periodCount / (numDays - periodCount + 1));
+            return maxAllowedRun + 1;
+        }
+        int remainder = periodCount % numDays;
+        if (remainder >= 2) {
+            int maxAllowedRun = (int) Math.ceil((double) remainder / (numDays - remainder + 1));
+            return maxAllowedRun + 1;
+        }
+        return 0;
+    }
+
+    /**
+     * Computes the daily period threshold flagged for S3 clustering ({@code 1} when {@code K < |D|},
+     * or {@code floor(K / |D|) + 1} when {@code K > |D|} with remainder {@code >= 2}).
+     */
+    public static int getS3DayThreshold(int periodCount, int numDays) {
+        if (numDays < 2 || periodCount <= 2) {
+            return 0;
+        }
+        if (periodCount < numDays) {
+            return 1;
+        }
+        int remainder = periodCount % numDays;
+        if (remainder >= 2) {
+            return (periodCount / numDays) + 1;
+        }
+        return 0;
+    }
 
     public static LinearExpr buildObjective(
             CpModel model,
@@ -31,9 +73,19 @@ public class SoftConstraintBuilder {
             AllocationReconciler.ReconciliationResult recResult,
             SchoolConfig config
     ) {
+        return buildObjective(model, x, null, recResult, config);
+    }
+
+    public static LinearExpr buildObjective(
+            CpModel model,
+            IntVar[][][][] x,
+            IntVar[][][] sharedIsTeaching,
+            AllocationReconciler.ReconciliationResult recResult,
+            SchoolConfig config
+    ) {
         int numClasses = recResult.classes().size();
-        int numDays = config.getDays().size();
-        int maxPeriods = config.getMaxDailyPeriods();
+        List<Day> days = config.getDays();
+        int numDays = days.size();
 
         int wS1 = config.getWeight("S1", 100);
         int wS2 = config.getWeight("S2", 80);
@@ -41,6 +93,13 @@ public class SoftConstraintBuilder {
         int wS4 = config.getWeight("S4", 40);
         int wS5 = config.getWeight("S5", 30);
         int wS6 = config.getWeight("S6", 20);
+
+        boolean evalS1 = config.isSoftConstraintEnabled("S1") && wS1 > 0;
+        boolean evalS2 = config.isSoftConstraintEnabled("S2") && wS2 > 0;
+        boolean evalS3 = config.isSoftConstraintEnabled("S3") && wS3 > 0;
+        boolean evalS4 = config.isSoftConstraintEnabled("S4") && wS4 > 0;
+        boolean evalS5 = config.isSoftConstraintEnabled("S5") && wS5 > 0;
+        boolean evalS6 = config.isSoftConstraintEnabled("S6") && wS6 > 0;
 
         LinearExprBuilder objective = LinearExpr.newBuilder();
 
@@ -54,7 +113,7 @@ public class SoftConstraintBuilder {
         // -------------------------------------------------------------
         // S1: Subject Lectures Evenly Distributed Throughout the Week
         // -------------------------------------------------------------
-        if (config.isSoftConstraintEnabled("S1") && wS1 > 0) {
+        if (evalS1) {
             for (int c = 0; c < numClasses; c++) {
                 List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
                 for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
@@ -67,7 +126,7 @@ public class SoftConstraintBuilder {
                     }
 
                     for (int d = 0; d < numDays; d++) {
-                        int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
+                        int numPeriodsForDay = config.getDailyPeriods(days.get(d));
                         LinearExprBuilder daySum = LinearExpr.newBuilder();
                         for (int p = 0; p < numPeriodsForDay; p++) {
                             daySum.add(x[c][d][p][aIdx]);
@@ -88,9 +147,9 @@ public class SoftConstraintBuilder {
         }
 
         // -------------------------------------------------------------
-        // S2: Non-Consecutive Days for 2-Period Subjects
+        // S2: Non-Consecutive Days for 2-Period Subjects (K == 2)
         // -------------------------------------------------------------
-        if (config.isSoftConstraintEnabled("S2") && wS2 > 0) {
+        if (evalS2) {
             for (int c = 0; c < numClasses; c++) {
                 List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
                 for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
@@ -98,7 +157,7 @@ public class SoftConstraintBuilder {
                     if (a.getPeriodCount() == 2) {
                         IntVar[] hasDay = new IntVar[numDays];
                         for (int d = 0; d < numDays; d++) {
-                            int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
+                            int numPeriodsForDay = config.getDailyPeriods(days.get(d));
                             hasDay[d] = model.newBoolVar("hasDay_c" + c + "_a" + aIdx + "_d" + d);
                             LinearExprBuilder dSum = LinearExpr.newBuilder();
                             for (int p = 0; p < numPeriodsForDay; p++) {
@@ -127,33 +186,103 @@ public class SoftConstraintBuilder {
         }
 
         // -------------------------------------------------------------
-        // S4: Teacher Daily Workload Balance
+        // S3: Spacing Between Repeated Subject Lectures (K >= 3)
         // -------------------------------------------------------------
-        if (config.isSoftConstraintEnabled("S4") && wS4 > 0) {
-            Map<Teacher, List<int[]>> teacherAllocIndices = new HashMap<>();
+        if (evalS3 && numDays >= 2) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                    TeachingAllocation a = allocs.get(aIdx);
+                    int k = a.getPeriodCount();
+                    int windowLen = getS3WindowLength(k, numDays);
+                    int threshold = getS3DayThreshold(k, numDays);
+                    if (windowLen <= 0 || threshold <= 0 || windowLen > numDays) {
+                        continue;
+                    }
+
+                    IntVar[] dayFlags = new IntVar[numDays];
+                    for (int d = 0; d < numDays; d++) {
+                        int numPeriodsForDay = config.getDailyPeriods(days.get(d));
+                        if (numPeriodsForDay < threshold) {
+                            dayFlags[d] = model.newConstant(0);
+                            continue;
+                        }
+                        LinearExprBuilder dSum = LinearExpr.newBuilder();
+                        for (int p = 0; p < numPeriodsForDay; p++) {
+                            dSum.add(x[c][d][p][aIdx]);
+                        }
+                        LinearExpr dayCount = dSum.build();
+                        IntVar flag = model.newBoolVar("s3flag_c" + c + "_a" + aIdx + "_d" + d);
+                        model.addGreaterOrEqual(dayCount, LinearExpr.term(flag, threshold));
+                        model.addLessOrEqual(
+                                dayCount,
+                                LinearExpr.newBuilder()
+                                        .add(threshold - 1)
+                                        .addTerm(flag, numPeriodsForDay - threshold + 1)
+                                        .build()
+                        );
+                        dayFlags[d] = flag;
+                    }
+
+                    for (int d = 0; d <= numDays - windowLen; d++) {
+                        IntVar cluster = model.newBoolVar("s3Clust_c" + c + "_a" + aIdx + "_d" + d);
+                        LinearExprBuilder winSum = LinearExpr.newBuilder();
+                        for (int offset = 0; offset < windowLen; offset++) {
+                            model.addLessOrEqual(cluster, dayFlags[d + offset]);
+                            winSum.add(dayFlags[d + offset]);
+                        }
+                        winSum.add(-(windowLen - 1));
+                        model.addGreaterOrEqual(cluster, winSum.build());
+                        objective.addTerm(cluster, wS3);
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // Shared Teacher Index for S4 & S5
+        // -------------------------------------------------------------
+        Map<Teacher, List<int[]>> teacherAllocIndices = null;
+        if ((evalS4 || evalS5) && sharedIsTeaching == null) {
+            teacherAllocIndices = new HashMap<>();
             for (int c = 0; c < numClasses; c++) {
                 List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
                 for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
                     teacherAllocIndices
-                            .computeIfAbsent(allocs.get(aIdx).getTeacher(), k -> new ArrayList<>())
+                            .computeIfAbsent(allocs.get(aIdx).getTeacher(), key -> new ArrayList<>())
                             .add(new int[]{c, aIdx});
                 }
             }
+        }
 
-            for (Teacher teacher : recResult.teachers()) {
+        // -------------------------------------------------------------
+        // S4: Teacher Daily Workload Balance
+        // -------------------------------------------------------------
+        if (evalS4) {
+            List<Teacher> teachers = recResult.teachers();
+            for (int tIdx = 0; tIdx < teachers.size(); tIdx++) {
+                Teacher teacher = teachers.get(tIdx);
                 int weeklyLoad = teacher.getTotalWorkload();
                 if (weeklyLoad > numDays) {
                     int avgDaily = Math.round((float) weeklyLoad / Math.max(1, numDays));
-                    List<int[]> tAllocs = teacherAllocIndices.getOrDefault(teacher, Collections.emptyList());
+                    List<int[]> tAllocs = (sharedIsTeaching == null)
+                            ? teacherAllocIndices.getOrDefault(teacher, Collections.emptyList())
+                            : null;
 
                     for (int d = 0; d < numDays; d++) {
-                        int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
+                        int numPeriodsForDay = config.getDailyPeriods(days.get(d));
                         LinearExprBuilder teacherDaySum = LinearExpr.newBuilder();
-                        for (int[] ca : tAllocs) {
-                            int c = ca[0];
-                            int aIdx = ca[1];
+                        if (sharedIsTeaching != null) {
                             for (int p = 0; p < numPeriodsForDay; p++) {
-                                teacherDaySum.add(x[c][d][p][aIdx]);
+                                teacherDaySum.add(sharedIsTeaching[tIdx][d][p]);
+                            }
+                        } else {
+                            for (int[] ca : tAllocs) {
+                                int c = ca[0];
+                                int aIdx = ca[1];
+                                for (int p = 0; p < numPeriodsForDay; p++) {
+                                    teacherDaySum.add(x[c][d][p][aIdx]);
+                                }
                             }
                         }
 
@@ -164,6 +293,137 @@ public class SoftConstraintBuilder {
                         model.addAbsEquality(dev, LinearExpr.newBuilder().add(tDayLoad).add(-avgDaily).build());
 
                         objective.addTerm(dev, wS4);
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S5: Teacher Idle Gap Minimization (pure linear prefix/suffix clauses)
+        // -------------------------------------------------------------
+        if (evalS5) {
+            List<Teacher> teachers = recResult.teachers();
+            for (int tIdx = 0; tIdx < teachers.size(); tIdx++) {
+                Teacher teacher = teachers.get(tIdx);
+                if (teacher.getTotalWorkload() < 2) {
+                    continue;
+                }
+                List<int[]> tAllocs = (sharedIsTeaching == null)
+                        ? teacherAllocIndices.getOrDefault(teacher, Collections.emptyList())
+                        : null;
+                if (sharedIsTeaching == null && tAllocs.isEmpty()) {
+                    continue;
+                }
+                for (int d = 0; d < numDays; d++) {
+                    int numPeriodsForDay = config.getDailyPeriods(days.get(d));
+                    if (numPeriodsForDay < 3) {
+                        continue;
+                    }
+
+                    IntVar[] u = new IntVar[numPeriodsForDay];
+                    for (int p = 0; p < numPeriodsForDay; p++) {
+                        if (sharedIsTeaching != null) {
+                            u[p] = sharedIsTeaching[tIdx][d][p];
+                        } else {
+                            IntVar uVar = model.newBoolVar("s5u_" + teacher.getCode() + "_d" + d + "_p" + (p + 1));
+                            LinearExprBuilder slotBuilder = LinearExpr.newBuilder();
+                            for (int[] ca : tAllocs) {
+                                slotBuilder.add(x[ca[0]][d][p][ca[1]]);
+                            }
+                            model.addEquality(uVar, slotBuilder.build());
+                            u[p] = uVar;
+                        }
+                    }
+
+                    // Prefix activity OR-chain: hasBefore[p] == max_{q <= p} u[q] via pure linear clauses
+                    IntVar[] hasBefore = new IntVar[numPeriodsForDay];
+                    hasBefore[0] = u[0];
+                    for (int p = 1; p <= numPeriodsForDay - 3; p++) {
+                        IntVar hb = model.newBoolVar("s5hb_" + teacher.getCode() + "_d" + d + "_p" + (p + 1));
+                        model.addGreaterOrEqual(hb, hasBefore[p - 1]);
+                        model.addGreaterOrEqual(hb, u[p]);
+                        model.addLessOrEqual(hb, LinearExpr.newBuilder().add(hasBefore[p - 1]).add(u[p]).build());
+                        hasBefore[p] = hb;
+                    }
+
+                    // Suffix activity OR-chain: hasAfter[p] == max_{q >= p} u[q] via pure linear clauses
+                    IntVar[] hasAfter = new IntVar[numPeriodsForDay];
+                    hasAfter[numPeriodsForDay - 1] = u[numPeriodsForDay - 1];
+                    for (int p = numPeriodsForDay - 2; p >= 2; p--) {
+                        IntVar ha = model.newBoolVar("s5ha_" + teacher.getCode() + "_d" + d + "_p" + (p + 1));
+                        model.addGreaterOrEqual(ha, hasAfter[p + 1]);
+                        model.addGreaterOrEqual(ha, u[p]);
+                        model.addLessOrEqual(ha, LinearExpr.newBuilder().add(hasAfter[p + 1]).add(u[p]).build());
+                        hasAfter[p] = ha;
+                    }
+
+                    // Interior period p is an internal idle gap iff hasBefore[p-1] && hasAfter[p+1] && !u[p]
+                    for (int p = 1; p <= numPeriodsForDay - 2; p++) {
+                        IntVar gap = model.newBoolVar("s5Gap_" + teacher.getCode() + "_d" + d + "_p" + (p + 1));
+                        model.addLessOrEqual(gap, hasBefore[p - 1]);
+                        model.addLessOrEqual(gap, hasAfter[p + 1]);
+                        model.addLessOrEqual(LinearExpr.newBuilder().add(gap).add(u[p]).build(), 1);
+                        model.addGreaterOrEqual(
+                                gap,
+                                LinearExpr.newBuilder()
+                                        .add(hasBefore[p - 1])
+                                        .add(hasAfter[p + 1])
+                                        .addTerm(u[p], -1)
+                                        .add(-1)
+                                        .build()
+                        );
+                        objective.addTerm(gap, wS5);
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S6: Class Academic Variety & Sequencing (> 3 heavy runs)
+        // -------------------------------------------------------------
+        if (evalS6) {
+            int runWindow = S6_MAX_CONSECUTIVE_HEAVY + 1; // 4 consecutive heavy academic periods
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                List<Integer> heavyAllocIndices = new ArrayList<>();
+                int totalHeavyPeriods = 0;
+                for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                    TeachingAllocation a = allocs.get(aIdx);
+                    if (config.isHeavyAcademicSubject(a.getSubject())) {
+                        heavyAllocIndices.add(aIdx);
+                        totalHeavyPeriods += a.getPeriodCount();
+                    }
+                }
+                if (heavyAllocIndices.isEmpty() || totalHeavyPeriods < runWindow) {
+                    continue;
+                }
+
+                for (int d = 0; d < numDays; d++) {
+                    int numPeriodsForDay = config.getDailyPeriods(days.get(d));
+                    if (numPeriodsForDay < runWindow) {
+                        continue;
+                    }
+
+                    IntVar[] heavySlot = new IntVar[numPeriodsForDay];
+                    for (int p = 0; p < numPeriodsForDay; p++) {
+                        heavySlot[p] = model.newBoolVar("s6h_c" + c + "_d" + d + "_p" + (p + 1));
+                        LinearExprBuilder hSum = LinearExpr.newBuilder();
+                        for (int aIdx : heavyAllocIndices) {
+                            hSum.add(x[c][d][p][aIdx]);
+                        }
+                        model.addEquality(heavySlot[p], hSum.build());
+                    }
+
+                    for (int p = 0; p <= numPeriodsForDay - runWindow; p++) {
+                        IntVar run4 = model.newBoolVar("s6Run4_c" + c + "_d" + d + "_p" + (p + 1));
+                        LinearExprBuilder winSum = LinearExpr.newBuilder();
+                        for (int offset = 0; offset < runWindow; offset++) {
+                            model.addLessOrEqual(run4, heavySlot[p + offset]);
+                            winSum.add(heavySlot[p + offset]);
+                        }
+                        winSum.add(-(runWindow - 1));
+                        model.addGreaterOrEqual(run4, winSum.build());
+                        objective.addTerm(run4, wS6);
                     }
                 }
             }

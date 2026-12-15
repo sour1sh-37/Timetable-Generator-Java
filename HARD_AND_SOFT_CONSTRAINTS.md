@@ -1,6 +1,6 @@
 # Hard and Soft Constraints Reference
 
-This guide summarizes all mandatory hard rules (`H1`–`H10`), evaluated soft optimization preferences (`S1`, `S2`, `S4`), and unevaluated placeholders (`S3`, `S5`, `S6`).
+This guide summarizes all mandatory hard rules (`H1`–`H10`) and all six evaluated soft optimization preferences (`S1`–`S6`).
 
 ---
 
@@ -25,29 +25,21 @@ Notice: Enabling/disabling optional hard constraints or parameters is guarded by
 
 ---
 
-## 2. Evaluated Soft Objectives (`S1`, `S2`, `S4`)
+## 2. Evaluated Soft Objectives (`S1` – `S6`)
 
-Active soft constraints are summed in `SoftConstraintBuilder` and independently recomputed in `ScheduleValidator` (`0..500` integer weights; setting `enabled=false` or `weight=0` excludes an objective cleanly):
+All six soft constraints are summed in `SoftConstraintBuilder`, mirrored in `AdaptiveRepairSolver`, and independently recomputed in `ScheduleValidator` (`0..500` integer weights; setting `enabled=false` or `weight=0` excludes an objective cleanly):
 
 | ID | Rule Title | Default Weight | Exact Penalty Formula |
 |---|---|---|---|
 | **S1** | Spread Each Subject Evenly Across the Week | `100` | $\text{targetMax} = (K \le \|D\|) ? 1 : 2$; penalizes $\sum \max(0, \text{dayLoad}_{c,a,d} - \text{targetMax}) \times w_{S1}$. Allocations with $K \le \text{targetMax}$ produce zero excess and are skipped in CP-SAT. |
 | **S2** | Avoid Back-to-Back Days for Two-Period Subjects | `80` | For allocations with $K = 2$, bi-directional `hasDay` flags penalize adjacent active days $\sum \text{adj}_{c,a,d} \times w_{S2}$. |
+| **S3** | Space Repeated Subject Lectures Across the Week | `50` | For $K \ge 3$ ($3 \le K < \|D\|$, or double-lecture remainder $2 \le K \bmod \|D\| < \|D\|$), penalizes consecutive-day windows of length $L^*+1$ where $L^* = \lceil K / (\|D\| - K + 1) \rceil$. Non-overlapping with S2 ($K=2$). |
 | **S4** | Keep Each Teacher's Daily Workload Balanced | `40` | For teachers with weekly load $L_t > \|D\|$, $\text{avgDaily}_t = \text{round}(L_t / \|D\|)$; penalizes $\sum \|\text{tDayLoad}_{t,d} - \text{avgDaily}_t\| \times w_{S4}$. |
+| **S5** | Minimize Teacher Internal Idle Waiting Gaps | `30` | For teachers with $L_t \ge 2$ on days with $P_d \ge 3$, exact prefix/suffix linearization penalizes unassigned periods strictly between first and last active period ($\text{span} - \text{dLoad}$). |
+| **S6** | Prevent Long Runs of Heavy Academic Subjects | `20` | Penalizes every 4-period sliding window $[p \dots p+3]$ filled solely with heavy academic subjects (`CORE_ACADEMIC`/`LAB` excluding configured `subjects.linguistic` language breaks). |
 
 ### Overall Quality Index Formula
 Computed identically in `ScheduleValidator` and surfaced in UI analytics/badges:
 
-$$\text{overallQualityIndex} = \max\left(0.0,\ 100.0 - \frac{\text{totalSoftPenalty}}{500.0}\right)$$
-
----
-
-## 3. Unevaluated Placeholders (`S3`, `S5`, `S6`)
-
-`S3`, `S5`, and `S6` are explicitly marked **`NOT_EVALUATED`** (`implementationStatus = "NOT_IMPLEMENTED"`, solver weight `0`, UI controls disabled):
-
-- **S3:** `docs/CONSTRAINTS.md` / `sample-constraints.csv` specify *Spacing Between Repeated Subject Lectures*, whereas legacy UI DTO metadata names it *Core Subjects Morning Placement*.
-- **S5:** `docs/CONSTRAINTS.md` specifies *Teacher Idle Gap Minimization*, whereas legacy UI DTO metadata names it *Preferred Teacher Time Window* (no per-teacher time window data exists in allotments).
-- **S6:** `docs/CONSTRAINTS.md` specifies *Class Academic Variety & Sequencing (>3 consecutive heavy academic periods)*, whereas legacy UI DTO metadata names it *Activity Subject Afternoon Placement* — a direct contradiction, with `"linguistic break"` also undefined against `SubjectCategory`.
-
-Because no stakeholder resolution exists in the repository, these three IDs remain excluded from both CP-SAT objectives and `overallQualityIndex` rather than guessing weights or optimizing unverified rules.
+$$\text{overallQualityIndex} = \max\left(50.0,\ 100.0 - \frac{\text{totalSoftPenalty}}{500.0}\right)$$
+(when `allHardConstraintsPassed == true`; `0.0` when hard conflicts remain).

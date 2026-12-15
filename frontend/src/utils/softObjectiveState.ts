@@ -6,12 +6,7 @@ export type UnifiedSoftObjectiveState = 'ACTIVE' | 'INACTIVE' | 'NOT_EVALUATED';
 export function isImplementedSoftObjective(
   obj: Pick<SoftConstraintConfig, 'id' | 'implementationStatus'>
 ): boolean {
-  return (
-    obj.implementationStatus !== 'NOT_IMPLEMENTED' &&
-    obj.id !== 'S3' &&
-    obj.id !== 'S5' &&
-    obj.id !== 'S6'
-  );
+  return obj.implementationStatus !== 'NOT_IMPLEMENTED';
 }
 
 export function resolveSoftObjectiveState(

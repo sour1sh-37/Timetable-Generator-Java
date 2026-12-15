@@ -330,7 +330,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                 {overview.qualityIndex.toFixed(1)} <span className="insights-kpi-unit">/ 100</span>
               </div>
               <div className="insights-kpi-sub">
-                Conflicts: {overview.totalHardViolations} • Preference penalty: {overview.totalSoftPenalty} (S1, S2, S4)
+                Conflicts: {overview.totalHardViolations} • Preference penalty: {overview.totalSoftPenalty} (S1–S6)
               </div>
             </div>
 
@@ -446,7 +446,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                 <span>How Scheduling Preferences Performed (S1–S6)</span>
               </span>
             }
-            subtitle="Only Active supported preferences (S1, S2, S4) contribute to optimization penalty and quality scores; Inactive and Not Evaluated preferences contribute zero."
+            subtitle="Active preferences (S1–S6) directly guide optimization and quality scoring; Inactive preferences contribute zero."
             accentBorder="gold"
           >
             <div style={{ overflowX: 'auto' }}>

@@ -1233,7 +1233,8 @@ public class ScheduleEditorService {
             String id = "S" + i;
             ScheduleValidator.ConstraintCheck b = beforeChecks.get(id);
             ScheduleValidator.ConstraintCheck a = afterChecks.get(id);
-            boolean supported = "S1".equals(id) || "S2".equals(id) || "S4".equals(id);
+            boolean supported = "S1".equals(id) || "S2".equals(id) || "S3".equals(id)
+                    || "S4".equals(id) || "S5".equals(id) || "S6".equals(id);
             boolean evaluated = supported
                     && a != null
                     && a.activeInSolver();
