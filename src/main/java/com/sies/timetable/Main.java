@@ -126,8 +126,7 @@ public class Main {
 
             System.out.println("\n================================================================================");
             System.out.println(" SIES Timetable Generation Completed Successfully!");
-            System.out.println(" • Hard Constraints Status: PASS (0 Violations)");
-            System.out.printf(" • Schedule Quality Index:  %.2f / 100.0\n", result.validationResult().overallQualityIndex());
+            System.out.println(" • Hard Constraints Status: " + (result.validationResult().allHardConstraintsPassed() ? "PASS (0 Violations)" : "FAIL (" + result.validationResult().totalHardViolations() + " Violations)"));
             System.out.printf(" • Solve Duration:          %.2f seconds\n", result.solveTimeSeconds());
             System.out.println(" • Excel Timetable:         " + result.excelFile().getPath());
             System.out.println(" • Student CSV Timetable:   " + result.studentCsvFile().getPath());

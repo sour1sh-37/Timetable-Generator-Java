@@ -46,10 +46,8 @@ public class ValidationReportDialog extends JDialog {
                 "<b style='color:#16a34a;'>PASS (0 Hard Violations)</b>" :
                 "<b style='color:#dc2626;'>FAIL (" + valResult.totalHardViolations() + " Hard Violations)</b>";
 
-        JLabel statusLbl = new JLabel("<html><span style='font-size:16px; font-weight:bold; color:#1a365d;'>Schedule Validation & Quality Diagnostics</span><br>" +
-                "<span style='font-size:12px; color:#475569;'>Hard Constraints Status: " + passStatus +
-                " &nbsp; | &nbsp; Overall Quality Score: <b style='color:#2563eb;'>" + String.format("%.2f / 100.0", valResult.overallQualityIndex()) + "</b>" +
-                " &nbsp; | &nbsp; Soft Penalties: <b>" + valResult.totalSoftPenalty() + "</b></span></html>");
+        JLabel statusLbl = new JLabel("<html><span style='font-size:16px; font-weight:bold; color:#1a365d;'>Schedule Validation Diagnostics</span><br>" +
+                "<span style='font-size:12px; color:#475569;'>Hard Constraints Status: " + passStatus + "</span></html>");
 
         topPanel.add(statusLbl, BorderLayout.CENTER);
         add(topPanel, BorderLayout.NORTH);

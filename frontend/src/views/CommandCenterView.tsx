@@ -195,6 +195,10 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const isSolving = solverStatus?.status === 'RUNNING';
   const hasTimetable = scheduleSummary?.available === true;
   const isStale = Boolean(scheduleSummary?.isStale);
+  const infringementCount =
+    typeof scheduleSummary?.totalHardViolations === 'number'
+      ? scheduleSummary.totalHardViolations
+      : null;
 
   return (
     <div className="command-center-container">
@@ -543,22 +547,28 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               <Calendar size={24} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 'var(--text-base)', color: 'var(--color-text-primary)' }}>
                   Active Academic Timetable Published
                 </strong>
-                {isStale ? (
+                {infringementCount !== null && (
+                  <Badge variant={infringementCount === 0 ? 'jade' : 'crimson'} size="sm">
+                    Infringements: {infringementCount}
+                  </Badge>
+                )}
+                {isStale && (
                   <Badge variant="gold" size="sm">
                     Updates Pending
-                  </Badge>
-                ) : (
-                  <Badge variant="jade" size="sm">
-                    100% Conflict-Free
                   </Badge>
                 )}
               </div>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginTop: '0.2rem' }}>
-                Coverage: {scheduleSummary?.totalClasses ?? totalClasses} classes • Zero teacher clashes • Full syllabus fulfillment
+                Coverage: {scheduleSummary?.totalClasses ?? totalClasses} classes •{' '}
+                {infringementCount === null
+                  ? 'Validation status loading'
+                  : infringementCount === 0
+                  ? 'All mandatory school rules (H1–H10) passed'
+                  : `${infringementCount} hard constraint violation(s) detected`}
               </div>
             </div>
           </div>

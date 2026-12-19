@@ -180,9 +180,6 @@ public class AdaptiveRepairSolver {
             int softPenaltyBefore,
             int softPenaltyAfter,
             int softPenaltyDelta,
-            double qualityBefore,
-            double qualityAfter,
-            double qualityDelta,
             int s1Delta,
             int s2Delta,
             int s3Delta,
@@ -2161,8 +2158,6 @@ public class AdaptiveRepairSolver {
 
         int penBefore = baselineVal.totalSoftPenalty();
         int penAfter = candVal.totalSoftPenalty();
-        double qBefore = round2(baselineVal.overallQualityIndex());
-        double qAfter = round2(candVal.overallQualityIndex());
 
         RepairObjectiveMetrics metrics = new RepairObjectiveMetrics(
                 deltas.size(),
@@ -2173,9 +2168,6 @@ public class AdaptiveRepairSolver {
                 penBefore,
                 penAfter,
                 penAfter - penBefore,
-                qBefore,
-                qAfter,
-                round2(candVal.overallQualityIndex() - baselineVal.overallQualityIndex()),
                 s1Delta,
                 s2Delta,
                 s3Delta,
@@ -2352,9 +2344,8 @@ public class AdaptiveRepairSolver {
 
     private static RepairObjectiveMetrics emptyMetrics(ScheduleValidator.ScheduleValidationResult baseVal) {
         int pen = baseVal != null ? baseVal.totalSoftPenalty() : 0;
-        double q = baseVal != null ? round2(baseVal.overallQualityIndex()) : 0.0;
         return new RepairObjectiveMetrics(
-                0, 0, 0, 0, 0, pen, pen, 0, q, q, 0.0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, pen, pen, 0, 0, 0, 0, 0, 0, 0,
                 Collections.emptyList(), Collections.emptyList(), documentedHierarchy()
         );
     }

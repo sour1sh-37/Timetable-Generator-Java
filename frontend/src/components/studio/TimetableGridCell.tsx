@@ -47,8 +47,13 @@ export const TimetableGridCell: React.FC<TimetableGridCellProps> = React.memo(
     const protClass =
       protLevel === 'HARD_LOCK' ? 'is-hard-locked' : protLevel === 'PROTECTED' ? 'is-protected' : '';
 
+    const sanitizedReason =
+      destEval?.summaryReason && /penalty|quality|soft[- ]objective/i.test(destEval.summaryReason)
+        ? destDisplay?.pillText || 'Available'
+        : destEval?.summaryReason;
+
     const tooltipText = destEval
-      ? `${cell.fullText}\n${protDisplay.label}\n${destEval.summaryReason}`
+      ? `${cell.fullText}\n${protDisplay.label}\n${sanitizedReason}`
       : isEditable
       ? `${cell.fullText}\n${protDisplay.label}\n(Click to select for editing or protection)`
       : cell.fullText;

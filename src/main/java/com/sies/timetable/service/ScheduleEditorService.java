@@ -92,9 +92,6 @@ public class ScheduleEditorService {
             AssignmentSummary proposedTargetAssignment,
             List<AffectedEntry> affectedEntries,
             List<TeacherImpact> affectedTeachers,
-            double qualityBefore,
-            double qualityAfter,
-            double qualityDelta,
             int softPenaltyBefore,
             int softPenaltyAfter,
             int softPenaltyDelta,
@@ -112,7 +109,6 @@ public class ScheduleEditorService {
             int hardViolations,
             List<String> errors,
             List<String> warnings,
-            double qualityScore,
             EditPreview preview
     ) {}
 
@@ -120,7 +116,6 @@ public class ScheduleEditorService {
             boolean accepted,
             String message,
             long revision,
-            double qualityScore,
             boolean exportsSynced,
             boolean exportsPending,
             List<String> violations,
@@ -139,8 +134,6 @@ public class ScheduleEditorService {
             int softPenaltyBefore,
             int softPenaltyAfter,
             int softPenaltyDelta,
-            double qualityScore,
-            double qualityDelta,
             AssignmentSummary currentAssignment,
             List<String> errors,
             List<String> warnings,
@@ -170,9 +163,6 @@ public class ScheduleEditorService {
             int softPenaltyBefore,
             int softPenaltyAfter,
             int softPenaltyDelta,
-            double qualityBefore,
-            double qualityAfter,
-            double qualityDelta,
             List<String> warnings,
             List<String> newWarnings,
             List<String> resolvedWarnings,
@@ -244,7 +234,6 @@ public class ScheduleEditorService {
             boolean accepted,
             String message,
             long revision,
-            double qualityScore,
             boolean exportsSynced,
             boolean exportsPending,
             String strategyUsed,
@@ -285,7 +274,6 @@ public class ScheduleEditorService {
             String message,
             String appliedSummary,
             long revision,
-            double qualityScore,
             boolean exportsSynced,
             boolean exportsPending,
             HistoryStatus history,
@@ -582,7 +570,6 @@ public class ScheduleEditorService {
                         false,
                         eval.hardLockMessage(),
                         currentRevision,
-                        eval.baselineValidation().overallQualityIndex(),
                         exportedRevision >= currentRevision,
                         false,
                         List.of(eval.hardLockMessage()),
@@ -598,7 +585,6 @@ public class ScheduleEditorService {
                         false,
                         "Manual edit violates hard constraints and cannot be saved.",
                         currentRevision,
-                        eval.candidateValidation().overallQualityIndex(),
                         exportedRevision >= currentRevision,
                         false,
                         errors,
@@ -641,7 +627,6 @@ public class ScheduleEditorService {
                 true,
                 "Manual timetable edit applied to schedule; background export sync queued.",
                 newRevision,
-                eval.candidateValidation().overallQualityIndex(),
                 false,
                 true,
                 Collections.emptyList(),
@@ -674,7 +659,6 @@ public class ScheduleEditorService {
         ProtectionLevel srcProtection = protSnapshot.getOrDefault(SlotKey.of(targetClass, d1, p1.getIndex()), ProtectionLevel.FLEXIBLE);
         Set<String> baseWarningKeys = extractSoftWarningKeys(baseVal);
         int baseSoftPenalty = baseVal.totalSoftPenalty();
-        double baseQuality = baseVal.overallQualityIndex();
 
         List<DestinationEvaluation> evaluations = new ArrayList<>();
         for (Day d2 : config.getDays()) {
@@ -690,7 +674,7 @@ public class ScheduleEditorService {
                     evaluations.add(new DestinationEvaluation(
                             d2.name(), p2Num, timing, "SOURCE", true, false, false,
                             0, baseSoftPenalty, baseSoftPenalty, 0,
-                            baseQuality, 0.0, currentSummary,
+                            currentSummary,
                             Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                             "Currently selected slot."
                     ));
@@ -701,7 +685,7 @@ public class ScheduleEditorService {
                     evaluations.add(new DestinationEvaluation(
                             d2.name(), p2Num, timing, "INVALID", false, false, false,
                             1, baseSoftPenalty, baseSoftPenalty, 0,
-                            baseQuality, 0.0, currentSummary,
+                            currentSummary,
                             List.of("Both source and destination slots are empty spare periods."),
                             Collections.emptyList(), Collections.emptyList(),
                             "Both slots are empty."
@@ -713,7 +697,7 @@ public class ScheduleEditorService {
                     evaluations.add(new DestinationEvaluation(
                             d2.name(), p2Num, timing, "NO_OP", false, false, false,
                             0, baseSoftPenalty, baseSoftPenalty, 0,
-                            baseQuality, 0.0, currentSummary,
+                            currentSummary,
                             Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                             "Same subject and teacher as selected slot (produces no net timetable change)."
                     ));
@@ -728,7 +712,7 @@ public class ScheduleEditorService {
                     evaluations.add(new DestinationEvaluation(
                             d2.name(), p2Num, timing, "INVALID", false, false, false,
                             1, baseSoftPenalty, baseSoftPenalty, 0,
-                            baseQuality, 0.0, currentSummary,
+                            currentSummary,
                             List.of(lockMsg),
                             Collections.emptyList(), Collections.emptyList(),
                             lockMsg
@@ -744,8 +728,6 @@ public class ScheduleEditorService {
                 boolean isValid = candVal.allHardConstraintsPassed();
                 int candSoftPenalty = candVal.totalSoftPenalty();
                 int softDelta = candSoftPenalty - baseSoftPenalty;
-                double candQuality = round2(candVal.overallQualityIndex());
-                double qualityDelta = round2(candVal.overallQualityIndex() - baseQuality);
 
                 List<String> errors = new ArrayList<>();
                 List<String> relevantExistingWarnings = new ArrayList<>();
@@ -776,19 +758,15 @@ public class ScheduleEditorService {
                 } else if (softDelta > 0) {
                     classification = "VALID_WITH_PENALTY";
                     summaryReason = !newWarnings.isEmpty()
-                            ? String.format("Valid swap; +%d soft penalty and %d new soft warning(s) (Quality %.1f -> %.1f).",
-                                    softDelta, newWarnings.size(), baseQuality, candQuality)
-                            : String.format("Valid swap; increases soft objective penalty by +%d (Quality %.1f -> %.1f).",
-                                    softDelta, baseQuality, candQuality);
+                            ? String.format("Valid swap; introduces %d new scheduling trade-off(s).", newWarnings.size())
+                            : "Valid swap; satisfies all hard constraints with a minor preference trade-off.";
                 } else if (!newWarnings.isEmpty()) {
                     classification = "VALID_WITH_WARNING";
-                    summaryReason = String.format("Valid swap; introduces %d new soft warning(s) (Penalty delta: %+d).",
-                            newWarnings.size(), softDelta);
+                    summaryReason = String.format("Valid swap; introduces %d new scheduling warning(s).", newWarnings.size());
                 } else {
                     classification = "VALID";
                     summaryReason = softDelta < 0
-                            ? String.format("Valid swap; reduces soft penalty by %d with no new warnings (Quality %.1f -> %.1f).",
-                                    Math.abs(softDelta), baseQuality, candQuality)
+                            ? "Valid swap; improves scheduling preference balance with no new warnings."
                             : "Valid swap; satisfies all hard constraints with no new warnings.";
                 }
 
@@ -804,8 +782,6 @@ public class ScheduleEditorService {
                         baseSoftPenalty,
                         candSoftPenalty,
                         softDelta,
-                        candQuality,
-                        qualityDelta,
                         currentSummary,
                         errors,
                         relevantExistingWarnings,
@@ -942,12 +918,9 @@ public class ScheduleEditorService {
                 }
 
                 int softDelta = candVal.totalSoftPenalty() - baseVal.totalSoftPenalty();
-                double qBefore = round2(baseVal.overallQualityIndex());
-                double qAfter = round2(candVal.overallQualityIndex());
-                double qualityDelta = round2(candVal.overallQualityIndex() - baseVal.overallQualityIndex());
                 List<String> reasons = buildSuggestionReasons(
                         sa1, d1, p1, sa2, d2, p2, candidate, config,
-                        softDelta, qualityDelta, newWarnings.size(), resolvedWarnings.size(), matchesContext
+                        softDelta, newWarnings.size(), resolvedWarnings.size(), matchesContext
                 );
 
                 SwapEvaluation eval = new SwapEvaluation(
@@ -970,9 +943,6 @@ public class ScheduleEditorService {
                         baseVal.totalSoftPenalty(),
                         candVal.totalSoftPenalty(),
                         softDelta,
-                        qBefore,
-                        qAfter,
-                        qualityDelta,
                         newWarnings,
                         newWarnings,
                         resolvedWarnings,
@@ -993,7 +963,6 @@ public class ScheduleEditorService {
                 .thenComparingInt(s -> -s.resolvedWarnings().size())
                 .thenComparingInt(ScheduleEditorService::computePreviewDisruptionScore)
                 .thenComparingInt(s -> s.preview() != null ? s.preview().affectedTeachers().size() : 0)
-                .thenComparingDouble(s -> -s.qualityDelta())
                 .thenComparingInt(s -> Day.valueOf(s.targetLocation().day()).getIndex())
                 .thenComparingInt(s -> s.targetLocation().period())
         );
@@ -1030,9 +999,6 @@ public class ScheduleEditorService {
                     s.softPenaltyBefore(),
                     s.softPenaltyAfter(),
                     s.softPenaltyDelta(),
-                    s.qualityBefore(),
-                    s.qualityAfter(),
-                    s.qualityDelta(),
                     s.warnings(),
                     s.newWarnings(),
                     s.resolvedWarnings(),
@@ -1100,12 +1066,59 @@ public class ScheduleEditorService {
             item.put("reason", v.reason());
             item.put("penaltyScore", v.penaltyScore());
 
-            item.put("affectedClassIds", resolveClassIdsFromViolation(v.className(), recResult));
-            item.put("affectedTeacherCodes", resolveTeacherCodesFromViolation(v.teacher(), recResult));
+            ScheduleValidator.StructuredViolationInfo s = v.structured();
+            List<String> classIds = (s != null && !s.classIds().isEmpty())
+                    ? s.classIds()
+                    : resolveClassIdsFromViolation(v.className(), recResult);
+            List<String> classLabels = (s != null && !s.classLabels().isEmpty())
+                    ? s.classLabels()
+                    : resolveClassLabelsFromIds(classIds, recResult);
+            List<String> teacherCodes = (s != null && !s.teacherCodes().isEmpty())
+                    ? s.teacherCodes()
+                    : resolveTeacherCodesFromViolation(v.teacher(), recResult);
+            List<String> subjectLabels = s != null ? s.subjectLabels() : Collections.emptyList();
+            List<String> dayLabels = s != null ? s.days() : Collections.emptyList();
+            List<Integer> periodNumbers = s != null ? s.periods() : Collections.emptyList();
+
+            String primaryClassGroup = (classLabels.size() == 1)
+                    ? classLabels.get(0)
+                    : (classIds.size() == 1 ? classIds.get(0) : "General / Unassigned");
+            String primarySubjectGroup = (subjectLabels.size() == 1 && !subjectLabels.get(0).isBlank())
+                    ? subjectLabels.get(0)
+                    : "General / Unassigned";
+
+            item.put("affectedClassIds", classIds);
+            item.put("affectedClassLabels", classLabels);
+            item.put("affectedTeacherCodes", teacherCodes);
+            item.put("affectedSubjects", subjectLabels);
+            item.put("affectedDays", dayLabels);
+            item.put("affectedPeriods", periodNumbers);
+            item.put("primaryClassGroup", primaryClassGroup);
+            item.put("primarySubjectGroup", primarySubjectGroup);
             item.put("affectedSlots", parseDayPeriodTargets(v.day(), v.period(), config));
             enriched.add(item);
         }
         return enriched;
+    }
+
+    private List<String> resolveClassLabelsFromIds(List<String> classIds, AllocationReconciler.ReconciliationResult recResult) {
+        List<String> labels = new ArrayList<>();
+        if (classIds == null || classIds.isEmpty() || recResult == null || recResult.classes() == null) {
+            return labels;
+        }
+        for (String id : classIds) {
+            String label = id;
+            for (SchoolClass sc : recResult.classes()) {
+                if (sc.getCanonicalName().equalsIgnoreCase(id)) {
+                    label = sc.getDisplayName();
+                    break;
+                }
+            }
+            if (!labels.contains(label)) {
+                labels.add(label);
+            }
+        }
+        return labels;
     }
 
     private SwapEvaluation evaluateSwapOnSnapshot(
@@ -1184,7 +1197,6 @@ public class ScheduleEditorService {
                 errors.size(),
                 errors,
                 preview.newWarnings(),
-                round2(eval.candidateValidation().overallQualityIndex()),
                 preview
         );
     }
@@ -1275,9 +1287,6 @@ public class ScheduleEditorService {
             }
         }
 
-        double qBefore = round2(eval.baselineValidation().overallQualityIndex());
-        double qAfter = round2(eval.candidateValidation().overallQualityIndex());
-        double qualityDelta = round2(eval.candidateValidation().overallQualityIndex() - eval.baselineValidation().overallQualityIndex());
         int spBefore = eval.baselineValidation().totalSoftPenalty();
         int spAfter = eval.candidateValidation().totalSoftPenalty();
 
@@ -1294,9 +1303,6 @@ public class ScheduleEditorService {
                 propTgt,
                 affectedEntries,
                 teacherImpacts,
-                qBefore,
-                qAfter,
-                qualityDelta,
                 spBefore,
                 spAfter,
                 spAfter - spBefore,
@@ -1518,7 +1524,7 @@ public class ScheduleEditorService {
             ScheduleAssignment sa1, Day d1, Period p1,
             ScheduleAssignment sa2, Day d2, Period p2,
             Schedule candidate, SchoolConfig config,
-            int softDelta, double qualityDelta,
+            int softDelta,
             int newWarnCount, int resolvedWarnCount, boolean matchesContext
     ) {
         List<String> reasons = new ArrayList<>();
@@ -1541,13 +1547,11 @@ public class ScheduleEditorService {
                     sa1.teacher().getCode(), d2.getDisplayName(), p2.getIndex()));
         }
         if (softDelta < 0) {
-            reasons.add(String.format("Improves soft-objective score by %d penalty units (Quality %+.2f).",
-                    Math.abs(softDelta), qualityDelta));
+            reasons.add("Improves weekly scheduling preference balance under active rules.");
         } else if (softDelta == 0) {
-            reasons.add("Maintains current soft-objective penalty score (0 penalty change).");
+            reasons.add("Maintains current weekly scheduling preference balance.");
         } else {
-            reasons.add(String.format("Valid under all hard constraints, with +%d soft-objective penalty impact (Quality %+.2f).",
-                    softDelta, qualityDelta));
+            reasons.add("Valid under all mandatory hard constraints with a minor preference trade-off.");
         }
         if (resolvedWarnCount > 0) {
             reasons.add("Resolves " + resolvedWarnCount + " existing soft warning(s).");
@@ -1931,7 +1935,6 @@ public class ScheduleEditorService {
                     false,
                     "Repair proposal does not contain a valid applyable schedule.",
                     applyBaseRev,
-                    currentSnapshot.validationResult() != null ? currentSnapshot.validationResult().overallQualityIndex() : 0.0,
                     exportedRevision >= applyBaseRev,
                     false,
                     repairRes.strategyUsed().name(),
@@ -1971,7 +1974,6 @@ public class ScheduleEditorService {
                         false,
                         "Immediate pre-apply validation failed; candidate rejected to preserve timetable integrity.",
                         currentRevision,
-                        baseVal.overallQualityIndex(),
                         exportedRevision >= currentRevision,
                         false,
                         repairRes.strategyUsed().name(),
@@ -2035,7 +2037,6 @@ public class ScheduleEditorService {
                 true,
                 "Adaptive conflict repair applied transactionally; background export sync queued.",
                 newRevision,
-                round2(immediateVal.overallQualityIndex()),
                 false,
                 true,
                 repairRes.strategyUsed().name(),
@@ -2061,7 +2062,6 @@ public class ScheduleEditorService {
         HistoryStatus histAfter;
         Map<String, String> protsAfter;
         long newRevision;
-        double qAfter;
         String summaryApplied;
 
         synchronized (scheduleLock) {
@@ -2084,7 +2084,6 @@ public class ScheduleEditorService {
                         false, isUndo ? "UNDO" : "REDO",
                         isUndo ? "No changes available to undo." : "No undone changes available to redo.",
                         null, currentRevision,
-                        current.validationResult() != null ? round2(current.validationResult().overallQualityIndex()) : 0.0,
                         exportedRevision >= currentRevision, false, status,
                         buildProtectionsStringMapLocked(null)
                 );
@@ -2124,7 +2123,6 @@ public class ScheduleEditorService {
             this.cachedAnalytics = null;
             this.currentRevision++;
             newRevision = this.currentRevision;
-            qAfter = round2(restoredVal.overallQualityIndex());
             summaryApplied = entry.summary();
             pendingRepairProposals.clear();
             histAfter = buildHistoryStatusLocked();
@@ -2139,7 +2137,6 @@ public class ScheduleEditorService {
                 (isUndo ? "Reverted: " : "Re-applied: ") + summaryApplied,
                 summaryApplied,
                 newRevision,
-                qAfter,
                 false,
                 true,
                 histAfter,

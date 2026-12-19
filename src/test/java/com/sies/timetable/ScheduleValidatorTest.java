@@ -35,7 +35,6 @@ public class ScheduleValidatorTest {
         assertTrue(valResult.allHardConstraintsPassed(), "Baseline generated schedule must pass all hard constraints.");
         assertEquals(0, valResult.totalHardViolations(), "Total hard violations must be 0.");
         assertEquals(0, valResult.getHardViolations().size(), "Hard violation list must be empty.");
-        assertTrue(valResult.overallQualityIndex() >= 50.0, "Quality index must be >= 50.0.");
     }
 
     @Test

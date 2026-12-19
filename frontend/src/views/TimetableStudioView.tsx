@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   ShieldCheck,
-  Award,
   Sparkles,
   StopCircle,
   Edit3,
@@ -35,6 +34,7 @@ import { EmptyState } from '../components/common/EmptyState';
 import { SchedulingInsightsPanel } from '../components/insights/SchedulingInsightsPanel';
 import { ConflictRepairPanel } from '../components/studio/ConflictRepairPanel';
 import { TimetableGridCell } from '../components/studio/TimetableGridCell';
+import { GroupedRuleVerification } from '../components/studio/GroupedRuleVerification';
 import { ApiError, TimetableApiClient } from '../api/client';
 import type {
   ScheduleSummaryResponse,
@@ -106,6 +106,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   const [summary, setSummary] = useState<ScheduleSummaryResponse | null>(null);
   const [currentGrid, setCurrentGrid] = useState<TimetableGrid | null>(null);
   const [validation, setValidation] = useState<ScheduleValidationResult | null>(null);
+  const [validationRevision, setValidationRevision] = useState<number | null>(null);
   const [solverStatus, setSolverStatus] = useState<SolverJobStatus | null>(null);
   const [solveDiagnostics, setSolveDiagnostics] = useState<SolverDiagnosticsReport | null>(null);
   const prevSolverJobStatusRef = useRef<string | null>(null);
@@ -145,7 +146,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     checking: boolean;
     errors: string[];
     warnings: string[];
-    qualityScore?: number;
     preview?: EditPreview;
   } | null>(null);
   const [destinationsMap, setDestinationsMap] = useState<Record<string, DestinationEvaluation>>({});
@@ -274,7 +274,21 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     }
   }, [client, selectedClass, selectedTeacher]);
 
-  // 2. Fetch Solver Status periodically
+  // 2. Fetch Independent Validation Report
+  const fetchValidation = useCallback(async () => {
+    if (!summary?.available) return;
+    try {
+      const val = await client.getValidationReport();
+      if (val.validation) {
+        setValidation(val.validation);
+        setValidationRevision(typeof val.revision === 'number' ? val.revision : null);
+      }
+    } catch (e) {
+      console.warn('Failed to fetch validation report:', e);
+    }
+  }, [client, summary?.available]);
+
+  // 3. Fetch Solver Status periodically
   const fetchStatus = useCallback(async () => {
     try {
       const status = await client.getSolveStatus();
@@ -288,6 +302,9 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         setSolveDiagnostics(null);
         if (prevStatus === 'RUNNING' || !summary || !summary.available) {
           fetchSummary();
+          if (summary?.available) {
+            fetchValidation();
+          }
         }
       } else if (status.status === 'FAILED' || status.status === 'CANCELLED') {
         if (status.hasDiagnostics && (prevStatus === 'RUNNING' || prevStatus === null)) {
@@ -304,9 +321,9 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     } catch (e) {
       console.warn('Failed to fetch solver status:', e);
     }
-  }, [client, summary, fetchSummary]);
+  }, [client, summary, fetchSummary, fetchValidation]);
 
-  // 3. Fetch Grid when entity changes (do NOT clobber violation highlights set during navigation)
+  // 4. Fetch Grid when entity changes (do NOT clobber violation highlights set during navigation)
   const fetchGrid = useCallback(async () => {
     if (!summary?.available) return;
 
@@ -329,17 +346,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     }
   }, [client, summary?.available, viewMode, selectedClass, selectedTeacher]);
 
-  // 4. Fetch Independent Validation Report
-  const fetchValidation = useCallback(async () => {
-    if (!summary?.available) return;
-    try {
-      const val = await client.getValidationReport();
-      if (val.validation) setValidation(val.validation);
-    } catch (e) {
-      console.warn('Failed to fetch validation report:', e);
-    }
-  }, [client, summary?.available]);
-
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
     fetchSummary();
@@ -350,12 +356,13 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
     fetchGrid();
   }, [fetchGrid]);
 
+  const summaryRevision = summary?.revision;
   useEffect(() => {
     if (summary?.available) {
       // oxlint-disable-next-line react/set-state-in-effect
       fetchValidation();
     }
-  }, [summary?.available, fetchValidation]);
+  }, [summary?.available, summaryRevision, fetchValidation]);
 
   // Polling solver status
   useEffect(() => {
@@ -594,7 +601,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           checking: false,
           errors: res.errors || [],
           warnings: res.warnings || [],
-          qualityScore: res.qualityScore,
           preview: res.preview,
         });
       } catch (err: unknown) {
@@ -665,7 +671,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       checking: false,
       errors: [],
       warnings: sugg.warnings || [],
-      qualityScore: sugg.qualityAfter,
       preview: sugg.preview,
     });
   };
@@ -918,6 +923,16 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
   };
 
   const isSolving = solverStatus?.status === 'RUNNING';
+  const hasFreshValidation =
+    validation !== null &&
+    (validationRevision === null ||
+      summary?.revision === undefined ||
+      validationRevision === summary.revision);
+  const infringementCount: number | null = hasFreshValidation
+    ? validation.totalHardViolations
+    : typeof summary?.totalHardViolations === 'number'
+    ? summary.totalHardViolations
+    : null;
 
   return (
     <div className="studio-container">
@@ -1241,17 +1256,15 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
             <div className="grid-meta-cluster">
               <Badge
-                variant={(summary.totalHardViolations ?? 0) === 0 ? 'jade' : 'crimson'}
+                variant={infringementCount !== null && infringementCount > 0 ? 'crimson' : 'jade'}
                 size="sm"
-                icon={(summary.totalHardViolations ?? 0) === 0 ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+                icon={
+                  infringementCount !== null && infringementCount > 0
+                    ? <AlertTriangle size={12} />
+                    : <CheckCircle2 size={12} />
+                }
               >
-                {(summary.totalHardViolations ?? 0) === 0
-                  ? 'No Scheduling Conflicts'
-                  : `${summary.totalHardViolations} Scheduling Conflict(s)`}
-              </Badge>
-              <Badge variant="gold" size="sm" icon={<Award size={12} />}>
-                Schedule Balance:{' '}
-                {typeof summary.qualityIndex === 'number' ? summary.qualityIndex.toFixed(1) : '—'} / 100
+                Infringements: {infringementCount ?? '—'}
               </Badge>
             </div>
           </div>
@@ -1332,7 +1345,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                     {historyStatus.undoDepth} Edit{historyStatus.undoDepth > 1 ? 's' : ''} in History
                   </Badge>
                 )}
-                {(summary?.totalHardViolations ?? 0) > 0 && (
+                {(infringementCount ?? 0) > 0 && (
                   <Button
                     variant="primary"
                     size="sm"
@@ -1572,9 +1585,14 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                             {s.targetLocation.timing ? ` (${s.targetLocation.timing})` : ''}
                             {s.newWarnings.length > 0 && ` • ${s.newWarnings.length} caution note(s)`}
                           </div>
-                          {s.reasons[0] && (
-                            <div className="suggestion-card__reason">{s.reasons[0]}</div>
-                          )}
+                          {(() => {
+                            const visibleReason = (s.reasons || []).find(
+                              (r) => !/soft[- ]objective|penalty|quality\s/i.test(r)
+                            );
+                            return visibleReason ? (
+                              <div className="suggestion-card__reason">{visibleReason}</div>
+                            ) : null;
+                          })()}
                         </button>
                       );
                     })}
@@ -1625,8 +1643,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
                   <div className="swap-impact-metrics">
                     <span>
-                      <strong>Schedule Balance:</strong> {editValidation.preview.qualityBefore.toFixed(1)} → {editValidation.preview.qualityAfter.toFixed(1)}{' '}
-                      ({editValidation.preview.qualityDelta >= 0 ? '+' : ''}{editValidation.preview.qualityDelta.toFixed(1)})
+                      <strong>Infringements:</strong> {editValidation.preview.hardViolationsBefore} → {editValidation.preview.hardViolationsAfter}
                     </span>
                     {editValidation.preview.affectedTeachers.length > 0 && (
                       <>
@@ -1638,56 +1655,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                       </>
                     )}
                   </div>
-
-                  {/* S1-S6 Soft Objective Impact Breakdown (Collapsed by Default Technical Details) */}
-                  {editValidation.preview.softObjectiveImpacts &&
-                    editValidation.preview.softObjectiveImpacts.length > 0 && (
-                      <details className="swap-existing-warnings">
-                        <summary>
-                          <Info size={14} />
-                          <span>
-                            Optimization Impact &amp; Scheduling Preference Breakdown (Net Δ:{' '}
-                            {editValidation.preview.softPenaltyDelta > 0 ? '+' : ''}
-                            {editValidation.preview.softPenaltyDelta})
-                          </span>
-                        </summary>
-                        <div className="soft-impacts-panel" style={{ marginTop: '0.45rem' }}>
-                          <div className="soft-impacts-panel__header">
-                            <strong>Scheduling Preferences (S1–S6)</strong>
-                            <span>Active preferences update this score; Inactive preferences have 0 impact.</span>
-                          </div>
-                          <div className="soft-impacts-grid">
-                            {editValidation.preview.softObjectiveImpacts.map((imp) => {
-                              const copy = getSoftRuleCopy(imp.constraintId, imp.name, imp.note);
-                              let statusLabel =
-                                imp.status === 'DISABLED' ? 'Inactive (Paused)' : 'Not Evaluated';
-                              let statusClass = 'is-unevaluated';
-                              if (imp.evaluated) {
-                                if (imp.penaltyDelta > 0) {
-                                  statusLabel = `+${imp.penaltyDelta} Trade-off`;
-                                  statusClass = 'is-violated';
-                                } else if (imp.penaltyDelta < 0) {
-                                  statusLabel = `${imp.penaltyDelta} Improved`;
-                                  statusClass = 'is-improved';
-                                } else {
-                                  statusLabel = `Unchanged (${imp.penaltyAfter})`;
-                                  statusClass = 'is-evaluated';
-                                }
-                              }
-                              return (
-                                <div key={imp.constraintId} className={`soft-impact-row ${statusClass}`} title={imp.note}>
-                                  <div className="soft-impact-row__main">
-                                    <code>{imp.constraintId}</code>
-                                    <span>{copy.title}</span>
-                                  </div>
-                                  <span className={`soft-impact-badge ${statusClass}`}>{statusLabel}</span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </details>
-                    )}
                 </>
               ) : (
                 <div className="swap-slots-comparison">
@@ -1727,11 +1694,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                           <Check size={16} className="text-jade" />
                           <span>Safe to Apply: All mandatory scheduling rules are satisfied.</span>
                         </div>
-                        {editValidation.qualityScore !== undefined && (
-                          <div style={{ marginTop: '0.25rem', fontSize: '0.75rem', opacity: 0.9 }}>
-                            Projected Schedule Balance: {editValidation.qualityScore.toFixed(1)} / 100
-                          </div>
-                        )}
                       </div>
                     ) : (
                       <div>
@@ -1974,48 +1936,24 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       {/* 5. Diagnostics & Validation Inspector Tab */}
       {summary?.available && activeTab === 'diagnostics' && (
         <div className="diagnostics-section">
-          {/* Summary Cards */}
-          <div className="diagnostics-cards-grid">
-            <div className="diag-stat-card">
-              <div className="diag-stat-title">Schedule Balance Score</div>
-              <div className="diag-stat-val text-gold">
-                {validation ? validation.overallQualityIndex.toFixed(1) : typeof summary.qualityIndex === 'number' ? summary.qualityIndex.toFixed(1) : '—'}
-                <span style={{ fontSize: '0.9rem', color: 'var(--color-ivory-dim)' }}> / 100</span>
-              </div>
-            </div>
-
-            <div className="diag-stat-card">
-              <div className="diag-stat-title">Mandatory School Rules</div>
-              <div className="diag-stat-val text-jade">
-                {validation?.allHardConstraintsPassed ? 'All Rules Passed (0 Conflicts)' : 'Conflicts Found'}
-              </div>
-            </div>
-
-            <div className="diag-stat-card">
-              <div className="diag-stat-title">Evaluated Preference Penalty (S1–S6)</div>
-              <div className="diag-stat-val text-terracotta">
-                {validation?.totalSoftPenalty ?? summary.totalSoftPenalty ?? 0} Penalty Units
-              </div>
-            </div>
-
-            <div className="diag-stat-card">
-              <div className="diag-stat-title">Generation Time</div>
-              <div className="diag-stat-val">
-                {summary.solveTimeSeconds ? summary.solveTimeSeconds.toFixed(2) : '—'}s
-              </div>
-            </div>
-          </div>
-
           {/* Hard / Soft Constraint Checks Table */}
           <Card
             title={
               <span className="card-title-cluster">
-                <ShieldCheck size={18} className="text-jade" />
+                <ShieldCheck size={18} className="text-brand" />
                 <span>School Scheduling Rules Verification</span>
               </span>
             }
             subtitle="Independent post-solve verification across all mandatory rules (H1–H10) and scheduling preferences (S1–S6)"
-            accentBorder="jade"
+            headerRight={
+              <Badge
+                variant={infringementCount !== null && infringementCount > 0 ? 'crimson' : 'jade'}
+                size="sm"
+              >
+                Infringements: {infringementCount ?? '—'}
+              </Badge>
+            }
+            accentBorder="default"
           >
             <table className="diag-violations-table">
               <thead>
@@ -2025,7 +1963,6 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   <th>Type</th>
                   <th>Status</th>
                   <th>Issues</th>
-                  <th>Penalty</th>
                 </tr>
               </thead>
               <tbody>
@@ -2077,58 +2014,21 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                         </Badge>
                       </td>
                       <td>{unimpl ? '—' : chk.status === 'DISABLED' ? '0' : chk.violationCount}</td>
-                      <td>{unimpl ? '— (0)' : chk.penaltyScore}</td>
                     </tr>
                   );
                 }) ?? (
-                  <tr><td colSpan={6}>No validation checks loaded.</td></tr>
+                  <tr><td colSpan={5}>No validation checks loaded.</td></tr>
                 )}
               </tbody>
             </table>
           </Card>
 
-          {/* Granular Violations List with Navigation */}
+          {/* Grouped Violations Hierarchy (Class -> Subject -> Rule -> Day -> Period) */}
           {validation && validation.violations && validation.violations.length > 0 && (
-            <Card
-              title={
-                <span className="card-title-cluster">
-                  <AlertTriangle size={18} className="text-terracotta" />
-                  <span>Flagged Schedule Items ({validation.violations.length})</span>
-                </span>
-              }
-              subtitle="Click any item to jump directly to the relevant period in the timetable matrix"
-              accentBorder="terracotta"
-            >
-              <table className="diag-violations-table">
-                <thead>
-                  <tr>
-                    <th>Rule</th>
-                    <th>Class</th>
-                    <th>Teacher</th>
-                    <th>Slot</th>
-                    <th>Subject</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {validation.violations.map((v, i) => (
-                    <tr
-                      key={i}
-                      className="diag-row-clickable"
-                      onClick={() => handleNavigateToViolation(v)}
-                      title="Click to view in schedule matrix"
-                    >
-                      <td><code>{v.constraintId}</code></td>
-                      <td><strong>{v.className || '—'}</strong></td>
-                      <td>{v.teacher || '—'}</td>
-                      <td>{v.day} {v.period ? `P${v.period}` : ''}</td>
-                      <td>{v.subject || '—'}</td>
-                      <td>{v.reason}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </Card>
+            <GroupedRuleVerification
+              violations={validation.violations}
+              onNavigateToViolation={handleNavigateToViolation}
+            />
           )}
         </div>
       )}

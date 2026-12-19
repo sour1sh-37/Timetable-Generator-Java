@@ -240,7 +240,7 @@ export function formatDestinationDisplay(dest: DestinationEvaluation): {
 }
 
 export function formatSuggestionImpactBadge(
-  s: Pick<ReplacementSuggestion, 'softPenaltyDelta' | 'qualityDelta'>
+  s: Pick<ReplacementSuggestion, 'softPenaltyDelta'>
 ): {
   label: string;
   variant: 'jade' | 'gold' | 'neutral';
@@ -483,25 +483,16 @@ export function buildRepairAdminViewModel(preview: RepairPreviewResponse): Repai
       ? 'No Protected or Hard-Locked periods had to be moved.'
       : `${protMoved} Protected period${protMoved === 1 ? '' : 's'} had to shift to fit this edit (0 Hard-Locked periods moved).`;
 
-  const delta = preview.metrics?.qualityDelta ?? 0;
   const softDelta = preview.metrics?.softPenaltyDelta ?? 0;
-  const qBefore = preview.metrics?.qualityBefore ?? 0;
-  const qAfter = preview.metrics?.qualityAfter ?? 0;
 
   let qualityDirection: 'improved' | 'unchanged' | 'decreased' = 'unchanged';
-  let qualityEffectText = `Timetable balance score unchanged (${qAfter.toFixed(1)} / 100).`;
-  if (delta > 0.05 || (Math.abs(delta) <= 0.05 && softDelta < 0)) {
+  let qualityEffectText = 'Weekly scheduling preference balance unchanged.';
+  if (softDelta < 0) {
     qualityDirection = 'improved';
-    qualityEffectText =
-      delta > 0.05
-        ? `Timetable balance improved (+${delta.toFixed(1)}, from ${qBefore.toFixed(1)} to ${qAfter.toFixed(1)}; preference impact ${softDelta}).`
-        : `Preference balance improved (${softDelta} penalty units; overall index ${qAfter.toFixed(1)} / 100).`;
-  } else if (delta < -0.05 || (Math.abs(delta) <= 0.05 && softDelta > 0)) {
+    qualityEffectText = 'Improves weekly scheduling preference balance under active rules.';
+  } else if (softDelta > 0) {
     qualityDirection = 'decreased';
-    qualityEffectText =
-      delta < -0.05
-        ? `Timetable balance decreased (${delta.toFixed(1)}, from ${qBefore.toFixed(1)} to ${qAfter.toFixed(1)}; preference impact +${softDelta}) to resolve the clash.`
-        : `Slight preference trade-off (+${softDelta} penalty units; overall index ${qAfter.toFixed(1)} / 100) to resolve the clash.`;
+    qualityEffectText = 'Minor scheduling preference trade-off to resolve the clash.';
   }
 
   return {

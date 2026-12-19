@@ -322,7 +322,7 @@ fn copy_dir_contents(src: &Path, dst: &Path) {
 }
 
 fn resolve_backend_jar(dir: &Path) -> Option<PathBuf> {
-    let preferred = dir.join("timetable-generator-1.4.0.jar");
+    let preferred = dir.join("timetable-generator-1.4.2.jar");
     if preferred.exists() {
         return Some(preferred);
     }

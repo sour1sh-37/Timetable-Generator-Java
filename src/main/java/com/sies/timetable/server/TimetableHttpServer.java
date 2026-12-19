@@ -251,7 +251,7 @@ public class TimetableHttpServer {
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "UP");
                 response.put("service", "SIES APJ School Timetable Generator Engine");
-                response.put("apiVersion", "1.4.0");
+                response.put("apiVersion", "1.4.2");
                 response.put("port", getPort());
                 response.put("timestamp", System.currentTimeMillis());
                 response.put("jvm", jvmStats);
@@ -804,7 +804,6 @@ public class TimetableHttpServer {
                 response.put("solveTimeSeconds", latest.solveTimeSeconds());
                 response.put("outcomeClassification", latest.telemetry() != null ? latest.telemetry().outcomeClassification() : null);
                 response.put("telemetry", latest.telemetry());
-                response.put("qualityIndex", latest.validationResult() != null ? latest.validationResult().overallQualityIndex() : 100.0);
                 response.put("allHardConstraintsPassed", latest.validationResult() != null && latest.validationResult().allHardConstraintsPassed());
                 response.put("totalHardViolations", latest.validationResult() != null ? latest.validationResult().totalHardViolations() : 0);
                 response.put("totalSoftPenalty", latest.validationResult() != null ? latest.validationResult().totalSoftPenalty() : 0);
@@ -994,7 +993,6 @@ public class TimetableHttpServer {
             validationDto.put("allHardConstraintsPassed", val.allHardConstraintsPassed());
             validationDto.put("totalHardViolations", val.totalHardViolations());
             validationDto.put("totalSoftPenalty", val.totalSoftPenalty());
-            validationDto.put("overallQualityIndex", val.overallQualityIndex());
             validationDto.put("checks", val.checks());
             validationDto.put("violations", editorService.enrichValidationViolations(
                     val, latest.reconciliationResult(), latest.config()
@@ -1608,6 +1606,12 @@ public class TimetableHttpServer {
         bell.put("dailyRecessEnabled", dailyRecessEnabled);
         bell.put("dailyRecessAfterPeriod", recessOverrides);
         bell.put("dailyRecessDurations", dailyRecessDurations);
+        bell.put("syncWeekdayLectures", model.isSyncWeekdayLectures());
+        bell.put("syncWeekdayRecess", model.isSyncWeekdayRecess());
+        bell.put("syncSaturdayLectures", model.isSyncSaturdayLectures());
+        bell.put("syncSaturdayRecess", model.isSyncSaturdayRecess());
+        bell.put("saturdayLecturesSourceDay", model.getSaturdayLecturesSourceDay() != null ? model.getSaturdayLecturesSourceDay().name() : null);
+        bell.put("saturdayRecessSourceDay", model.getSaturdayRecessSourceDay() != null ? model.getSaturdayRecessSourceDay().name() : null);
         bell.put("saturdayEnabled", days.contains("SATURDAY"));
         bell.put("schoolStartTime", model.getSchoolStartTime());
         bell.put("saturdayStartTime", model.getSaturdayStartTime());
@@ -1991,6 +1995,8 @@ public class TimetableHttpServer {
 
                     // 2. Bell Schedule
                     if (payload.containsKey("bellSchedule") && payload.get("bellSchedule") instanceof Map<?, ?> bellMap) {
+                        // Pre-parse and validate all bell schedule day/recess changes before mutating activeModel
+                        List<Day> effectiveDays = new ArrayList<>(activeModel.getDays());
                         if (bellMap.containsKey("days") && bellMap.get("days") instanceof List<?> dayList) {
                             List<Day> newDays = new ArrayList<>();
                             for (Object dObj : dayList) {
@@ -1999,20 +2005,22 @@ public class TimetableHttpServer {
                                 } catch (Exception ignored) {}
                             }
                             if (!newDays.isEmpty()) {
-                                activeModel.setDays(newDays);
+                                effectiveDays = newDays;
                             }
                         }
 
                         int previousPpd = activeModel.getPeriodsPerDay();
                         boolean hasPpd = bellMap.containsKey("periodsPerDay");
                         int ppd = hasPpd ? ((Number) bellMap.get("periodsPerDay")).intValue() : previousPpd;
-                        if (hasPpd) {
-                            if (ppd < 1 || ppd > 12) {
-                                throw new IllegalArgumentException("Teaching periods per day must be between 1 and 12 (received " + ppd + ").");
-                            }
-                            activeModel.setPeriodsPerDay(ppd);
+                        if (hasPpd && (ppd < 1 || ppd > 12)) {
+                            throw new IllegalArgumentException("Teaching periods per day must be between 1 and 12 (received " + ppd + ").");
                         }
 
+                        Map<Day, Integer> effectiveDailyPeriods = new LinkedHashMap<>();
+                        for (Day d : Day.values()) {
+                            effectiveDailyPeriods.put(d, hasPpd ? ppd : activeModel.getDailyPeriod(d));
+                        }
+                        boolean applyDpMap = false;
                         if (bellMap.containsKey("dailyPeriods") && bellMap.get("dailyPeriods") instanceof Map<?, ?> dpMap) {
                             boolean isUniformDp = true;
                             Integer uniformVal = null;
@@ -2027,8 +2035,8 @@ public class TimetableHttpServer {
                                     }
                                 }
                             }
-
                             if (!hasPpd || !isUniformDp || (uniformVal != null && uniformVal == ppd)) {
+                                applyDpMap = true;
                                 for (Map.Entry<?, ?> entry : dpMap.entrySet()) {
                                     try {
                                         Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
@@ -2036,10 +2044,374 @@ public class TimetableHttpServer {
                                         if (count < 0 || count > 12) {
                                             throw new IllegalArgumentException("Daily periods for " + d + " must be between 0 and 12 (received " + count + ").");
                                         }
-                                        activeModel.setDailyPeriod(d, count);
+                                        effectiveDailyPeriods.put(d, count);
                                     } catch (IllegalArgumentException e) {
                                         throw e;
                                     } catch (Exception ignored) {}
+                                }
+                            }
+                        }
+
+                        Map<Day, Boolean> effectiveRecessEnabled = new LinkedHashMap<>();
+                        for (Day d : Day.values()) {
+                            effectiveRecessEnabled.put(d, activeModel.isRecessEnabled(d));
+                        }
+                        Set<Day> explicitRecessEnabledDays = new HashSet<>();
+                        if (bellMap.containsKey("dailyRecessEnabled") && bellMap.get("dailyRecessEnabled") instanceof Map<?, ?> dreMap) {
+                            for (Map.Entry<?, ?> entry : dreMap.entrySet()) {
+                                try {
+                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
+                                    effectiveRecessEnabled.put(d, Boolean.parseBoolean(entry.getValue().toString()));
+                                    explicitRecessEnabledDays.add(d);
+                                } catch (Exception ignored) {}
+                            }
+                        }
+
+                        Map<Day, Integer> effectiveRecessPos = new LinkedHashMap<>();
+                        for (Day d : Day.values()) {
+                            effectiveRecessPos.put(d, activeModel.getDailyRecessOverrides().getOrDefault(d, activeModel.getRecessAfterPeriod()));
+                        }
+
+                        boolean hasPerDayRecessOverride = false;
+                        boolean hasWeekdayRecessOverride = false;
+                        Set<Day> explicitRecessPosDays = new HashSet<>();
+                        if (bellMap.containsKey("recessOverrides") && bellMap.get("recessOverrides") instanceof Map<?, ?> recMap) {
+                            for (Map.Entry<?, ?> entry : recMap.entrySet()) {
+                                try {
+                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
+                                    int p = ((Number) entry.getValue()).intValue();
+                                    if (p > 0) {
+                                        effectiveRecessPos.put(d, p);
+                                        explicitRecessPosDays.add(d);
+                                        hasPerDayRecessOverride = true;
+                                        if (ManualTimetableModel.isWeekday(d)) hasWeekdayRecessOverride = true;
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                        }
+                        if (bellMap.containsKey("dailyRecessAfterPeriod") && bellMap.get("dailyRecessAfterPeriod") instanceof Map<?, ?> drapMap) {
+                            for (Map.Entry<?, ?> entry : drapMap.entrySet()) {
+                                try {
+                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
+                                    int p = ((Number) entry.getValue()).intValue();
+                                    if (p > 0) {
+                                        effectiveRecessPos.put(d, p);
+                                        explicitRecessPosDays.add(d);
+                                        hasPerDayRecessOverride = true;
+                                        if (ManualTimetableModel.isWeekday(d)) hasWeekdayRecessOverride = true;
+                                    }
+                                } catch (Exception ignored) {}
+                            }
+                        }
+
+                        // Synchronization preferences
+                        boolean syncWeekdayLectures = bellMap.containsKey("syncWeekdayLectures") && bellMap.get("syncWeekdayLectures") != null
+                                ? Boolean.parseBoolean(bellMap.get("syncWeekdayLectures").toString())
+                                : activeModel.isSyncWeekdayLectures();
+                        boolean syncWeekdayRecess = bellMap.containsKey("syncWeekdayRecess") && bellMap.get("syncWeekdayRecess") != null
+                                ? Boolean.parseBoolean(bellMap.get("syncWeekdayRecess").toString())
+                                : activeModel.isSyncWeekdayRecess();
+                        boolean syncSaturdayLectures = bellMap.containsKey("syncSaturdayLectures") && bellMap.get("syncSaturdayLectures") != null
+                                ? Boolean.parseBoolean(bellMap.get("syncSaturdayLectures").toString())
+                                : activeModel.isSyncSaturdayLectures();
+                        boolean syncSaturdayRecess = bellMap.containsKey("syncSaturdayRecess") && bellMap.get("syncSaturdayRecess") != null
+                                ? Boolean.parseBoolean(bellMap.get("syncSaturdayRecess").toString())
+                                : activeModel.isSyncSaturdayRecess();
+
+                        Day satLectureSource = activeModel.getSaturdayLecturesSourceDay();
+                        if (bellMap.containsKey("saturdayLecturesSourceDay")) {
+                            Object raw = bellMap.get("saturdayLecturesSourceDay");
+                            if (raw == null || raw.toString().isBlank()) {
+                                satLectureSource = null;
+                            } else {
+                                satLectureSource = SchoolConfig.parseWeekdayOrNull(raw.toString());
+                                if (satLectureSource == null) {
+                                    throw new IllegalArgumentException(
+                                            "Invalid saturdayLecturesSourceDay (" + raw + "): must be a weekday (MONDAY–FRIDAY).");
+                                }
+                            }
+                        }
+
+                        Day satRecessSource = activeModel.getSaturdayRecessSourceDay();
+                        if (bellMap.containsKey("saturdayRecessSourceDay")) {
+                            Object raw = bellMap.get("saturdayRecessSourceDay");
+                            if (raw == null || raw.toString().isBlank()) {
+                                satRecessSource = null;
+                            } else {
+                                satRecessSource = SchoolConfig.parseWeekdayOrNull(raw.toString());
+                                if (satRecessSource == null) {
+                                    throw new IllegalArgumentException(
+                                            "Invalid saturdayRecessSourceDay (" + raw + "): must be a weekday (MONDAY–FRIDAY).");
+                                }
+                            }
+                        }
+
+                        Map<Day, Integer> effectiveRecessDurations = new LinkedHashMap<>();
+                        for (Day d : Day.values()) {
+                            effectiveRecessDurations.put(d, activeModel.getDailyRecessDuration(d));
+                        }
+                        boolean hasDailyRecessDurations = bellMap.containsKey("dailyRecessDurations")
+                                && bellMap.get("dailyRecessDurations") instanceof Map<?, ?>;
+                        if (hasDailyRecessDurations) {
+                            Map<?, ?> drdMap = (Map<?, ?>) bellMap.get("dailyRecessDurations");
+                            for (Map.Entry<?, ?> entry : drdMap.entrySet()) {
+                                try {
+                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
+                                    int dur = ((Number) entry.getValue()).intValue();
+                                    if (dur < 5 || dur > 90) {
+                                        throw new IllegalArgumentException(String.format(
+                                                "Recess duration for %s must be between 5 and 90 minutes (received %d).",
+                                                d.getDisplayName(), dur));
+                                    }
+                                    effectiveRecessDurations.put(d, dur);
+                                } catch (IllegalArgumentException e) {
+                                    throw e;
+                                } catch (Exception ignored) {}
+                            }
+                        }
+
+                        Integer reqRecessAfter = bellMap.containsKey("recessAfterPeriod") && bellMap.get("recessAfterPeriod") instanceof Number rn
+                                ? rn.intValue()
+                                : null;
+                        if (reqRecessAfter != null && !hasWeekdayRecessOverride && syncWeekdayRecess) {
+                            for (Day d : Day.values()) {
+                                if (ManualTimetableModel.isWeekday(d)) {
+                                    effectiveRecessPos.put(d, reqRecessAfter);
+                                }
+                            }
+                        }
+
+                        // Validate active weekdays according to independent weekday synchronization flags
+                        Boolean refWeekdayEnabled = null;
+                        Day refWeekdayEnabledDay = null;
+                        Integer refWeekdayPos = null;
+                        Day refWeekdayPosDay = null;
+                        Integer refWeekdayDur = null;
+                        Day refWeekdayDurDay = null;
+                        Integer refWeekdayPeriods = null;
+                        Day refWeekdayPeriodsDay = null;
+                        List<Day> activeWeekdays = effectiveDays.stream()
+                                .filter(ManualTimetableModel::isWeekday)
+                                .toList();
+                        for (Day d : activeWeekdays) {
+                            boolean en = Boolean.TRUE.equals(effectiveRecessEnabled.get(d));
+                            int dp = effectiveDailyPeriods.getOrDefault(d, 0);
+                            if (dp < 1 || dp > 12) {
+                                throw new IllegalArgumentException(String.format(
+                                        "Teaching periods for %s must be between 1 and 12 (received %d).",
+                                        d.getDisplayName(), dp));
+                            }
+                            if (syncWeekdayLectures) {
+                                if (refWeekdayPeriods == null) {
+                                    refWeekdayPeriods = dp;
+                                    refWeekdayPeriodsDay = d;
+                                } else if (refWeekdayPeriods != dp) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Inconsistent weekday lecture count: Monday through Friday must share the same number of periods when weekday lecture synchronization is enabled (%d on %s vs %d on %s).",
+                                            refWeekdayPeriods, refWeekdayPeriodsDay.getDisplayName(),
+                                            dp, d.getDisplayName()));
+                                }
+                            }
+                            if (dp <= 1 && en) {
+                                throw new IllegalArgumentException(String.format(
+                                        "Invalid recess placement for %s: Day only has %d period, so recess cannot be scheduled. Please disable recess for %s.",
+                                        d.getDisplayName(), dp, d.getDisplayName()));
+                            }
+                            if (syncWeekdayRecess) {
+                                if (refWeekdayEnabled == null) {
+                                    refWeekdayEnabled = en;
+                                    refWeekdayEnabledDay = d;
+                                } else if (refWeekdayEnabled != en) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Inconsistent weekday recess configuration: Monday through Friday must share the same recess enabled setting (%s has recess %s, %s has recess %s).",
+                                            refWeekdayEnabledDay.getDisplayName(), refWeekdayEnabled ? "enabled" : "disabled",
+                                            d.getDisplayName(), en ? "enabled" : "disabled"));
+                                }
+                            }
+                            if (en) {
+                                int rp = effectiveRecessPos.getOrDefault(d, reqRecessAfter != null ? reqRecessAfter : activeModel.getRecessAfterPeriod());
+                                int rdVal = effectiveRecessDurations.getOrDefault(d, activeModel.getRecessDuration());
+                                if (syncWeekdayRecess) {
+                                    if (refWeekdayPos == null) {
+                                        refWeekdayPos = rp;
+                                        refWeekdayPosDay = d;
+                                        refWeekdayDur = rdVal;
+                                        refWeekdayDurDay = d;
+                                    } else {
+                                        if (refWeekdayPos != rp) {
+                                            throw new IllegalArgumentException(String.format(
+                                                    "Inconsistent weekday recess placement: Monday through Friday must share identical recess placement (Period %d on %s vs Period %d on %s).",
+                                                    refWeekdayPos, refWeekdayPosDay.getDisplayName(),
+                                                    rp, d.getDisplayName()));
+                                        }
+                                        if (refWeekdayDur != rdVal) {
+                                            throw new IllegalArgumentException(String.format(
+                                                    "Inconsistent weekday recess duration: Monday through Friday must share identical recess duration (%d min on %s vs %d min on %s).",
+                                                    refWeekdayDur, refWeekdayDurDay.getDisplayName(),
+                                                    rdVal, d.getDisplayName()));
+                                        }
+                                    }
+                                }
+                                if (rp < 1 || rp >= dp) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Recess placement (%d) for %s must be between period 1 and %d (daily periods: %d).",
+                                            rp, d.getDisplayName(), Math.max(1, dp - 1), dp));
+                                }
+                                if (rdVal < 5 || rdVal > 90) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Recess duration for %s must be between 5 and 90 minutes (received %d).",
+                                            d.getDisplayName(), rdVal));
+                                }
+                            }
+                        }
+
+                        // Validate non-weekday days (e.g., Saturday) with independent or synchronized rules
+                        for (Day d : effectiveDays) {
+                            if (ManualTimetableModel.isWeekday(d)) continue;
+                            int dp = effectiveDailyPeriods.getOrDefault(d, 0);
+                            if (dp < 1 || dp > 12) {
+                                throw new IllegalArgumentException(String.format(
+                                        "Teaching periods for %s must be between 1 and 12 (received %d).",
+                                        d.getDisplayName(), dp));
+                            }
+                            if (d == Day.SATURDAY && syncSaturdayLectures) {
+                                Day src = syncWeekdayLectures
+                                        ? (satLectureSource != null && activeWeekdays.contains(satLectureSource)
+                                                ? satLectureSource
+                                                : (activeWeekdays.isEmpty() ? null : activeWeekdays.get(0)))
+                                        : satLectureSource;
+                                if (src == null || !activeWeekdays.contains(src)) {
+                                    throw new IllegalArgumentException(
+                                            "Saturday lecture synchronization requires an explicit active weekday reference day (MONDAY–FRIDAY) when weekday lecture synchronization is disabled.");
+                                }
+                                int srcDp = effectiveDailyPeriods.getOrDefault(src, 0);
+                                if (dp != srcDp) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Inconsistent Saturday lecture count: Saturday (%d periods) must match reference day %s (%d periods) when Saturday lecture synchronization is enabled.",
+                                            dp, src.getDisplayName(), srcDp));
+                                }
+                                satLectureSource = src;
+                            }
+
+                            if (d == Day.SATURDAY && syncSaturdayRecess) {
+                                Day src = syncWeekdayRecess
+                                        ? (satRecessSource != null && activeWeekdays.contains(satRecessSource)
+                                                ? satRecessSource
+                                                : (activeWeekdays.isEmpty() ? null : activeWeekdays.get(0)))
+                                        : satRecessSource;
+                                if (src == null || !activeWeekdays.contains(src)) {
+                                    throw new IllegalArgumentException(
+                                            "Saturday recess synchronization requires an explicit active weekday reference day (MONDAY–FRIDAY) when weekday recess synchronization is disabled.");
+                                }
+                                boolean satEn = Boolean.TRUE.equals(effectiveRecessEnabled.get(d));
+                                boolean srcEn = Boolean.TRUE.equals(effectiveRecessEnabled.get(src));
+                                if (satEn != srcEn) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Inconsistent Saturday recess configuration: Saturday recess (%s) must match reference day %s (%s).",
+                                            satEn ? "enabled" : "disabled", src.getDisplayName(), srcEn ? "enabled" : "disabled"));
+                                }
+                                if (satEn) {
+                                    int satRp = effectiveRecessPos.getOrDefault(d, activeModel.getRecessAfterPeriod());
+                                    int srcRp = effectiveRecessPos.getOrDefault(src, activeModel.getRecessAfterPeriod());
+                                    int satDur = effectiveRecessDurations.getOrDefault(d, activeModel.getRecessDuration());
+                                    int srcDur = effectiveRecessDurations.getOrDefault(src, activeModel.getRecessDuration());
+                                    if (dp <= 1) {
+                                        throw new IllegalArgumentException(String.format(
+                                                "Invalid recess placement for %s: Day only has %d period, so recess cannot be scheduled.",
+                                                d.getDisplayName(), dp));
+                                    }
+                                    if (satRp != srcRp) {
+                                        throw new IllegalArgumentException(String.format(
+                                                "Inconsistent Saturday recess placement: Saturday (Period %d) must match reference day %s (Period %d).",
+                                                satRp, src.getDisplayName(), srcRp));
+                                    }
+                                    if (satDur != srcDur) {
+                                        throw new IllegalArgumentException(String.format(
+                                                "Inconsistent Saturday recess duration: Saturday (%d min) must match reference day %s (%d min).",
+                                                satDur, src.getDisplayName(), srcDur));
+                                    }
+                                    if (satRp < 1 || satRp >= dp) {
+                                        throw new IllegalArgumentException(String.format(
+                                                "Recess placement (%d) for %s must be between period 1 and %d (daily periods: %d).",
+                                                satRp, d.getDisplayName(), dp - 1, dp));
+                                    }
+                                }
+                                satRecessSource = src;
+                                continue;
+                            }
+
+                            if (d == Day.SATURDAY && dp <= 4 && !explicitRecessEnabledDays.contains(d)) {
+                                effectiveRecessEnabled.put(d, false);
+                            }
+                            if (dp <= 1 && !explicitRecessEnabledDays.contains(d)) {
+                                effectiveRecessEnabled.put(d, false);
+                            }
+                            boolean en = Boolean.TRUE.equals(effectiveRecessEnabled.get(d));
+                            if (en) {
+                                if (dp <= 1) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Invalid recess placement for %s: Day only has %d period, so recess cannot be scheduled. Please disable recess for %s.",
+                                            d.getDisplayName(), dp, d.getDisplayName()));
+                                }
+                                int rp = effectiveRecessPos.getOrDefault(d, reqRecessAfter != null ? reqRecessAfter : activeModel.getRecessAfterPeriod());
+                                if (!explicitRecessPosDays.contains(d) && rp >= dp) {
+                                    rp = Math.max(1, dp - 1);
+                                    effectiveRecessPos.put(d, rp);
+                                }
+                                if (rp < 1 || rp >= dp) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Recess placement (%d) for %s must be between period 1 and %d (daily periods: %d).",
+                                            rp, d.getDisplayName(), dp - 1, dp));
+                                }
+                            } else if (dp > 1) {
+                                // Keep stored placeholder position inside valid range when recess is disabled
+                                int rp = effectiveRecessPos.getOrDefault(d, 1);
+                                if (rp < 1 || rp >= dp) {
+                                    effectiveRecessPos.put(d, Math.max(1, dp - 1));
+                                }
+                            }
+                        }
+
+                        // Validate global recessAfterPeriod against weekday periods (only when weekday recess sync is ON)
+                        if (reqRecessAfter != null) {
+                            if (syncWeekdayRecess && !activeWeekdays.isEmpty()) {
+                                if (Boolean.TRUE.equals(refWeekdayEnabled)) {
+                                    int minWeekdayPpd = activeWeekdays.stream()
+                                            .mapToInt(d -> effectiveDailyPeriods.getOrDefault(d, 0))
+                                            .filter(p -> p > 0)
+                                            .min().orElse(ppd);
+                                    if (minWeekdayPpd > 1 && (reqRecessAfter < 1 || reqRecessAfter >= minWeekdayPpd)) {
+                                        throw new IllegalArgumentException(String.format(
+                                                "Recess placement (%d) for Monday–Friday must be between period 1 and %d.",
+                                                reqRecessAfter, minWeekdayPpd - 1));
+                                    }
+                                } else if (reqRecessAfter < 1 || reqRecessAfter > 11) {
+                                    throw new IllegalArgumentException(String.format(
+                                            "Recess placement (%d) must be between period 1 and 11.", reqRecessAfter));
+                                }
+                            } else if (reqRecessAfter < 1 || reqRecessAfter > 11) {
+                                throw new IllegalArgumentException(String.format(
+                                        "Recess placement (%d) must be between period 1 and 11.", reqRecessAfter));
+                            }
+                        }
+
+                        // Commit validated bell schedule mutations to activeModel
+                        activeModel.setSyncWeekdayLectures(syncWeekdayLectures);
+                        activeModel.setSyncWeekdayRecess(syncWeekdayRecess);
+                        activeModel.setSyncSaturdayLectures(syncSaturdayLectures);
+                        activeModel.setSyncSaturdayRecess(syncSaturdayRecess);
+                        activeModel.setSaturdayLecturesSourceDay(satLectureSource);
+                        activeModel.setSaturdayRecessSourceDay(satRecessSource);
+                        if (bellMap.containsKey("days") && bellMap.get("days") instanceof List<?>) {
+                            activeModel.setDays(effectiveDays);
+                        }
+                        if (hasPpd && !applyDpMap) {
+                            activeModel.setPeriodsPerDay(ppd);
+                        }
+                        if (applyDpMap) {
+                            for (Map.Entry<Day, Integer> entry : effectiveDailyPeriods.entrySet()) {
+                                if (((Map<?, ?>) bellMap.get("dailyPeriods")).containsKey(entry.getKey().name())) {
+                                    activeModel.setDailyPeriod(entry.getKey(), entry.getValue());
                                 }
                             }
                         }
@@ -2048,60 +2420,59 @@ public class TimetableHttpServer {
                             activeModel.setWeeklyRequiredPeriodsPerClass(((Number) bellMap.get("weeklyRequiredPeriodsPerClass")).intValue());
                         }
 
-                        if (bellMap.containsKey("recessAfterPeriod")) {
-                            int rec = ((Number) bellMap.get("recessAfterPeriod")).intValue();
-                            int minPpd = activeModel.getDays().stream()
-                                    .mapToInt(activeModel::getDailyPeriod)
-                                    .filter(p -> p > 0)
-                                    .min().orElse(activeModel.getPeriodsPerDay());
-                            if (rec < 1 || rec > minPpd) {
-                                throw new IllegalArgumentException(String.format(
-                                        "Recess placement (%d) must be between period 1 and %d.",
-                                        rec, minPpd
-                                ));
-                            }
-                            activeModel.setRecessAfterPeriod(rec);
+                        if (reqRecessAfter != null) {
+                            activeModel.setRecessAfterPeriod(reqRecessAfter);
+                        } else if (refWeekdayPos != null) {
+                            activeModel.setRecessAfterPeriod(refWeekdayPos);
                         }
 
-                        if (bellMap.containsKey("recessOverrides") && bellMap.get("recessOverrides") instanceof Map<?, ?> recMap) {
-                            for (Map.Entry<?, ?> entry : recMap.entrySet()) {
-                                try {
-                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
-                                    int p = ((Number) entry.getValue()).intValue();
-                                    if (p > 0) {
-                                        activeModel.setDailyRecessOverride(d, p);
+                        if (hasPerDayRecessOverride || (reqRecessAfter != null && !hasWeekdayRecessOverride && syncWeekdayRecess) || !bellMap.containsKey("dailyRecessEnabled")) {
+                            for (Map.Entry<Day, Integer> entry : effectiveRecessPos.entrySet()) {
+                                if (entry.getValue() != null && entry.getValue() > 0) {
+                                    activeModel.setDailyRecessOverride(entry.getKey(), entry.getValue());
+                                }
+                            }
+                        } else {
+                            // Still persist clamped disabled placeholder values so stale positions are never left behind
+                            for (Day d : effectiveDays) {
+                                if (!ManualTimetableModel.isWeekday(d) && !Boolean.TRUE.equals(effectiveRecessEnabled.get(d))) {
+                                    Integer pos = effectiveRecessPos.get(d);
+                                    if (pos != null && pos > 0) {
+                                        activeModel.setDailyRecessOverride(d, pos);
                                     }
-                                } catch (Exception ignored) {}
+                                }
                             }
                         }
 
-                        if (bellMap.containsKey("dailyRecessAfterPeriod") && bellMap.get("dailyRecessAfterPeriod") instanceof Map<?, ?> drapMap) {
-                            for (Map.Entry<?, ?> entry : drapMap.entrySet()) {
-                                try {
-                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
-                                    int p = ((Number) entry.getValue()).intValue();
-                                    if (p > 0) {
-                                        activeModel.setDailyRecessOverride(d, p);
+                        if (bellMap.containsKey("dailyRecessEnabled")) {
+                            for (Map.Entry<Day, Boolean> entry : effectiveRecessEnabled.entrySet()) {
+                                activeModel.setDailyRecessEnabled(entry.getKey(), Boolean.TRUE.equals(entry.getValue()));
+                            }
+                        }
+
+                        if (bellMap.containsKey("recessDuration")) {
+                            int rd = ((Number) bellMap.get("recessDuration")).intValue();
+                            if (rd < 5 || rd > 90) {
+                                throw new IllegalArgumentException("Recess duration must be between 5 and 90 minutes (received " + rd + ").");
+                            }
+                            if (!hasDailyRecessDurations && syncWeekdayRecess) {
+                                activeModel.setRecessDurationOnly(rd);
+                                for (Day wd : Day.values()) {
+                                    if (ManualTimetableModel.isWeekday(wd)) {
+                                        activeModel.setDailyRecessDuration(wd, rd);
                                     }
-                                } catch (Exception ignored) {}
+                                }
+                                if (syncSaturdayRecess) {
+                                    activeModel.setDailyRecessDuration(Day.SATURDAY, rd);
+                                }
+                            } else {
+                                activeModel.setRecessDurationOnly(rd);
                             }
                         }
 
-                        if (bellMap.containsKey("dailyRecessEnabled") && bellMap.get("dailyRecessEnabled") instanceof Map<?, ?> dreMap) {
-                            for (Map.Entry<?, ?> entry : dreMap.entrySet()) {
-                                try {
-                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
-                                    activeModel.setDailyRecessEnabled(d, Boolean.parseBoolean(entry.getValue().toString()));
-                                } catch (Exception ignored) {}
-                            }
-                        }
-
-                        if (bellMap.containsKey("dailyRecessDurations") && bellMap.get("dailyRecessDurations") instanceof Map<?, ?> drdMap) {
-                            for (Map.Entry<?, ?> entry : drdMap.entrySet()) {
-                                try {
-                                    Day d = Day.valueOf(entry.getKey().toString().trim().toUpperCase());
-                                    activeModel.setDailyRecessDuration(d, ((Number) entry.getValue()).intValue());
-                                } catch (Exception ignored) {}
+                        if (hasDailyRecessDurations) {
+                            for (Map.Entry<Day, Integer> entry : effectiveRecessDurations.entrySet()) {
+                                activeModel.setDailyRecessDuration(entry.getKey(), entry.getValue());
                             }
                         }
 
@@ -2131,14 +2502,6 @@ public class TimetableHttpServer {
 
                         if (bellMap.containsKey("passingTime")) {
                             activeModel.setPassingTime(((Number) bellMap.get("passingTime")).intValue());
-                        }
-
-                        if (bellMap.containsKey("recessDuration")) {
-                            int rd = ((Number) bellMap.get("recessDuration")).intValue();
-                            if (rd < 5 || rd > 90) {
-                                throw new IllegalArgumentException("Recess duration must be between 5 and 90 minutes (received " + rd + ").");
-                            }
-                            activeModel.setRecessDuration(rd);
                         }
 
                         if (bellMap.containsKey("shortBreakEnabled")) {
@@ -2406,7 +2769,6 @@ public class TimetableHttpServer {
                 resp.put("hardViolations", outcome.hardViolations());
                 resp.put("errors", outcome.errors());
                 resp.put("warnings", outcome.warnings());
-                resp.put("qualityScore", outcome.qualityScore());
                 resp.put("preview", outcome.preview());
 
                 sendJsonResponse(exchange, 200, resp);
@@ -2465,7 +2827,6 @@ public class TimetableHttpServer {
                 Map<String, Object> resp = new LinkedHashMap<>();
                 resp.put("status", "SUCCESS");
                 resp.put("message", outcome.message());
-                resp.put("qualityScore", outcome.qualityScore());
                 resp.put("revision", outcome.revision());
                 resp.put("exportsSynced", outcome.exportsSynced());
                 resp.put("exportsPending", outcome.exportsPending());
@@ -2767,7 +3128,6 @@ public class TimetableHttpServer {
                 resp.put("status", "SUCCESS");
                 resp.put("message", outcome.message());
                 resp.put("revision", outcome.revision());
-                resp.put("qualityScore", outcome.qualityScore());
                 resp.put("exportsSynced", outcome.exportsSynced());
                 resp.put("exportsPending", outcome.exportsPending());
                 resp.put("strategyUsed", outcome.strategyUsed());
@@ -2859,7 +3219,6 @@ public class TimetableHttpServer {
             resp.put("message", out.message());
             resp.put("appliedSummary", out.appliedSummary());
             resp.put("revision", out.revision());
-            resp.put("qualityScore", out.qualityScore());
             resp.put("exportsSynced", out.exportsSynced());
             resp.put("exportsPending", out.exportsPending());
             resp.put("history", out.history());

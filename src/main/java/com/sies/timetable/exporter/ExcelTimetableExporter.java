@@ -140,8 +140,7 @@ public class ExcelTimetableExporter {
             createKeyValueRow(summarySheet, sRow++, "Total School Periods Scheduled",
                     schedule.getTotalAssignmentsCount() + " / " + (recResult.classes().size() * config.getWeeklyRequiredPeriodsPerClass()) + " Required Slots",
                     cellStyle, dayHeaderStyle);
-            createKeyValueRow(summarySheet, sRow++, "Hard Constraints Status", valResult.allHardConstraintsPassed() ? "PASS (0 Violations)" : "FAIL", passStyle, dayHeaderStyle);
-            createKeyValueRow(summarySheet, sRow++, "Schedule Quality Index", String.format("%.2f / 100.0 (OPTIMAL)", valResult.overallQualityIndex()), passStyle, dayHeaderStyle);
+            createKeyValueRow(summarySheet, sRow++, "Hard Constraints Status", valResult.allHardConstraintsPassed() ? "PASS (0 Violations)" : "FAIL (" + valResult.totalHardViolations() + " Violations)", passStyle, dayHeaderStyle);
 
             sRow += 2;
             Row auditHeader = summarySheet.createRow(sRow++);

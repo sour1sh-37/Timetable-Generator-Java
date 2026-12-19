@@ -1,8 +1,8 @@
 [package]
 name = "app"
-version = "1.4.0"
+version = "1.4.2"
 description = "SIES Timetable Generator"
-authors = ["Sourish Kumar Rai"]
+authors = ["Sourish Kumar Rai", "Jaivik Vyas", "Krishna Vyavhare"]
 license = ""
 repository = ""
 edition = "2024"

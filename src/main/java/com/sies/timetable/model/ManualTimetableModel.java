@@ -35,6 +35,12 @@ public class ManualTimetableModel {
     private final Map<Day, Integer> dailyRecessOverrides = new HashMap<>();
     private final Map<Day, Boolean> dailyRecessEnabled = new HashMap<>();
     private final Map<Day, Integer> dailyRecessDurations = new HashMap<>();
+    private boolean syncWeekdayLectures = true;
+    private boolean syncWeekdayRecess = true;
+    private boolean syncSaturdayLectures = false;
+    private boolean syncSaturdayRecess = false;
+    private Day saturdayLecturesSourceDay = null;
+    private Day saturdayRecessSourceDay = null;
     private String schoolStartTime = "07:10";
     private String saturdayStartTime = "07:30";
     private int defaultPeriodDuration = 35;
@@ -100,6 +106,12 @@ public class ManualTimetableModel {
         }
         weeklyRequiredPeriodsPerClass = 48;
         recessAfterPeriod = 4;
+        syncWeekdayLectures = true;
+        syncWeekdayRecess = true;
+        syncSaturdayLectures = false;
+        syncSaturdayRecess = false;
+        saturdayLecturesSourceDay = null;
+        saturdayRecessSourceDay = null;
 
         hardConstraintsEnabled.clear();
         for (int i = 1; i <= 10; i++) hardConstraintsEnabled.put("H" + i, true);
@@ -230,11 +242,19 @@ public class ManualTimetableModel {
         return dailyPeriods.getOrDefault(day, periodsPerDay > 0 ? periodsPerDay : 8);
     }
 
+    public static boolean isWeekday(Day day) {
+        return day == Day.MONDAY
+                || day == Day.TUESDAY
+                || day == Day.WEDNESDAY
+                || day == Day.THURSDAY
+                || day == Day.FRIDAY;
+    }
+
     public void setDailyPeriod(Day day, int periods) {
         int safePeriods = Math.max(0, periods);
         dailyPeriods.put(day, safePeriods);
         this.periodsPerDay = dailyPeriods.values().stream().mapToInt(Integer::intValue).max().orElse(8);
-        if (this.recessAfterPeriod >= safePeriods && safePeriods > 1) {
+        if (syncWeekdayRecess && isWeekday(day) && this.recessAfterPeriod >= safePeriods && safePeriods > 1) {
             this.recessAfterPeriod = safePeriods - 1;
         }
         int curOverride = dailyRecessOverrides.getOrDefault(day, recessAfterPeriod);
@@ -354,6 +374,38 @@ public class ManualTimetableModel {
     public void setDailyRecessDurationsMap(Map<Day, Integer> map) {
         this.dailyRecessDurations.clear();
         if (map != null) this.dailyRecessDurations.putAll(map);
+    }
+
+    public boolean isSyncWeekdayLectures() { return syncWeekdayLectures; }
+    public void setSyncWeekdayLectures(boolean syncWeekdayLectures) { this.syncWeekdayLectures = syncWeekdayLectures; }
+
+    public boolean isSyncWeekdayRecess() { return syncWeekdayRecess; }
+    public void setSyncWeekdayRecess(boolean syncWeekdayRecess) { this.syncWeekdayRecess = syncWeekdayRecess; }
+
+    public boolean isSyncSaturdayLectures() { return syncSaturdayLectures; }
+    public void setSyncSaturdayLectures(boolean syncSaturdayLectures) { this.syncSaturdayLectures = syncSaturdayLectures; }
+
+    public boolean isSyncSaturdayRecess() { return syncSaturdayRecess; }
+    public void setSyncSaturdayRecess(boolean syncSaturdayRecess) { this.syncSaturdayRecess = syncSaturdayRecess; }
+
+    public Day getSaturdayLecturesSourceDay() { return saturdayLecturesSourceDay; }
+    public void setSaturdayLecturesSourceDay(Day day) {
+        if (day != null && !isWeekday(day)) {
+            throw new IllegalArgumentException("Saturday lectures source day must be a weekday (MONDAY–FRIDAY).");
+        }
+        this.saturdayLecturesSourceDay = day;
+    }
+
+    public Day getSaturdayRecessSourceDay() { return saturdayRecessSourceDay; }
+    public void setSaturdayRecessSourceDay(Day day) {
+        if (day != null && !isWeekday(day)) {
+            throw new IllegalArgumentException("Saturday recess source day must be a weekday (MONDAY–FRIDAY).");
+        }
+        this.saturdayRecessSourceDay = day;
+    }
+
+    public void setRecessDurationOnly(int recessDuration) {
+        this.recessDuration = Math.max(1, recessDuration);
     }
 
     public String getSchoolStartTime() { return schoolStartTime != null ? schoolStartTime : "07:10"; }
@@ -601,21 +653,131 @@ public class ManualTimetableModel {
             errors.add("No classes defined. Please configure at least one standard and division.");
         }
 
-        // 1b. Bell Schedule and Recess Integrity
+        // 1b. Bell Schedule, Synchronization and Recess Integrity
+        List<Day> activeWeekdays = days.stream().filter(ManualTimetableModel::isWeekday).toList();
+        Integer refWeekdayPeriods = null;
+        Day refWeekdayPeriodsDay = null;
+        Boolean refWeekdayRecessEnabled = null;
+        Day refWeekdayEnabledDay = null;
+        Integer refWeekdayRecessPos = null;
+        Day refWeekdayPosDay = null;
+        Integer refWeekdayRecessDur = null;
+        Day refWeekdayDurDay = null;
         for (Day d : days) {
             int dp = dailyPeriods.getOrDefault(d, 0);
             if (dp < 1 || dp > 12) {
                 errors.add(String.format("Invalid teaching periods count for %s: %d periods (must be between 1 and 12).",
                         d.getDisplayName(), dp));
             }
-            if (isRecessEnabled(d)) {
-                int rec = dailyRecessOverrides.getOrDefault(d, recessAfterPeriod);
+            boolean recEnabled = isRecessEnabled(d);
+            int rec = dailyRecessOverrides.getOrDefault(d, recessAfterPeriod);
+            int dur = getDailyRecessDuration(d);
+            if (isWeekday(d)) {
+                if (syncWeekdayLectures) {
+                    if (refWeekdayPeriods == null) {
+                        refWeekdayPeriods = dp;
+                        refWeekdayPeriodsDay = d;
+                    } else if (refWeekdayPeriods != dp) {
+                        errors.add(String.format(
+                                "Inconsistent weekday lecture count: Monday through Friday must share the same number of periods when weekday lecture synchronization is enabled (%d on %s vs %d on %s).",
+                                refWeekdayPeriods, refWeekdayPeriodsDay.getDisplayName(),
+                                dp, d.getDisplayName()));
+                    }
+                }
+                if (syncWeekdayRecess) {
+                    if (refWeekdayRecessEnabled == null) {
+                        refWeekdayRecessEnabled = recEnabled;
+                        refWeekdayEnabledDay = d;
+                    } else if (refWeekdayRecessEnabled != recEnabled) {
+                        errors.add(String.format(
+                                "Inconsistent weekday recess configuration: Monday through Friday must share the same recess enabled setting (%s has recess %s, %s has recess %s).",
+                                refWeekdayEnabledDay.getDisplayName(), refWeekdayRecessEnabled ? "enabled" : "disabled",
+                                d.getDisplayName(), recEnabled ? "enabled" : "disabled"));
+                    }
+                    if (recEnabled) {
+                        if (refWeekdayRecessPos == null) {
+                            refWeekdayRecessPos = rec;
+                            refWeekdayPosDay = d;
+                            refWeekdayRecessDur = dur;
+                            refWeekdayDurDay = d;
+                        } else {
+                            if (refWeekdayRecessPos != rec) {
+                                errors.add(String.format(
+                                        "Inconsistent weekday recess placement: Monday through Friday must share identical recess placement (Period %d on %s vs Period %d on %s).",
+                                        refWeekdayRecessPos, refWeekdayPosDay.getDisplayName(),
+                                        rec, d.getDisplayName()));
+                            }
+                            if (refWeekdayRecessDur != dur) {
+                                errors.add(String.format(
+                                        "Inconsistent weekday recess duration: Monday through Friday must share identical recess duration (%d min on %s vs %d min on %s).",
+                                        refWeekdayRecessDur, refWeekdayDurDay.getDisplayName(),
+                                        dur, d.getDisplayName()));
+                            }
+                        }
+                    }
+                }
+            }
+            if (recEnabled) {
                 if (dp <= 1) {
                     errors.add(String.format("Invalid recess placement for %s: Day only has %d period, so recess cannot be scheduled. Please disable recess for %s.",
                             d.getDisplayName(), dp, d.getDisplayName()));
                 } else if (rec < 1 || rec >= dp) {
                     errors.add(String.format("Invalid recess placement for %s: After period %d (daily periods: %d; recess must be between 1 and %d).",
                             d.getDisplayName(), rec, dp, dp - 1));
+                }
+                if (dur < 5 || dur > 90) {
+                    errors.add(String.format("Invalid recess duration for %s: %d minutes (must be between 5 and 90).",
+                            d.getDisplayName(), dur));
+                }
+            }
+        }
+
+        if (days.contains(Day.SATURDAY)) {
+            if (syncSaturdayLectures) {
+                Day src = syncWeekdayLectures
+                        ? (saturdayLecturesSourceDay != null && activeWeekdays.contains(saturdayLecturesSourceDay)
+                                ? saturdayLecturesSourceDay
+                                : (activeWeekdays.isEmpty() ? null : activeWeekdays.get(0)))
+                        : saturdayLecturesSourceDay;
+                if (src == null || !isWeekday(src) || !activeWeekdays.contains(src)) {
+                    errors.add("Saturday lecture synchronization requires an explicit active weekday reference day (MONDAY–FRIDAY).");
+                } else if (getDailyPeriod(Day.SATURDAY) != getDailyPeriod(src)) {
+                    errors.add(String.format(
+                            "Inconsistent Saturday lecture count: Saturday (%d) must match reference day %s (%d) when Saturday lecture synchronization is enabled.",
+                            getDailyPeriod(Day.SATURDAY), src.getDisplayName(), getDailyPeriod(src)));
+                }
+            }
+            if (syncSaturdayRecess) {
+                Day src = syncWeekdayRecess
+                        ? (saturdayRecessSourceDay != null && activeWeekdays.contains(saturdayRecessSourceDay)
+                                ? saturdayRecessSourceDay
+                                : (activeWeekdays.isEmpty() ? null : activeWeekdays.get(0)))
+                        : saturdayRecessSourceDay;
+                if (src == null || !isWeekday(src) || !activeWeekdays.contains(src)) {
+                    errors.add("Saturday recess synchronization requires an explicit active weekday reference day (MONDAY–FRIDAY).");
+                } else {
+                    boolean satEn = isRecessEnabled(Day.SATURDAY);
+                    boolean srcEn = isRecessEnabled(src);
+                    if (satEn != srcEn) {
+                        errors.add(String.format(
+                                "Inconsistent Saturday recess configuration: Saturday recess (%s) must match reference day %s (%s).",
+                                satEn ? "enabled" : "disabled", src.getDisplayName(), srcEn ? "enabled" : "disabled"));
+                    } else if (satEn) {
+                        int satPos = dailyRecessOverrides.getOrDefault(Day.SATURDAY, recessAfterPeriod);
+                        int srcPos = dailyRecessOverrides.getOrDefault(src, recessAfterPeriod);
+                        int satDur = getDailyRecessDuration(Day.SATURDAY);
+                        int srcDur = getDailyRecessDuration(src);
+                        if (satPos != srcPos) {
+                            errors.add(String.format(
+                                    "Inconsistent Saturday recess placement: Saturday (Period %d) must match reference day %s (Period %d).",
+                                    satPos, src.getDisplayName(), srcPos));
+                        }
+                        if (satDur != srcDur) {
+                            errors.add(String.format(
+                                    "Inconsistent Saturday recess duration: Saturday (%d min) must match reference day %s (%d min).",
+                                    satDur, src.getDisplayName(), srcDur));
+                        }
+                    }
                 }
             }
         }
@@ -791,7 +953,14 @@ public class ManualTimetableModel {
         cfg.setPeriodsPerDay(getPeriodsPerDay());
         cfg.setDailyPeriods(new HashMap<>(dailyPeriods));
         cfg.setWeeklyRequiredPeriodsPerClass(weeklyRequiredPeriodsPerClass);
+        cfg.setRecessDurationMinutes(recessDuration);
         cfg.setRecessAfterPeriod(recessAfterPeriod);
+        cfg.setSyncWeekdayLectures(syncWeekdayLectures);
+        cfg.setSyncWeekdayRecess(syncWeekdayRecess);
+        cfg.setSyncSaturdayLectures(syncSaturdayLectures);
+        cfg.setSyncSaturdayRecess(syncSaturdayRecess);
+        cfg.setSaturdayLecturesSourceDay(saturdayLecturesSourceDay);
+        cfg.setSaturdayRecessSourceDay(saturdayRecessSourceDay);
         for (Day d : days) {
             cfg.setDailyRecessAfterPeriod(d, getDailyRecessPosition(d));
             cfg.setDailyRecessEnabled(d, isRecessEnabled(d));
@@ -801,7 +970,6 @@ public class ManualTimetableModel {
         cfg.setSaturdayStartTime(saturdayStartTime);
         cfg.setDefaultPeriodDurationMinutes(defaultPeriodDuration);
         cfg.setPassingTimeMinutes(passingTime);
-        cfg.setRecessDurationMinutes(recessDuration);
         cfg.setShortBreakEnabled(shortBreakEnabled);
         cfg.setShortBreakAfterPeriod(shortBreakAfterPeriod);
         cfg.setShortBreakDurationMinutes(shortBreakDuration);
@@ -886,6 +1054,19 @@ public class ManualTimetableModel {
                 drdMap.put(d.name(), getDailyRecessDuration(d));
             }
             scheduleMap.put("daily_recess_durations", drdMap);
+
+            Map<String, Object> syncMap = new LinkedHashMap<>();
+            syncMap.put("weekday_lectures", syncWeekdayLectures);
+            syncMap.put("weekday_recess", syncWeekdayRecess);
+            syncMap.put("saturday_lectures", syncSaturdayLectures);
+            syncMap.put("saturday_recess", syncSaturdayRecess);
+            if (saturdayLecturesSourceDay != null) {
+                syncMap.put("saturday_lectures_source_day", saturdayLecturesSourceDay.name());
+            }
+            if (saturdayRecessSourceDay != null) {
+                syncMap.put("saturday_recess_source_day", saturdayRecessSourceDay.name());
+            }
+            scheduleMap.put("sync", syncMap);
 
             Map<String, Object> tcMap = new LinkedHashMap<>();
             tcMap.put("start_time", schoolStartTime);
@@ -1010,6 +1191,12 @@ public class ManualTimetableModel {
             }
             this.schoolStartTime = config.getSchoolStartTime();
             this.saturdayStartTime = config.getSaturdayStartTime();
+            this.syncWeekdayLectures = config.isSyncWeekdayLectures();
+            this.syncWeekdayRecess = config.isSyncWeekdayRecess();
+            this.syncSaturdayLectures = config.isSyncSaturdayLectures();
+            this.syncSaturdayRecess = config.isSyncSaturdayRecess();
+            this.saturdayLecturesSourceDay = config.getSaturdayLecturesSourceDay();
+            this.saturdayRecessSourceDay = config.getSaturdayRecessSourceDay();
             this.defaultPeriodDuration = config.getDefaultPeriodDurationMinutes();
             this.passingTime = config.getPassingTimeMinutes();
             this.recessDuration = config.getRecessDurationMinutes();

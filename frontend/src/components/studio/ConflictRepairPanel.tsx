@@ -297,12 +297,6 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
               <strong>Protected Periods:</strong> {vm.impact.protectedMovedText}
             </span>
           </li>
-          <li>
-            <Info size={14} className="text-brand" />
-            <span>
-              <strong>Schedule Balance:</strong> {vm.impact.qualityEffectText}
-            </span>
-          </li>
         </ul>
       </div>
 
@@ -315,7 +309,7 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
         <summary>
           {showTechnicalDetails ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <span>
-            Technical Details (Constraint IDs, Repair Strategy, Penalty Deltas &amp; Validation Trace)
+            Technical Details (Constraint IDs, Repair Strategy &amp; Validation Trace)
           </span>
         </summary>
         <div style={{ marginTop: '0.55rem', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
@@ -346,18 +340,6 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
                   ({repairPreview.metrics.protectedAssignmentsMovedCount} Protected /{' '}
                   {repairPreview.metrics.flexibleAssignmentsMovedCount} Flexible)
                 </span>
-              </div>
-            </div>
-            <div className="repair-stat-tile">
-              <div className="repair-stat-tile__label">Preference Impact (S1–S6)</div>
-              <div className="repair-stat-tile__value" style={{ fontSize: '0.8rem' }}>
-                {repairPreview.metrics.softPenaltyDelta > 0 ? '+' : ''}
-                {repairPreview.metrics.softPenaltyDelta} (
-                {repairPreview.metrics.softObjectiveImpacts
-                  .filter((imp) => imp.evaluated)
-                  .map((imp) => `${imp.constraintId} ${imp.penaltyDelta >= 0 ? `+${imp.penaltyDelta}` : imp.penaltyDelta}`)
-                  .join(', ') || 'All Inactive'}
-                )
               </div>
             </div>
           </div>

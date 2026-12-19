@@ -101,8 +101,6 @@ test('formatProtectionDisplay, formatDestinationDisplay, and formatSuggestionImp
     softPenaltyBefore: 100,
     softPenaltyAfter: 120,
     softPenaltyDelta: 20,
-    qualityScore: 88,
-    qualityDelta: -1.5,
     currentAssignment: {
       classId: 'VA',
       classDisplayName: 'V/A',
@@ -136,9 +134,9 @@ test('formatProtectionDisplay, formatDestinationDisplay, and formatSuggestionImp
     'Clash (Auto-Fix)'
   );
 
-  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: -20, qualityDelta: 1.5 }).label, 'Improves Balance');
-  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 0, qualityDelta: 0 }).label, 'Good Choice');
-  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 10, qualityDelta: -0.5 }).label, 'Valid (Minor Trade-off)');
+  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: -20 }).label, 'Improves Balance');
+  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 0 }).label, 'Good Choice');
+  assert.equal(formatSuggestionImpactBadge({ softPenaltyDelta: 10 }).label, 'Valid (Minor Trade-off)');
 });
 
 test('formatRepairOutcomeStatus handles every solver status and enforces independent validation gate on FEASIBLE', () => {
@@ -157,7 +155,7 @@ test('formatRepairOutcomeStatus handles every solver status and enforces indepen
   }
 });
 
-test('buildRepairAdminViewModel populates Forced Changes sections and reflects soft penalty improvements even at quality floor', () => {
+test('buildRepairAdminViewModel populates Forced Changes sections and reflects preference direction without quality scores', () => {
   const mkSummary = (subject, teacherCode) => ({
     classId: 'VA',
     classDisplayName: 'V/A',
@@ -245,9 +243,6 @@ test('buildRepairAdminViewModel populates Forced Changes sections and reflects s
       softPenaltyBefore: 80,
       softPenaltyAfter: 60,
       softPenaltyDelta: -20,
-      qualityBefore: 91.0,
-      qualityAfter: 92.5,
-      qualityDelta: 1.5,
       s1Delta: -20,
       s2Delta: 0,
       s4Delta: 0,
@@ -270,19 +265,16 @@ test('buildRepairAdminViewModel populates Forced Changes sections and reflects s
   assert.match(vmIntro.whyItHappened, /introduced directly by your requested edit/i);
   assert.equal(vmIntro.impact.qualityDirection, 'improved');
 
-  // Even when qualityIndex is clamped at 50.0 (qualityDelta = 0), negative softPenaltyDelta reports improvement
+  // Negative softPenaltyDelta reports improvement without exposing numerical penalty units or /100 scores
   const clampedVm = buildRepairAdminViewModel({
     ...introducedPreview,
     metrics: {
       ...introducedPreview.metrics,
-      qualityBefore: 50.0,
-      qualityAfter: 50.0,
-      qualityDelta: 0.0,
       softPenaltyDelta: -80,
     },
   });
   assert.equal(clampedVm.impact.qualityDirection, 'improved');
-  assert.match(clampedVm.impact.qualityEffectText, /-80 penalty/i);
+  assert.match(clampedVm.impact.qualityEffectText, /improves weekly scheduling preference balance/i);
 
   const preExistingOnlyPreview = {
     ...introducedPreview,
@@ -306,7 +298,6 @@ test('buildPlainInsightsFindings computes truthful findings from actual analytic
     allHardConstraintsPassed: true,
     totalHardViolations: 0,
     totalSoftPenalty: 40,
-    qualityIndex: 94.0,
     outcomeClassification: 'OPTIMAL',
     totalClasses: 10,
     totalTeachers: 15,

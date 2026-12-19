@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 1. Priority-to-weight translation into CP-SAT objective coefficients.
  * 2. Enabling and disabling supported objectives (S1, S2, S4).
  * 3. Exact objective contribution & 1:1 attribution calculations.
- * 4. Independent post-solve penalty and quality score verification.
+ * 4. Independent post-solve penalty verification.
  * 5. Simultaneous multi-objective optimization linearity.
  * 6. Deterministic conflicting soft preferences trade-off verification.
  * 7. YAML persistence & fresh config reload verification.
@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 9. Inactive objective exclusion across solver, validator, analytics, and repair previews.
  * 10. Unevaluated (S3, S5, S6) objective exclusion regardless of configured weights.
  * 11. Integer scaling bounds (1..500) without rounding or overflow artifacts.
- * 12. S1/S2/S4 regression & quality index floor boundary correctness.
+ * 12. S1/S2/S4 regression verification.
  */
 public class SoftConstraintSystemTest {
 
@@ -205,7 +205,7 @@ public class SoftConstraintSystemTest {
     }
 
     @Test
-    public void testInactiveAndUnevaluatedExclusionAndQualityScoreBounds(@TempDir Path tempDir) {
+    public void testInactiveAndUnevaluatedExclusion(@TempDir Path tempDir) {
         // 3 days (Mon, Tue, Wed), 2 periods/day, Teacher teaches 6 periods total -> avgDaily = 2
         // Construct schedule with heavy imbalance & clustered day:
         // Mon P1,P2: MATHS (excess 1, hasDay) ; Tue P1,P2: MATHS? Wait: let's do 4 periods on 3 days with S1, S2, S4 measurable!
@@ -244,7 +244,6 @@ public class SoftConstraintSystemTest {
 
         ScheduleValidator.ScheduleValidationResult allOn = ScheduleValidator.validate(schedule, rec, cfg, Collections.emptyList());
         assertEquals(220, allOn.totalSoftPenalty());
-        assertEquals(100.0 - (220.0 / 500.0), allOn.overallQualityIndex(), 1e-6);
 
         // Disable S4 and S3 -> both must report DISABLED (0 penalty), while active S5 & S6 report OPTIMIZED
         cfg.setSoftConstraintEnabled("S4", false);

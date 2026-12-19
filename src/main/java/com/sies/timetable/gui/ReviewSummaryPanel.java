@@ -42,7 +42,6 @@ public class ReviewSummaryPanel extends JPanel {
     private JPanel resultsCard;
     private JLabel hardStatusVal;
     private JLabel hardViolationsVal;
-    private JLabel qualityScoreVal;
     private JLabel durationVal;
 
     // Export & View Buttons
@@ -178,11 +177,10 @@ public class ReviewSummaryPanel extends JPanel {
                 new Font("Segoe UI", Font.BOLD, 12), new Color(30, 41, 59)
         ));
 
-        JPanel statRow = new JPanel(new GridLayout(1, 4, 10, 0));
+        JPanel statRow = new JPanel(new GridLayout(1, 3, 10, 0));
         statRow.setOpaque(false);
         statRow.add(createMetricItem("Hard Constraints:", hardStatusVal = new JLabel("---")));
         statRow.add(createMetricItem("Hard Violations:", hardViolationsVal = new JLabel("---")));
-        statRow.add(createMetricItem("Quality Index:", qualityScoreVal = new JLabel("---")));
         statRow.add(createMetricItem("Solve Duration:", durationVal = new JLabel("---")));
         resultsCard.add(statRow, BorderLayout.NORTH);
 
@@ -385,9 +383,6 @@ public class ReviewSummaryPanel extends JPanel {
         hardViolationsVal.setText(String.valueOf(result.validationResult().totalHardViolations()));
         hardViolationsVal.setForeground(new Color(22, 163, 74));
 
-        qualityScoreVal.setText(String.format("%.1f / 100", result.validationResult().overallQualityIndex()));
-        qualityScoreVal.setForeground(new Color(37, 99, 235));
-
         durationVal.setText(String.format("%.2f s", result.solveTimeSeconds()));
 
         openPdfBtn.setEnabled(result.pdfDir() != null && result.pdfDir().exists());
@@ -399,11 +394,10 @@ public class ReviewSummaryPanel extends JPanel {
 
         JOptionPane.showMessageDialog(this,
                 String.format("🎉 Timetable Generation & PDF Export Succeeded!\n\n"
-                                + "• Hard Violations: 0 (All operational constraints satisfied)\n"
-                                + "• Quality Score: %.2f / 100.0 (OPTIMAL)\n"
+                                + "• Hard Violations: %d\n"
                                 + "• Individual Class PDFs: Generated in %s\n"
                                 + "• Solve Duration: %.2f seconds",
-                        result.validationResult().overallQualityIndex(),
+                        result.validationResult().totalHardViolations(),
                         result.pdfDir() != null ? result.pdfDir().getName() : "output/pdf",
                         result.solveTimeSeconds()),
                 "Timetable Generated", JOptionPane.INFORMATION_MESSAGE);

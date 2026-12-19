@@ -20,6 +20,12 @@ public class SchoolConfig {
     private Map<Day, Integer> dailyRecessAfterPeriod;
     private Map<Day, Boolean> dailyRecessEnabled = new HashMap<>();
     private Map<Day, Integer> dailyRecessDurations = new HashMap<>();
+    private boolean syncWeekdayLectures = true;
+    private boolean syncWeekdayRecess = true;
+    private boolean syncSaturdayLectures = false;
+    private boolean syncSaturdayRecess = false;
+    private Day saturdayLecturesSourceDay = null;
+    private Day saturdayRecessSourceDay = null;
     private String schoolStartTime = "07:10";
     private String saturdayStartTime = "07:30";
     private int defaultPeriodDurationMinutes = 35;
@@ -137,6 +143,38 @@ public class SchoolConfig {
                         cfg.dailyRecessDurations.put(d, ((Number) e.getValue()).intValue());
                     } catch (Exception ignored) {}
                 }
+            }
+
+            // Schedule synchronization preferences (safe migration for v1.4.1 and older configs)
+            Map<String, Object> syncMap = null;
+            if (scheduleMap.containsKey("sync") && scheduleMap.get("sync") instanceof Map<?, ?> rawSync) {
+                syncMap = (Map<String, Object>) rawSync;
+            }
+            if (syncMap != null && syncMap.containsKey("weekday_lectures") && syncMap.get("weekday_lectures") != null) {
+                cfg.syncWeekdayLectures = Boolean.parseBoolean(syncMap.get("weekday_lectures").toString());
+            } else {
+                cfg.syncWeekdayLectures = cfg.areActiveWeekdaysUniformInPeriods();
+            }
+            if (syncMap != null && syncMap.containsKey("weekday_recess") && syncMap.get("weekday_recess") != null) {
+                cfg.syncWeekdayRecess = Boolean.parseBoolean(syncMap.get("weekday_recess").toString());
+            } else {
+                cfg.syncWeekdayRecess = cfg.areActiveWeekdaysUniformInRecess();
+            }
+            if (syncMap != null && syncMap.containsKey("saturday_lectures") && syncMap.get("saturday_lectures") != null) {
+                cfg.syncSaturdayLectures = Boolean.parseBoolean(syncMap.get("saturday_lectures").toString());
+            } else {
+                cfg.syncSaturdayLectures = false;
+            }
+            if (syncMap != null && syncMap.containsKey("saturday_recess") && syncMap.get("saturday_recess") != null) {
+                cfg.syncSaturdayRecess = Boolean.parseBoolean(syncMap.get("saturday_recess").toString());
+            } else {
+                cfg.syncSaturdayRecess = false;
+            }
+            if (syncMap != null && syncMap.get("saturday_lectures_source_day") != null) {
+                cfg.saturdayLecturesSourceDay = parseWeekdayOrNull(syncMap.get("saturday_lectures_source_day").toString());
+            }
+            if (syncMap != null && syncMap.get("saturday_recess_source_day") != null) {
+                cfg.saturdayRecessSourceDay = parseWeekdayOrNull(syncMap.get("saturday_recess_source_day").toString());
             }
 
             if (scheduleMap.containsKey("timing_config") && scheduleMap.get("timing_config") instanceof Map<?, ?> tcMap) {
@@ -458,6 +496,89 @@ public class SchoolConfig {
     public void setDailyRecessDurations(Map<Day, Integer> map) {
         this.dailyRecessDurations = new HashMap<>(map);
         recomputePeriodsFromConfig();
+    }
+
+    public static boolean isWeekday(Day day) {
+        return day == Day.MONDAY
+                || day == Day.TUESDAY
+                || day == Day.WEDNESDAY
+                || day == Day.THURSDAY
+                || day == Day.FRIDAY;
+    }
+
+    public static Day parseWeekdayOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            Day d = Day.valueOf(raw.trim().toUpperCase());
+            return isWeekday(d) ? d : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private boolean areActiveWeekdaysUniformInPeriods() {
+        Integer ref = null;
+        for (Day d : getDays()) {
+            if (!isWeekday(d)) continue;
+            int p = getDailyPeriods(d);
+            if (ref == null) ref = p;
+            else if (ref != p) return false;
+        }
+        return true;
+    }
+
+    private boolean areActiveWeekdaysUniformInRecess() {
+        Boolean refEnabled = null;
+        Integer refPos = null;
+        Integer refDur = null;
+        for (Day d : getDays()) {
+            if (!isWeekday(d)) continue;
+            boolean en = isRecessEnabled(d);
+            if (refEnabled == null) {
+                refEnabled = en;
+            } else if (refEnabled != en) {
+                return false;
+            }
+            if (en) {
+                int pos = getRawRecessAfterPeriod(d);
+                int dur = getRecessDuration(d);
+                if (refPos == null) {
+                    refPos = pos;
+                    refDur = dur;
+                } else if (refPos != pos || refDur != dur) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public boolean isSyncWeekdayLectures() { return syncWeekdayLectures; }
+    public void setSyncWeekdayLectures(boolean syncWeekdayLectures) { this.syncWeekdayLectures = syncWeekdayLectures; }
+
+    public boolean isSyncWeekdayRecess() { return syncWeekdayRecess; }
+    public void setSyncWeekdayRecess(boolean syncWeekdayRecess) { this.syncWeekdayRecess = syncWeekdayRecess; }
+
+    public boolean isSyncSaturdayLectures() { return syncSaturdayLectures; }
+    public void setSyncSaturdayLectures(boolean syncSaturdayLectures) { this.syncSaturdayLectures = syncSaturdayLectures; }
+
+    public boolean isSyncSaturdayRecess() { return syncSaturdayRecess; }
+    public void setSyncSaturdayRecess(boolean syncSaturdayRecess) { this.syncSaturdayRecess = syncSaturdayRecess; }
+
+    public Day getSaturdayLecturesSourceDay() { return saturdayLecturesSourceDay; }
+    public void setSaturdayLecturesSourceDay(Day day) {
+        if (day != null && !isWeekday(day)) {
+            throw new IllegalArgumentException("Saturday lectures source day must be a weekday (MONDAY–FRIDAY).");
+        }
+        this.saturdayLecturesSourceDay = day;
+    }
+
+    public Day getSaturdayRecessSourceDay() { return saturdayRecessSourceDay; }
+    public void setSaturdayRecessSourceDay(Day day) {
+        if (day != null && !isWeekday(day)) {
+            throw new IllegalArgumentException("Saturday recess source day must be a weekday (MONDAY–FRIDAY).");
+        }
+        this.saturdayRecessSourceDay = day;
     }
 
     public String getSchoolStartTime() { return schoolStartTime != null ? schoolStartTime : "07:10"; }
@@ -949,6 +1070,12 @@ public class SchoolConfig {
         cfg.dailyRecessAfterPeriod = new HashMap<>();
         cfg.dailyRecessEnabled = new HashMap<>();
         cfg.dailyRecessDurations = new HashMap<>();
+        cfg.syncWeekdayLectures = true;
+        cfg.syncWeekdayRecess = true;
+        cfg.syncSaturdayLectures = false;
+        cfg.syncSaturdayRecess = false;
+        cfg.saturdayLecturesSourceDay = null;
+        cfg.saturdayRecessSourceDay = null;
         cfg.schoolStartTime = "07:10";
         cfg.saturdayStartTime = "07:30";
         cfg.defaultPeriodDurationMinutes = 35;

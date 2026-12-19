@@ -608,9 +608,9 @@ public class RecoveredSoftConstraintsTest {
         );
         assertNotNull(analytics);
         assertEquals(val.totalSoftPenalty(), analytics.overview().totalSoftPenalty());
-        System.out.printf("=== FULL 26-CLASS S1-S6 SOLVE === status=%s, time=%.2fs, vars=%d, constraints=%d, softPenalty=%d, quality=%.2f, internalGaps=%d%n",
+        System.out.printf("=== FULL 26-CLASS S1-S6 SOLVE === status=%s, time=%.2fs, vars=%d, constraints=%d, softPenalty=%d, internalGaps=%d%n",
                 result.status(), result.solveTimeSeconds(), result.totalVariables(), result.totalConstraints(),
-                val.totalSoftPenalty(), val.overallQualityIndex(), analytics.overview().totalTeacherInternalIdleGaps());
+                val.totalSoftPenalty(), analytics.overview().totalTeacherInternalIdleGaps());
         for (var chk : val.checks()) {
             if ("SOFT".equals(chk.type())) {
                 System.out.printf("  %s: count=%d, penalty=%d (%s)%n",

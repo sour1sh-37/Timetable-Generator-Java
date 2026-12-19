@@ -502,7 +502,7 @@ public class AdaptiveRepairSolverTest {
         );
         f.service().setPreApplyValidatorOverrideForTesting((sched, snap) ->
                 new ScheduleValidator.ScheduleValidationResult(
-                        false, 1, 0, 0.0, Collections.emptyList(),
+                        false, 1, 0, Collections.emptyList(),
                         List.of(new ScheduleValidator.ViolationDetail("H4", "Mock Clash", "HARD", "Tuesday", "2", "V/A", "THN", "HINDI", "", "Injected", "Injected failure", 0))
                 )
         );

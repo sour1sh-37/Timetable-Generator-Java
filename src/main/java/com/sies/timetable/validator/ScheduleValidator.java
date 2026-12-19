@@ -19,6 +19,24 @@ import java.util.stream.Collectors;
  */
 public class ScheduleValidator {
 
+    public record StructuredViolationInfo(
+            List<String> classIds,
+            List<String> classLabels,
+            List<String> subjectLabels,
+            List<String> teacherCodes,
+            List<String> days,
+            List<Integer> periods
+    ) {
+        public StructuredViolationInfo {
+            classIds = classIds != null ? List.copyOf(classIds) : List.of();
+            classLabels = classLabels != null ? List.copyOf(classLabels) : List.of();
+            subjectLabels = subjectLabels != null ? List.copyOf(subjectLabels) : List.of();
+            teacherCodes = teacherCodes != null ? List.copyOf(teacherCodes) : List.of();
+            days = days != null ? List.copyOf(days) : List.of();
+            periods = periods != null ? List.copyOf(periods) : List.of();
+        }
+    }
+
     public record ViolationDetail(
             String constraintId,
             String constraintName,
@@ -31,8 +49,27 @@ public class ScheduleValidator {
             String resource,
             String conflictingAssignments,
             String reason,
-            int penaltyScore
+            int penaltyScore,
+            StructuredViolationInfo structured
     ) {
+        public ViolationDetail(
+                String constraintId,
+                String constraintName,
+                String severity,
+                String day,
+                String period,
+                String className,
+                String teacher,
+                String subject,
+                String resource,
+                String conflictingAssignments,
+                String reason,
+                int penaltyScore
+        ) {
+            this(constraintId, constraintName, severity, day, period, className, teacher, subject,
+                    resource, conflictingAssignments, reason, penaltyScore, null);
+        }
+
         public String getFormattedSummary() {
             StringBuilder sb = new StringBuilder();
             sb.append("[").append(constraintId).append("] ").append(constraintName)
@@ -93,7 +130,6 @@ public class ScheduleValidator {
             boolean allHardConstraintsPassed,
             int totalHardViolations,
             int totalSoftPenalty,
-            double overallQualityIndex,
             List<ConstraintCheck> checks,
             List<ViolationDetail> violations
     ) {
@@ -142,7 +178,15 @@ public class ScheduleValidator {
                         "All Days", "All Periods", sc.getDisplayName(), "", "", "",
                         String.format("Scheduled: %d | Expected: %d", classScheduledPeriods, classExpectedPeriods),
                         String.format("Class %s has %d scheduled periods, but requires %d.", sc.getDisplayName(), classScheduledPeriods, classExpectedPeriods),
-                        0
+                        0,
+                        new StructuredViolationInfo(
+                                List.of(sc.getCanonicalName()),
+                                List.of(sc.getDisplayName()),
+                                List.of(),
+                                List.of(),
+                                List.of(),
+                                List.of()
+                        )
                 ));
             }
 
@@ -158,7 +202,15 @@ public class ScheduleValidator {
                                 d.getDisplayName(), String.valueOf(p), sc.getDisplayName(), "", "", "",
                                 "Slot is EMPTY",
                                 "Every class must have exactly one subject/teacher assigned to every instructional time slot when operating at full capacity.",
-                                0
+                                0,
+                                new StructuredViolationInfo(
+                                        List.of(sc.getCanonicalName()),
+                                        List.of(sc.getDisplayName()),
+                                        List.of(),
+                                        List.of(),
+                                        List.of(d.getDisplayName()),
+                                        List.of(p)
+                                )
                         ));
                     }
                 }
@@ -171,7 +223,8 @@ public class ScheduleValidator {
                     "All Days", "All Periods", "All Classes", "", "", "",
                     String.format("Scheduled count: %d / %d slots", schedule.getTotalAssignmentsCount(), totalExpectedSchoolPeriods),
                     String.format("Total scheduled school slots must equal exactly %d.", totalExpectedSchoolPeriods),
-                    0
+                    0,
+                    new StructuredViolationInfo(List.of(), List.of(), List.of(), List.of(), List.of(), List.of())
             ));
         }
         checks.add(new ConstraintCheck("H3", "Single Assignment Per Class Slot", "HARD",
@@ -212,7 +265,15 @@ public class ScheduleValidator {
                         String.format("Required: %d | Scheduled: %d | %s", alloc.getPeriodCount(), scheduledCount, diffText),
                         String.format("Every atomic requirement must exactly fulfill its allocated periods (Required: %d, Actual: %d).",
                                 alloc.getPeriodCount(), scheduledCount),
-                        0
+                        0,
+                        new StructuredViolationInfo(
+                                List.of(alloc.getSchoolClass().getCanonicalName()),
+                                List.of(alloc.getSchoolClass().getDisplayName()),
+                                List.of(alloc.getSubject().getNormalizedName()),
+                                List.of(alloc.getTeacher().getCode()),
+                                List.of(),
+                                List.of()
+                        )
                 ));
             }
         }
@@ -228,7 +289,15 @@ public class ScheduleValidator {
                     sa.subject().getNormalizedName(), "",
                     allocDesc,
                     "Scheduled assignment is incomplete or does not reference an approved teaching allocation.",
-                    0
+                    0,
+                    new StructuredViolationInfo(
+                            List.of(sa.schoolClass().getCanonicalName()),
+                            List.of(sa.schoolClass().getDisplayName()),
+                            List.of(sa.subject().getNormalizedName()),
+                            List.of(sa.teacher().getCode()),
+                            List.of(sa.getDay().getDisplayName()),
+                            List.of(sa.getPeriodIndex())
+                    )
             ));
         }
         checks.add(new ConstraintCheck("H9", "Exact Granular Allotment Fulfillment", "HARD",
@@ -265,7 +334,15 @@ public class ScheduleValidator {
                                 "",
                                 conflictClasses,
                                 "The same teacher is assigned to multiple classes during the same time slot.",
-                                0
+                                0,
+                                new StructuredViolationInfo(
+                                        tAssigns.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().toList(),
+                                        tAssigns.stream().map(a -> a.schoolClass().getDisplayName()).distinct().toList(),
+                                        tAssigns.stream().map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                        List.of(t.getCode()),
+                                        List.of(d.getDisplayName()),
+                                        List.of(p)
+                                )
                         ));
                     }
                 }
@@ -313,7 +390,15 @@ public class ScheduleValidator {
                                     String.format("Expected Period 1s: %d | Actual: %d", expectedP1, actualP1),
                                     String.format("Class teacher %s for %s must teach in Period 1 on %d days (actual: %d).",
                                             ct.getCode(), sc.getDisplayName(), expectedP1, actualP1),
-                                    0
+                                    0,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()),
+                                            List.of(sc.getDisplayName()),
+                                            List.of(),
+                                            List.of(ct.getCode()),
+                                            List.of(),
+                                            List.of(1)
+                                    )
                             ));
                         }
                     }
@@ -393,7 +478,15 @@ public class ScheduleValidator {
                                 "Computer Lab",
                                 conflictClasses,
                                 String.format("More than %d classes (%d) are utilizing the computer lab simultaneously.", maxLab, compAssigns.size()),
-                                0
+                                0,
+                                new StructuredViolationInfo(
+                                        compAssigns.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().toList(),
+                                        compAssigns.stream().map(a -> a.schoolClass().getDisplayName()).distinct().toList(),
+                                        compAssigns.stream().map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                        compAssigns.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                        List.of(d.getDisplayName()),
+                                        List.of(p)
+                                )
                         ));
                     }
                 }
@@ -423,7 +516,15 @@ public class ScheduleValidator {
                             "Physical Education", "School Ground",
                             sa.schoolClass().getDisplayName() + " → P.E. (Period " + prohibitedP + ")",
                             "Physical Education is strictly prohibited in Period " + prohibitedP + " (reserved for morning opening/assembly).",
-                            0
+                            0,
+                            new StructuredViolationInfo(
+                                    List.of(sa.schoolClass().getCanonicalName()),
+                                    List.of(sa.schoolClass().getDisplayName()),
+                                    List.of(sa.subject().getNormalizedName()),
+                                    List.of(sa.teacher().getCode()),
+                                    List.of(sa.getDay().getDisplayName()),
+                                    List.of(prohibitedP)
+                            )
                     ));
                 }
             }
@@ -454,7 +555,15 @@ public class ScheduleValidator {
                                     "Physical Education", "School Ground",
                                     sa.schoolClass().getDisplayName() + " → P.E. (After Recess)",
                                     "Physical Education is strictly prohibited immediately following recess.",
-                                    0
+                                    0,
+                                    new StructuredViolationInfo(
+                                            List.of(sa.schoolClass().getCanonicalName()),
+                                            List.of(sa.schoolClass().getDisplayName()),
+                                            List.of(sa.subject().getNormalizedName()),
+                                            List.of(sa.teacher().getCode()),
+                                            List.of(sa.getDay().getDisplayName()),
+                                            List.of(recessP + 1)
+                                    )
                             ));
                         }
                     }
@@ -497,7 +606,15 @@ public class ScheduleValidator {
                                 actList + " [Total: " + actAssigns.size() + "]",
                                 String.format("Class has %d activity periods on %s, exceeding the maximum allowed limit of %d per day.",
                                         actAssigns.size(), d.getDisplayName(), maxAct),
-                                0
+                                0,
+                                new StructuredViolationInfo(
+                                        List.of(sc.getCanonicalName()),
+                                        List.of(sc.getDisplayName()),
+                                        actAssigns.stream().map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                        actAssigns.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                        List.of(d.getDisplayName()),
+                                        actAssigns.stream().map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                                )
                         ));
                     }
                 }
@@ -552,7 +669,15 @@ public class ScheduleValidator {
                                         "Computer Lab / Ground",
                                         locText,
                                         "When P.E. and Computer occur on the same day, they must be separated across the recess boundary (one pre-recess, one post-recess).",
-                                        0
+                                        0,
+                                        new StructuredViolationInfo(
+                                                List.of(sc.getCanonicalName()),
+                                                List.of(sc.getDisplayName()),
+                                                java.util.stream.Stream.of(peAssign, compAssign).filter(Objects::nonNull).map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                                java.util.stream.Stream.of(peAssign, compAssign).filter(Objects::nonNull).map(a -> a.teacher().getCode()).distinct().toList(),
+                                                List.of(d.getDisplayName()),
+                                                java.util.stream.Stream.of(peAssign, compAssign).filter(Objects::nonNull).map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                                        )
                                 ));
                             }
                         } else {
@@ -564,7 +689,15 @@ public class ScheduleValidator {
                                     "Physical Education & Computer", "Computer Lab / Ground",
                                     "Both P.E. and Computer scheduled on a day without recess",
                                     "P.E. and Computer cannot be partitioned across recess on a day without a recess break.",
-                                    0
+                                    0,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()),
+                                            List.of(sc.getDisplayName()),
+                                            dayAssigns.stream().filter(a -> a.isPhysicalEducation() || a.isComputer()).map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                            dayAssigns.stream().filter(a -> a.isPhysicalEducation() || a.isComputer()).map(a -> a.teacher().getCode()).distinct().toList(),
+                                            List.of(d.getDisplayName()),
+                                            dayAssigns.stream().filter(a -> a.isPhysicalEducation() || a.isComputer()).map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                                    )
                             ));
                         }
                     }
@@ -613,7 +746,15 @@ public class ScheduleValidator {
                                     String.format("%d periods on %s (target max: %d)", dAssigns.size(), d.getDisplayName(), targetMax),
                                     String.format("Subject is scheduled %d times on %s, exceeding the preferred daily target of %d.",
                                             dAssigns.size(), d.getDisplayName(), targetMax),
-                                    pen
+                                    pen,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()),
+                                            List.of(sc.getDisplayName()),
+                                            List.of(a.getSubject().getNormalizedName()),
+                                            List.of(a.getTeacher().getCode()),
+                                            List.of(d.getDisplayName()),
+                                            dAssigns.stream().map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                                    )
                             ));
                         }
                     }
@@ -663,7 +804,15 @@ public class ScheduleValidator {
                                     "",
                                     String.format("%s (P%d) and %s (P%d)", d1.getDisplayName(), sa1.getPeriodIndex(), d2.getDisplayName(), sa2.getPeriodIndex()),
                                     "The two weekly lectures occur on consecutive days instead of being spaced apart across the week.",
-                                    pen
+                                    pen,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()),
+                                            List.of(sc.getDisplayName()),
+                                            List.of(a.getSubject().getNormalizedName()),
+                                            List.of(a.getTeacher().getCode()),
+                                            List.of(d1.getDisplayName(), d2.getDisplayName()),
+                                            java.util.stream.Stream.of(sa1.getPeriodIndex(), sa2.getPeriodIndex()).distinct().sorted().toList()
+                                    )
                             ));
                         }
                     }
@@ -731,6 +880,13 @@ public class ScheduleValidator {
                                     ? String.format("%d consecutive teaching days (%s)", windowLen, dayLabel)
                                     : String.format("%d consecutive %d+-lecture days (%s)", windowLen, threshold, dayLabel);
 
+                            List<Integer> s3Periods = new ArrayList<>();
+                            for (int offset = 0; offset < windowLen; offset++) {
+                                for (ScheduleAssignment sa : byDay[d + offset]) {
+                                    if (!s3Periods.contains(sa.getPeriodIndex())) s3Periods.add(sa.getPeriodIndex());
+                                }
+                            }
+                            Collections.sort(s3Periods);
                             violations.add(new ViolationDetail(
                                     "S3", "Repeated Lecture Clustering", "SOFT",
                                     dayLabel, periodLabel, sc.getDisplayName(),
@@ -740,7 +896,15 @@ public class ScheduleValidator {
                                     summaryCtx,
                                     String.format("Subject with %d weekly periods has %d+ clustered sessions across %s instead of balanced spacing.",
                                             k, windowLen, dayLabel),
-                                    wS3
+                                    wS3,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()),
+                                            List.of(sc.getDisplayName()),
+                                            List.of(a.getSubject().getNormalizedName()),
+                                            List.of(a.getTeacher().getCode()),
+                                            dayNames,
+                                            s3Periods
+                                    )
                             ));
                         }
                     }
@@ -788,7 +952,15 @@ public class ScheduleValidator {
                                                     dLoad, d.getDisplayName(), dev, avgDaily)
                                             : String.format("Minor daily rounding variance: teacher has %d lectures on %s vs rounded daily average of %d (+/-1 period; %d penalty units).",
                                                     dLoad, d.getDisplayName(), avgDaily, dev * wS4),
-                                    dev * wS4
+                                    dev * wS4,
+                                    new StructuredViolationInfo(
+                                            tDayAssigns.stream().map(sa -> sa.schoolClass().getCanonicalName()).distinct().toList(),
+                                            tDayAssigns.stream().map(sa -> sa.schoolClass().getDisplayName()).distinct().toList(),
+                                            tDayAssigns.stream().map(sa -> sa.subject().getNormalizedName()).distinct().toList(),
+                                            List.of(t.getCode()),
+                                            List.of(d.getDisplayName()),
+                                            tDayAssigns.stream().map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                                    )
                             ));
                         }
                     }
@@ -855,7 +1027,15 @@ public class ScheduleValidator {
                                 String.format("Teacher has %d unassigned gap period(s) (%s) between first lecture P%d and last lecture P%d on %s.",
                                         gaps, gapPeriods.stream().map(p -> "P" + p).collect(Collectors.joining(", ")),
                                         firstP, lastP, d.getDisplayName()),
-                                pen
+                                pen,
+                                new StructuredViolationInfo(
+                                        tDayAssigns.stream().map(sa -> sa.schoolClass().getCanonicalName()).distinct().toList(),
+                                        tDayAssigns.stream().map(sa -> sa.schoolClass().getDisplayName()).distinct().toList(),
+                                        tDayAssigns.stream().map(sa -> sa.subject().getNormalizedName()).distinct().toList(),
+                                        List.of(t.getCode()),
+                                        List.of(d.getDisplayName()),
+                                        gapPeriods.stream().sorted().distinct().toList()
+                                )
                         ));
                     }
                 }
@@ -932,7 +1112,15 @@ public class ScheduleValidator {
                                     String.format("%d consecutive heavy academic periods (P%d–P%d)", runWindow, startP, startP + runWindow - 1),
                                     String.format("Class %s has %d consecutive heavy quantitative/science periods (P%d–P%d: %s) on %s without an activity or language break.",
                                             sc.getDisplayName(), runWindow, startP, startP + runWindow - 1, subjs, d.getDisplayName()),
-                                    wS6
+                                    wS6,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()),
+                                            List.of(sc.getDisplayName()),
+                                            winAssigns.stream().map(sa -> sa.subject().getNormalizedName()).distinct().toList(),
+                                            winAssigns.stream().map(sa -> sa.teacher().getCode()).distinct().toList(),
+                                            List.of(d.getDisplayName()),
+                                            winAssigns.stream().map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                                    )
                             ));
                         }
                     }
@@ -944,13 +1132,10 @@ public class ScheduleValidator {
                     "IMPLEMENTED_AND_EVALUATED", true, null));
         }
 
-        double qualityIndex = (totalHardViolations == 0) ? Math.max(50.0, 100.0 - (totalSoftPenalty / 500.0)) : 0.0;
-
         return new ScheduleValidationResult(
                 totalHardViolations == 0,
                 totalHardViolations,
                 totalSoftPenalty,
-                qualityIndex,
                 checks,
                 violations
         );
@@ -990,7 +1175,15 @@ public class ScheduleValidator {
                             assigns.stream().map(a -> "P" + a.getPeriodIndex() + ":" + a.schoolClass().getDisplayName()).collect(Collectors.joining(", ")),
                             String.format("Teacher %s exceeds maximum continuous lecture limit (%d) with %d consecutive periods (P%d-P%d) on %s.",
                                     t.getCode(), maxCont, window, p, p + maxCont, d.getDisplayName()),
-                            0
+                            0,
+                            new StructuredViolationInfo(
+                                    assigns.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().toList(),
+                                    assigns.stream().map(a -> a.schoolClass().getDisplayName()).distinct().toList(),
+                                    assigns.stream().map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                    List.of(t.getCode()),
+                                    List.of(d.getDisplayName()),
+                                    assigns.stream().map(ScheduleAssignment::getPeriodIndex).sorted().distinct().toList()
+                            )
                     ));
                 }
             }
@@ -1027,17 +1220,15 @@ public class ScheduleValidator {
             }
         }
 
-        // 2. High-Level Quality Report CSV
+        // 2. High-Level Validation Summary Report CSV
         try (BufferedWriter bw = new BufferedWriter(new FileWriter(outputDir + "/quality_report.csv"))) {
             bw.write("Metric,Value,Status,Description\n");
             bw.write(String.format("HARD_CONSTRAINTS_PASS,%b,%s,\"Zero hard constraint violations required for validity\"\n",
                     valResult.allHardConstraintsPassed(), valResult.allHardConstraintsPassed() ? "PASS" : "FAIL"));
             bw.write(String.format("TOTAL_HARD_VIOLATIONS,%d,%s,\"Count of non-negotiable operational violations\"\n",
                     valResult.totalHardViolations(), valResult.totalHardViolations() == 0 ? "PERFECT" : "FAIL"));
-            bw.write(String.format("TOTAL_SOFT_PENALTY,%d,OPTIMIZED,\"Weighted sum of soft constraint penalties\"\n",
+            bw.write(String.format("TOTAL_SOFT_PENALTY,%d,OPTIMIZED,\"Internal weighted sum of soft constraint objectives\"\n",
                     valResult.totalSoftPenalty()));
-            bw.write(String.format("OVERALL_QUALITY_INDEX,%.2f / 100.0,OPTIMAL,\"Comprehensive schedule balance and pedagogical pacing index\"\n",
-                    valResult.overallQualityIndex()));
         }
     }
 

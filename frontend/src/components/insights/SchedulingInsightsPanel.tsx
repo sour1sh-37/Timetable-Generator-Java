@@ -325,12 +325,14 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
             </div>
 
             <div className="diag-stat-card">
-              <div className="diag-stat-title">Timetable Balance &amp; Conflicts</div>
-              <div className="diag-stat-val text-gold">
-                {overview.qualityIndex.toFixed(1)} <span className="insights-kpi-unit">/ 100</span>
+              <div className="diag-stat-title">Infringements</div>
+              <div className={`diag-stat-val ${overview.totalHardViolations === 0 ? 'text-jade' : 'text-crimson'}`}>
+                {overview.totalHardViolations}
               </div>
               <div className="insights-kpi-sub">
-                Conflicts: {overview.totalHardViolations} • Preference penalty: {overview.totalSoftPenalty} (S1–S6)
+                {overview.totalHardViolations === 0
+                  ? 'All mandatory school rules (H1–H10) passed'
+                  : 'Hard constraint violations detected by validator'}
               </div>
             </div>
 
@@ -374,12 +376,6 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                   <strong>Phase 2 Optimization:</strong> {telemetry.phase2Status ?? '—'} (
                   {telemetry.phase2WallTimeSeconds.toFixed(2)}s)
                 </span>
-                {telemetry.objectiveValue !== null && (
-                  <span>
-                    <strong>Objective / Bound:</strong> {telemetry.objectiveValue} /{' '}
-                    {telemetry.bestObjectiveBound ?? '—'}
-                  </span>
-                )}
               </div>
             </details>
           )}
@@ -446,7 +442,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                 <span>How Scheduling Preferences Performed (S1–S6)</span>
               </span>
             }
-            subtitle="Active preferences (S1–S6) directly guide optimization and quality scoring; Inactive preferences contribute zero."
+            subtitle="Active preferences (S1–S6) guide schedule optimization; Inactive preferences are paused."
             accentBorder="gold"
           >
             <div style={{ overflowX: 'auto' }}>
@@ -457,7 +453,6 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                     <th>Preference</th>
                     <th>State</th>
                     <th>Occurrences</th>
-                    <th>Impact Score</th>
                     <th>Explanation &amp; Methodology</th>
                   </tr>
                 </thead>
@@ -466,6 +461,7 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                     const fmt = formatObjectiveStatusLabel(obj.implementationStatus, obj.status);
                     const isUnimpl = obj.implementationStatus === 'NOT_IMPLEMENTED';
                     const softCopy = getSoftRuleCopy(obj.id, obj.name, obj.details);
+                    const cleanDetails = (obj.details || '').replace(/\s*\(Penalty:\s*[\d,]+\)\s*$/i, '');
                     const stateBadgeLabel = isUnimpl
                       ? 'Not Evaluated'
                       : obj.status === 'DISABLED'
@@ -485,9 +481,8 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                           </Badge>
                         </td>
                         <td>{isUnimpl ? '—' : obj.status === 'DISABLED' ? '0' : obj.violationCount}</td>
-                        <td>{isUnimpl ? '— (0)' : obj.penaltyScore}</td>
                         <td style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                          <div>{obj.details}</div>
+                          <div>{cleanDetails}</div>
                           {obj.definitionNote && (
                             <div style={{ marginTop: '0.15rem', color: 'var(--color-gold)' }}>{obj.definitionNote}</div>
                           )}
@@ -603,10 +598,8 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
               </div>
               <div className="insights-kpi-sub">
                 {activeClassItem.sameDayRepeatedSubjectInstances === 0
-                  ? 'Subjects are spread cleanly across days (S1/S2 penalty: 0)'
-                  : `Subjects scheduled multiple times/day • Preference penalty: ${
-                      activeClassItem.s1PenaltyUnits + activeClassItem.s2PenaltyUnits
-                    }`}
+                  ? 'Subjects are spread cleanly across days'
+                  : 'Subjects scheduled multiple times on the same day'}
               </div>
             </div>
           </div>
@@ -784,7 +777,6 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                     <th>Waiting Gaps</th>
                     <th>Start/End Free</th>
                     <th>Max Consec</th>
-                    <th>Balance Penalty (S4)</th>
                     <th>Action</th>
                   </tr>
                 </thead>
@@ -826,7 +818,6 @@ export const SchedulingInsightsPanel: React.FC<SchedulingInsightsPanelProps> = (
                         </td>
                         <td>{t.edgeFreePeriods}</td>
                         <td>{t.maxConsecutivePeriodsObserved}</td>
-                        <td>{t.s4Penalty}</td>
                         <td>
                           <Button
                             variant="outline"

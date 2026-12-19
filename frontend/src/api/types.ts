@@ -227,7 +227,6 @@ export interface ScheduleSummaryResponse {
   solveTimeSeconds?: number;
   outcomeClassification?: string | null;
   telemetry?: SolverTelemetry | null;
-  qualityIndex?: number;
   allHardConstraintsPassed?: boolean;
   totalHardViolations?: number;
   totalSoftPenalty?: number;
@@ -325,7 +324,13 @@ export interface ViolationDetailItem {
   reason: string;
   penaltyScore: number;
   affectedClassIds?: string[];
+  affectedClassLabels?: string[];
   affectedTeacherCodes?: string[];
+  affectedSubjects?: string[];
+  affectedDays?: string[];
+  affectedPeriods?: number[];
+  primaryClassGroup?: string;
+  primarySubjectGroup?: string;
   affectedSlots?: ViolationSlotTarget[];
 }
 
@@ -333,13 +338,13 @@ export interface ScheduleValidationResult {
   allHardConstraintsPassed: boolean;
   totalHardViolations: number;
   totalSoftPenalty: number;
-  overallQualityIndex: number;
   checks: ConstraintCheckItem[];
   violations: ViolationDetailItem[];
 }
 
 export interface ScheduleValidationResponse {
   status: 'SUCCESS' | 'ERROR';
+  revision?: number;
   validation: ScheduleValidationResult;
   error?: string;
 }
@@ -383,6 +388,12 @@ export interface BellScheduleSetup {
   dailyRecessEnabled?: Record<string, boolean>;
   dailyRecessAfterPeriod?: Record<string, number>;
   dailyRecessDurations?: Record<string, number>;
+  syncWeekdayLectures?: boolean;
+  syncWeekdayRecess?: boolean;
+  syncSaturdayLectures?: boolean;
+  syncSaturdayRecess?: boolean;
+  saturdayLecturesSourceDay?: string | null;
+  saturdayRecessSourceDay?: string | null;
   saturdayEnabled: boolean;
   schoolStartTime?: string;
   saturdayStartTime?: string;
@@ -550,9 +561,6 @@ export interface EditPreview {
   proposedTargetAssignment: EditAssignmentSummary;
   affectedEntries: EditAffectedEntry[];
   affectedTeachers: EditTeacherImpact[];
-  qualityBefore: number;
-  qualityAfter: number;
-  qualityDelta: number;
   softPenaltyBefore: number;
   softPenaltyAfter: number;
   softPenaltyDelta: number;
@@ -571,7 +579,6 @@ export interface ScheduleEditValidateResponse {
   hardViolations: number;
   errors: string[];
   warnings: string[];
-  qualityScore: number;
   preview?: EditPreview;
 }
 
@@ -580,7 +587,6 @@ export interface ScheduleEditApplyResponse {
   message?: string;
   error?: string;
   violations?: string[];
-  qualityScore?: number;
   revision?: number;
   exportsSynced?: boolean;
   exportsPending?: boolean;
@@ -607,8 +613,6 @@ export interface DestinationEvaluation {
   softPenaltyBefore: number;
   softPenaltyAfter: number;
   softPenaltyDelta: number;
-  qualityScore: number;
-  qualityDelta: number;
   currentAssignment: EditAssignmentSummary;
   errors: string[];
   warnings: string[];
@@ -645,9 +649,6 @@ export interface ReplacementSuggestion {
   softPenaltyBefore: number;
   softPenaltyAfter: number;
   softPenaltyDelta: number;
-  qualityBefore: number;
-  qualityAfter: number;
-  qualityDelta: number;
   warnings: string[];
   newWarnings: string[];
   resolvedWarnings: string[];
@@ -867,7 +868,6 @@ export interface SchoolOverviewMetrics {
   allHardConstraintsPassed: boolean;
   totalHardViolations: number;
   totalSoftPenalty: number;
-  qualityIndex: number;
   outcomeClassification: string | null;
   totalClasses: number;
   totalTeachers: number;
@@ -985,7 +985,6 @@ export interface HistoryActionResponse {
   message?: string;
   appliedSummary?: string;
   revision?: number;
-  qualityScore?: number;
   exportsSynced?: boolean;
   exportsPending?: boolean;
   history?: ScheduleHistoryStatus;
@@ -1068,9 +1067,6 @@ export interface RepairObjectiveMetrics {
   softPenaltyBefore: number;
   softPenaltyAfter: number;
   softPenaltyDelta: number;
-  qualityBefore: number;
-  qualityAfter: number;
-  qualityDelta: number;
   s1Delta: number;
   s2Delta: number;
   s3Delta?: number;
@@ -1145,7 +1141,6 @@ export interface RepairApplyResponse {
   message?: string;
   error?: string;
   revision?: number;
-  qualityScore?: number;
   exportsSynced?: boolean;
   exportsPending?: boolean;
   strategyUsed?: RepairStrategy | string;

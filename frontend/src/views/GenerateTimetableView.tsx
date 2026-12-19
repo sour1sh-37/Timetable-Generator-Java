@@ -181,6 +181,10 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
   const lastRunCancelled = solverStatus?.status === 'CANCELLED';
   const hasSchedule = Boolean(scheduleSummary?.available);
   const isCompleted = solverStatus?.status === 'COMPLETED' || hasSchedule;
+  const infringementCount =
+    typeof scheduleSummary?.totalHardViolations === 'number'
+      ? scheduleSummary.totalHardViolations
+      : null;
 
   // Determine current active workflow step (1: Audit, 2: Issues, 3: Solving, 4: Results)
   const currentStep = isSolving ? 3 : lastRunFailed || errors.length > 0 ? 2 : isCompleted ? 4 : 1;
@@ -765,13 +769,17 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                     Academic Timetable Successfully Generated!
                   </strong>
                   {(scheduleSummary?.outcomeClassification || diagnostics?.outcomeClassification) && (
-                    <Badge variant="jade" size="sm">
-                      Conflict-Free &amp; Ready
+                    <Badge variant={infringementCount === 0 || infringementCount === null ? 'jade' : 'crimson'} size="sm">
+                      {infringementCount !== null && infringementCount > 0
+                        ? `${infringementCount} Infringement${infringementCount === 1 ? '' : 's'} Found`
+                        : 'Conflict-Free & Ready'}
                     </Badge>
                   )}
                 </div>
                 <p style={{ margin: '0.15rem 0 0', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
-                  Your complete school timetable is ready with zero scheduling conflicts. Open Timetable Studio to inspect, adjust, or export.
+                  {infringementCount !== null && infringementCount > 0
+                    ? `Validator detected ${infringementCount} hard constraint infringement(s). Open Timetable Studio to inspect violation details.`
+                    : 'Your complete school timetable is ready with zero infringements. Open Timetable Studio to inspect, adjust, or export.'}
                 </p>
               </div>
             </div>
@@ -825,27 +833,26 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             </div>
 
             <div className="results-kpi-card">
-              <span className="results-kpi-card__label">Scheduling Conflicts</span>
+              <span className="results-kpi-card__label">Infringements</span>
               <div
                 className="results-kpi-card__val"
-                style={{ color: (scheduleSummary?.totalHardViolations ?? 0) === 0 ? 'var(--color-jade)' : 'var(--color-terracotta)' }}
+                style={{
+                  color:
+                    infringementCount === null
+                      ? 'var(--color-text-primary)'
+                      : infringementCount === 0
+                      ? 'var(--color-jade)'
+                      : 'var(--color-terracotta)',
+                }}
               >
-                {scheduleSummary?.totalHardViolations ?? 0}
+                {infringementCount ?? '—'}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                {(scheduleSummary?.totalHardViolations ?? 0) === 0
+                {infringementCount === null
+                  ? 'Checking mandatory school rules (H1–H10)'
+                  : infringementCount === 0
                   ? 'All mandatory school rules (H1–H10) passed'
-                  : 'Inspect conflicts in Timetable Studio'}
-              </span>
-            </div>
-
-            <div className="results-kpi-card">
-              <span className="results-kpi-card__label">Timetable Balance Score</span>
-              <div className="results-kpi-card__val" style={{ color: 'var(--color-gold)' }}>
-                {typeof scheduleSummary?.qualityIndex === 'number' ? `${scheduleSummary.qualityIndex.toFixed(1)} / 100` : '—'}
-              </div>
-              <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
-                Preference impact: {scheduleSummary?.totalSoftPenalty ?? 0} penalty units (S1–S6)
+                  : 'Inspect violation details in Timetable Studio'}
               </span>
             </div>
 
@@ -887,17 +894,6 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
                     <span>Conflicts / Branches (P2)</span>
                     <strong>{tel.phase2Conflicts} / {tel.phase2Branches}</strong>
                   </div>
-                  {tel.objectiveValue !== null && tel.objectiveValue !== undefined && (
-                    <div className="solver-telemetry-metric">
-                      <span>Objective / Best Bound</span>
-                      <strong>
-                        {tel.objectiveValue.toFixed(0)}
-                        {tel.bestObjectiveBound !== null && tel.bestObjectiveBound !== undefined
-                          ? ` (Bound: ${tel.bestObjectiveBound.toFixed(0)}${tel.optimalityGapPercent !== null && tel.optimalityGapPercent !== undefined ? `, Gap: ${tel.optimalityGapPercent.toFixed(1)}%` : ''})`
-                          : ''}
-                      </strong>
-                    </div>
-                  )}
                 </div>
               </details>
             );

@@ -36,6 +36,21 @@ import { computeDayBellTimeline } from '../utils/studioUtils';
 import { DEFAULT_CONSTRAINTS } from '../utils/constraintDefaults';
 import { getHardRuleCopy, getSoftRuleCopy } from '../utils/plainLanguage';
 import {
+  WEEKDAYS,
+  getDayRecessDuration,
+  getDayRecessPosition,
+  getSyncFlags,
+  isDayRecessEnabled,
+  isWeekdayName,
+  resolveSaturdayLectureSource,
+  resolveSaturdayRecessSource,
+  updateDailyPeriodsWithSync,
+  updateRecessDurationWithSync,
+  updateRecessEnabledWithSync,
+  updateRecessPositionWithSync,
+  validateBellScheduleSync,
+} from '../utils/scheduleSync';
+import {
   applySoftWeightUpdate,
   countActiveSoftObjectives,
   isImplementedSoftObjective,
@@ -249,50 +264,69 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       return;
     }
 
-    for (const d of activeDays) {
-      const isEnabled = model.bellSchedule.dailyRecessEnabled
-        ? model.bellSchedule.dailyRecessEnabled[d] !== false
-        : (d !== 'SATURDAY');
-      if (isEnabled) {
-        const dPeriods = model.bellSchedule.dailyPeriods[d] || 0;
-        const rawRec = model.bellSchedule.dailyRecessAfterPeriod?.[d];
-        const dRec = (rawRec && rawRec > 0) ? rawRec : (model.bellSchedule.recessAfterPeriod ?? 4);
-        if (dPeriods <= 1) {
-          setFeedbackMsg({
-            text: `Invalid Recess Placement for ${d}: Day has only ${dPeriods} period, so recess cannot be scheduled. Please disable recess for ${d}.`,
-            type: 'error',
-          });
-          return;
-        }
-        if (dRec < 1 || dRec >= dPeriods) {
-          setFeedbackMsg({
-            text: `Invalid Recess Placement for ${d} (after Period ${dRec}): Recess on ${d} must be placed between Period 1 and ${dPeriods - 1}. Alternatively, disable recess for ${d}.`,
-            type: 'error',
-          });
-          return;
-        }
-      }
+    const bell = model.bellSchedule;
+    const flags = getSyncFlags(bell);
+    const syncErr = validateBellScheduleSync(bell);
+    if (syncErr) {
+      setFeedbackMsg({
+        text: syncErr,
+        type: 'error',
+      });
+      return;
     }
+
+    const activeWeekdays = activeDays.filter((d) => isWeekdayName(d));
+    const wdRefDay = activeWeekdays[0] ?? 'MONDAY';
+    const wdEnabled = activeWeekdays.length > 0 ? isDayRecessEnabled(bell, wdRefDay) : false;
+    const wdRefPos = getDayRecessPosition(bell, wdRefDay);
+    const wdRefDur = getDayRecessDuration(bell, wdRefDay);
 
     setIsSaving(true);
     setFeedbackMsg(null);
     try {
       await flushConstraintSync();
-      const maxDaily = Math.max(...activeDays.map((d) => model.bellSchedule.dailyPeriods[d] || 8));
-      const cleanDailyRecessAfterPeriod: Record<string, number> = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-      for (const d of activeDays) {
-        const cur = cleanDailyRecessAfterPeriod[d];
-        const dPeriods = model.bellSchedule.dailyPeriods[d] || 8;
-        if (!cur || cur < 1) {
-          cleanDailyRecessAfterPeriod[d] = Math.max(1, Math.min(model.bellSchedule.recessAfterPeriod || 4, dPeriods > 1 ? dPeriods - 1 : 1));
+      const maxDaily = Math.max(...activeDays.map((d) => bell.dailyPeriods[d] ?? 8));
+      const cleanDailyRecessAfterPeriod: Record<string, number> = { ...(bell.dailyRecessAfterPeriod || {}) };
+      const cleanDailyRecessEnabled: Record<string, boolean> = { ...(bell.dailyRecessEnabled || {}) };
+      const cleanDailyRecessDurations: Record<string, number> = { ...(bell.dailyRecessDurations || {}) };
+      const minWdPeriods = activeWeekdays.length > 0
+        ? Math.min(...activeWeekdays.map((d) => bell.dailyPeriods[d] ?? 8))
+        : maxDaily;
+      const cleanGlobalRecess = flags.syncWeekdayRecess && activeWeekdays.length > 0 && wdEnabled
+        ? Math.max(1, Math.min(wdRefPos, Math.max(1, minWdPeriods - 1)))
+        : Math.max(1, Math.min(bell.recessAfterPeriod || wdRefPos || 4, 11));
+      if (flags.syncWeekdayRecess && activeWeekdays.length > 0) {
+        for (const wd of WEEKDAYS) {
+          cleanDailyRecessEnabled[wd] = wdEnabled;
+          cleanDailyRecessAfterPeriod[wd] = cleanGlobalRecess;
+          cleanDailyRecessDurations[wd] = wdRefDur;
+        }
+      }
+      if (activeDays.includes('SATURDAY')) {
+        const satPeriods = bell.dailyPeriods.SATURDAY ?? 0;
+        const satEnabled = satPeriods > 1 && isDayRecessEnabled(bell, 'SATURDAY');
+        cleanDailyRecessEnabled.SATURDAY = satEnabled;
+        cleanDailyRecessDurations.SATURDAY = getDayRecessDuration(bell, 'SATURDAY');
+        const curSat = cleanDailyRecessAfterPeriod.SATURDAY;
+        if (!flags.syncSaturdayRecess && !satEnabled && satPeriods > 1 && (!curSat || curSat < 1 || curSat >= satPeriods)) {
+          cleanDailyRecessAfterPeriod.SATURDAY = Math.max(1, satPeriods - 1);
         }
       }
       const modelToSave: SetupModelDto = {
         ...model,
         bellSchedule: {
-          ...model.bellSchedule,
+          ...bell,
+          recessAfterPeriod: cleanGlobalRecess,
+          dailyRecessEnabled: cleanDailyRecessEnabled,
           dailyRecessAfterPeriod: cleanDailyRecessAfterPeriod,
+          dailyRecessDurations: cleanDailyRecessDurations,
           periodsPerDay: maxDaily,
+          syncWeekdayLectures: flags.syncWeekdayLectures,
+          syncWeekdayRecess: flags.syncWeekdayRecess,
+          syncSaturdayLectures: flags.syncSaturdayLectures,
+          syncSaturdayRecess: flags.syncSaturdayRecess,
+          saturdayLecturesSourceDay: flags.syncSaturdayLectures ? resolveSaturdayLectureSource(bell) : null,
+          saturdayRecessSourceDay: flags.syncSaturdayRecess ? resolveSaturdayRecessSource(bell) : null,
         },
       };
       const res = await client.updateSetupModel(modelToSave);
@@ -1022,45 +1056,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
 
   const handleDailyPeriodChange = (day: string, count: number) => {
     if (!model) return;
-    const clampedCount = Math.max(0, Math.min(12, count));
-    const nextDaily = {
-      ...model.bellSchedule.dailyPeriods,
-      [day]: clampedCount,
-    };
-    const activeDays = model.bellSchedule.days;
-    const positivePeriods = activeDays
-      .map((d) => (d === day ? clampedCount : (nextDaily[d] ?? 8)))
-      .filter((p) => p > 0);
+    const nextBell = updateDailyPeriodsWithSync(model.bellSchedule, day, count);
+    const activeDays = nextBell.days;
+    const positivePeriods = activeDays.map((d) => nextBell.dailyPeriods[d] ?? 8).filter((p) => p > 0);
     const maxPeriod = positivePeriods.length > 0 ? Math.max(...positivePeriods) : 8;
-    const minPeriod = positivePeriods.length > 0 ? Math.min(...positivePeriods) : 8;
-
-    let currentRec = model.bellSchedule.recessAfterPeriod;
-    if (currentRec >= minPeriod && minPeriod > 1) {
-      currentRec = minPeriod - 1;
-    }
-
-    const nextRecessAfter = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-    const curDayRec = nextRecessAfter[day] || currentRec;
-    if (clampedCount > 1 && curDayRec >= clampedCount) {
-      nextRecessAfter[day] = clampedCount - 1;
-    } else if (clampedCount <= 1) {
-      nextRecessAfter[day] = 1;
-    }
-
-    const nextRecessEnabled = { ...(model.bellSchedule.dailyRecessEnabled || {}) };
-    if (clampedCount <= 1) {
-      nextRecessEnabled[day] = false;
-    }
-
     setModel({
       ...model,
       bellSchedule: {
-        ...model.bellSchedule,
-        dailyPeriods: nextDaily,
-        dailyRecessAfterPeriod: nextRecessAfter,
-        dailyRecessEnabled: nextRecessEnabled,
+        ...nextBell,
         periodsPerDay: maxPeriod,
-        recessAfterPeriod: currentRec,
       },
     });
     setIsDirty(true);
@@ -2333,21 +2337,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                               <input
                                 type="checkbox"
                                 checked={isRecessOn && dayPeriods > 1}
-                                disabled={dayPeriods <= 1}
+                                disabled={dayPeriods <= 1 || (day === 'SATURDAY' && getSyncFlags(model.bellSchedule).syncSaturdayRecess)}
                                 onChange={(e) => {
-                                  const nextEnabled = { ...(model.bellSchedule.dailyRecessEnabled || {}) };
-                                  nextEnabled[day] = e.target.checked;
-                                  const nextRecAfter = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-                                  if (!nextRecAfter[day] || nextRecAfter[day] < 1 || (dayPeriods > 1 && nextRecAfter[day] >= dayPeriods)) {
-                                    nextRecAfter[day] = Math.max(1, Math.min(model.bellSchedule.recessAfterPeriod || 4, dayPeriods > 1 ? dayPeriods - 1 : 1));
-                                  }
+                                  const checked = e.target.checked;
                                   setModel({
                                     ...model,
-                                    bellSchedule: {
-                                      ...model.bellSchedule,
-                                      dailyRecessEnabled: nextEnabled,
-                                      dailyRecessAfterPeriod: nextRecAfter,
-                                    },
+                                    bellSchedule: updateRecessEnabledWithSync(model.bellSchedule, day, checked),
                                   });
                                   setIsDirty(true);
                                 }}
@@ -2359,18 +2354,13 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                           </td>
                           <td>
                             <select
-                              disabled={!isRecessOn || dayPeriods <= 1}
+                              disabled={!isRecessOn || dayPeriods <= 1 || (day === 'SATURDAY' && getSyncFlags(model.bellSchedule).syncSaturdayRecess)}
                               value={recPos}
                               onChange={(e) => {
                                 const pos = parseInt(e.target.value, 10);
-                                const nextMap = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-                                nextMap[day] = pos;
                                 setModel({
                                   ...model,
-                                  bellSchedule: {
-                                    ...model.bellSchedule,
-                                    dailyRecessAfterPeriod: nextMap,
-                                  },
+                                  bellSchedule: updateRecessPositionWithSync(model.bellSchedule, day, pos),
                                 });
                                 setIsDirty(true);
                               }}
@@ -2388,20 +2378,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                               <input
                                 type="number"
-                                min={10}
-                                max={60}
-                                disabled={!isRecessOn}
+                                min={5}
+                                max={90}
+                                disabled={!isRecessOn || (day === 'SATURDAY' && getSyncFlags(model.bellSchedule).syncSaturdayRecess)}
                                 value={recDur}
                                 onChange={(e) => {
                                   const d = parseInt(e.target.value, 10) || 20;
-                                  const nextMap = { ...(model.bellSchedule.dailyRecessDurations || {}) };
-                                  nextMap[day] = d;
                                   setModel({
                                     ...model,
-                                    bellSchedule: {
-                                      ...model.bellSchedule,
-                                      dailyRecessDurations: nextMap,
-                                    },
+                                    bellSchedule: updateRecessDurationWithSync(model.bellSchedule, day, d),
                                   });
                                   setIsDirty(true);
                                 }}
@@ -3004,7 +2989,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   Scheduling Preferences (S1–S6)
                 </h3>
                 <p>
-                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Active preferences (S1–S6) directly guide scheduling and quality scoring.
+                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Active preferences (S1–S6) directly guide scheduling.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>

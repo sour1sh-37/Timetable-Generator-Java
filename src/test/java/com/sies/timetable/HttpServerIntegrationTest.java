@@ -66,7 +66,7 @@ public class HttpServerIntegrationTest {
 
         JsonNode json = mapper.readTree(response.body());
         assertEquals("UP", json.get("status").asText());
-        assertEquals("1.4.0", json.get("apiVersion").asText());
+        assertEquals("1.4.2", json.get("apiVersion").asText());
         assertEquals("Google OR-Tools CP-SAT", json.get("solver").get("engine").asText());
         assertTrue(json.get("jvm").get("pid").asLong() > 0);
     }

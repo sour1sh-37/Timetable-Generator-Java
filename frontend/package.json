@@ -1,8 +1,8 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "1.4.0",
-  "author": "Sourish Kumar Rai",
+  "version": "1.4.2",
+  "author": "Sourish Kumar Rai, Jaivik Vyas, Krishna Vyavhare",
   "type": "module",
   "scripts": {
     "dev": "vite",
