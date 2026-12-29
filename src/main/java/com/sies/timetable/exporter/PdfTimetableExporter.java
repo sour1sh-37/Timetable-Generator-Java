@@ -282,6 +282,30 @@ public class PdfTimetableExporter {
             allocIdx++;
         }
 
+        // Include standard-wide synchronized activities for this class in summary totals
+        for (SynchronizedActivity act : config.getActiveMandatoryActivities()) {
+            if (!act.involvesClass(sc)) continue;
+            Color sRowBg = (allocIdx % 2 == 0) ? Color.WHITE : ALT_ROW;
+            totalWeeklyPeriods += act.getTotalPeriodsPerDivision();
+            String instCode = act.resolveInstructorCodeForClass(sc);
+            String tName = instCode != null
+                    ? recResult.teachers().stream().filter(t -> t.getCode().equalsIgnoreCase(instCode)).map(Teacher::getFullName).findFirst().orElse(instCode)
+                    : "Shared / Coordinated";
+            PdfPCell cSub = new PdfPCell(new Phrase(act.getName() + " [SYNC]", summaryTextFont));
+            cSub.setBackgroundColor(sRowBg); cSub.setPadding(3); cSub.setBorderColor(BORDER_COLOR);
+            summaryTable.addCell(cSub);
+            PdfPCell cTName = new PdfPCell(new Phrase(tName, summaryTextFont));
+            cTName.setBackgroundColor(sRowBg); cTName.setPadding(3); cTName.setBorderColor(BORDER_COLOR);
+            summaryTable.addCell(cTName);
+            PdfPCell cTCode = new PdfPCell(new Phrase(instCode != null ? instCode : "SYNC", summaryTextFont));
+            cTCode.setBackgroundColor(sRowBg); cTCode.setPadding(3); cTCode.setHorizontalAlignment(Element.ALIGN_CENTER); cTCode.setBorderColor(BORDER_COLOR);
+            summaryTable.addCell(cTCode);
+            PdfPCell cPer = new PdfPCell(new Phrase(String.valueOf(act.getTotalPeriodsPerDivision()), summaryTextFont));
+            cPer.setBackgroundColor(sRowBg); cPer.setPadding(3); cPer.setHorizontalAlignment(Element.ALIGN_CENTER); cPer.setBorderColor(BORDER_COLOR);
+            summaryTable.addCell(cPer);
+            allocIdx++;
+        }
+
         // Total row
         PdfPCell cTotLabel = new PdfPCell(new Phrase("Total Scheduled Lectures", summaryHeaderFont));
         cTotLabel.setColspan(3);
@@ -350,7 +374,10 @@ public class PdfTimetableExporter {
             pSub.setAlignment(Element.ALIGN_CENTER);
             cell.addElement(pSub);
 
-            Paragraph pTch = new Paragraph("[" + sa.teacher().getCode() + "]", fTeach);
+            String tag = sa.isSynchronizedActivity()
+                    ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC • " + sa.teacher().getCode())
+                    : sa.teacher().getCode();
+            Paragraph pTch = new Paragraph("[" + tag + "]", fTeach);
             pTch.setAlignment(Element.ALIGN_CENTER);
             cell.addElement(pTch);
         } else {

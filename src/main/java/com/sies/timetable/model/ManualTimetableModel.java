@@ -70,6 +70,7 @@ public class ManualTimetableModel {
     private String s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
     private boolean s8AvoidConsecutiveLanguages = true;
     private int s8MaxLanguagesPerDaySoft = 2;
+    private final List<SynchronizedActivity> synchronizedActivities = new ArrayList<>();
 
     public ManualTimetableModel() {
         initDefaultStructure();
@@ -117,7 +118,7 @@ public class ManualTimetableModel {
         saturdayRecessSourceDay = null;
 
         hardConstraintsEnabled.clear();
-        for (int i = 1; i <= 11; i++) hardConstraintsEnabled.put("H" + i, true);
+        for (int i = 1; i <= 13; i++) hardConstraintsEnabled.put("H" + i, true);
         softConstraintsEnabled.clear();
         for (int i = 1; i <= 9; i++) softConstraintsEnabled.put("S" + i, true);
         softConstraintWeights.clear();
@@ -820,12 +821,49 @@ public class ManualTimetableModel {
         }
 
         int classesWithPeriodMismatch = 0;
+        boolean h13On = isHardConstraintEnabled("H13");
         for (SchoolClass sc : generatedClasses) {
-            int assigned = classAssignedPeriods.getOrDefault(sc, 0);
+            int syncPeriods = 0;
+            if (h13On) {
+                for (SynchronizedActivity a : synchronizedActivities) {
+                    if (a.isMandatory() && a.involvesClass(sc)) {
+                        syncPeriods += a.getTotalPeriodsPerDivision();
+                    }
+                }
+            }
+            int assigned = classAssignedPeriods.getOrDefault(sc, 0) + syncPeriods;
             if (assigned != weeklyRequired) {
                 classesWithPeriodMismatch++;
-                errors.add(String.format("Class %s: Total subject periods assigned (%d) does not equal required (%d).",
+                errors.add(String.format("Class %s: Total subject + synchronized activity periods assigned (%d) does not equal required (%d).",
                         sc.getStandardDivisionName(), assigned, weeklyRequired));
+            }
+        }
+
+        // 3b. Synchronized Activities configuration validation
+        Set<String> seenActIds = new HashSet<>();
+        for (SynchronizedActivity act : synchronizedActivities) {
+            if (!seenActIds.add(act.getId().toLowerCase())) {
+                errors.add("Duplicate synchronized activity ID: " + act.getId());
+            }
+            List<SchoolClass> parts = act.resolveParticipatingClasses(generatedClasses);
+            if (parts.isEmpty()) {
+                errors.add(String.format("Synchronized activity '%s' (Standard %d) has zero participating divisions configured.",
+                        act.getName(), act.getStandard()));
+            }
+            if (h13On && act.isMandatory()) {
+                int validStartCount = 0;
+                SchoolConfig tmpCfg = buildSchoolConfig();
+                validStartCount = act.getValidStartSlots(tmpCfg).size();
+                if (validStartCount < act.getWeeklyFrequency()) {
+                    errors.add(String.format("Synchronized activity '%s' requires %d session(s)/week of %d period(s), but only %d valid start slot(s) exist under the current bell schedule/eligibility window.",
+                            act.getName(), act.getWeeklyFrequency(), act.getSessionDurationPeriods(), validStartCount));
+                }
+            }
+            for (String code : act.getAllReferencedInstructorCodes(parts)) {
+                if (findProfessorByCode(code) == null) {
+                    errors.add(String.format("Synchronized activity '%s' references unknown instructor code '%s'.",
+                            act.getName(), code));
+                }
             }
         }
 
@@ -1005,6 +1043,7 @@ public class ManualTimetableModel {
         cfg.setS7ConsecutiveMode(s7ConsecutiveMode);
         cfg.setS8AvoidConsecutiveLanguages(s8AvoidConsecutiveLanguages);
         cfg.setS8MaxLanguagesPerDaySoft(s8MaxLanguagesPerDaySoft);
+        cfg.setSynchronizedActivities(synchronizedActivities);
 
         for (Subject s : subjects) {
             if (s.isRequiresLab()) {
@@ -1111,8 +1150,9 @@ public class ManualTimetableModel {
             Collections.sort(sortedLing);
             subjectsMap.put("linguistic", sortedLing);
 
-            // Persist structured constraints
+            // Persist structured constraints & synchronized activities
             data.put("constraints", tmpCfg.toConstraintsMap());
+            data.put("synchronized_activities", tmpCfg.toSynchronizedActivitiesList());
 
             File parent = cfgFile.getParentFile();
             if (parent != null && !parent.exists()) {
@@ -1237,6 +1277,8 @@ public class ManualTimetableModel {
             this.s7ConsecutiveMode = config.getS7ConsecutiveMode();
             this.s8AvoidConsecutiveLanguages = config.isS8AvoidConsecutiveLanguages();
             this.s8MaxLanguagesPerDaySoft = config.getS8MaxLanguagesPerDaySoft();
+            this.synchronizedActivities.clear();
+            this.synchronizedActivities.addAll(config.getSynchronizedActivities());
 
             // 3. Subjects & linguistic break classification (S6)
             this.linguisticSubjects.clear();
@@ -1300,7 +1342,7 @@ public class ManualTimetableModel {
 
     public Map<String, Boolean> getHardConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 11; i++) {
+        for (int i = 1; i <= 13; i++) {
             String id = "H" + i;
             res.put(id, isHardConstraintEnabled(id));
         }
@@ -1433,10 +1475,41 @@ public class ManualTimetableModel {
         this.s8MaxLanguagesPerDaySoft = maxPerDay;
     }
 
+    public List<SynchronizedActivity> getSynchronizedActivities() {
+        return Collections.unmodifiableList(synchronizedActivities);
+    }
+
+    public void setSynchronizedActivities(Collection<SynchronizedActivity> activities) {
+        this.synchronizedActivities.clear();
+        if (activities != null) {
+            for (SynchronizedActivity a : activities) {
+                if (a != null) this.synchronizedActivities.add(a);
+            }
+        }
+    }
+
+    public void addSynchronizedActivity(SynchronizedActivity activity) {
+        if (activity != null) {
+            this.synchronizedActivities.removeIf(a -> a.getId().equalsIgnoreCase(activity.getId()));
+            this.synchronizedActivities.add(activity);
+        }
+    }
+
+    public void removeSynchronizedActivity(String id) {
+        if (id != null) {
+            this.synchronizedActivities.removeIf(a -> a.getId().equalsIgnoreCase(id));
+        }
+    }
+
+    public void clearSynchronizedActivities() {
+        this.synchronizedActivities.clear();
+    }
+
     public void clearAll() {
         initDefaultStructure();
         subjects.clear();
         professors.clear();
+        synchronizedActivities.clear();
     }
 
     // =========================================================================

@@ -255,7 +255,7 @@ public class SolverDiagnosticsService {
             }
             case "INFEASIBLE" -> {
                 title = "No Feasible Schedule Exists Under Current Rules";
-                summaryExplanation = "OR-Tools proved the active hard constraints (H1–H11) and allocations cannot be satisfied simultaneously."
+                summaryExplanation = "OR-Tools proved the active hard constraints (H1–H13) and allocations cannot be satisfied simultaneously."
                         + (coreConstraints.isEmpty()
                         ? " Inspect the conflicting constraints and bottleneck diagnostics below."
                         : " Conflicting rules identified in core: " + String.join(", ", coreConstraints) + ".");
@@ -449,6 +449,8 @@ public class SolverDiagnosticsService {
     private static String extractRuleId(String cat) {
         if (cat.startsWith("H1_H6")) return "H1+H6";
         if (cat.startsWith("H6_H7")) return "H6/H7";
+        if (cat.startsWith("H13")) return "H13";
+        if (cat.startsWith("H12")) return "H12";
         if (cat.startsWith("H11")) return "H11";
         if (cat.startsWith("H10")) return "H10";
         if (cat.startsWith("S7")) return "S7";
@@ -477,6 +479,12 @@ public class SolverDiagnosticsService {
             case "H8_Daily_Activity_Capacity" -> "Daily Activity Period Budget (H8)";
             case "H10_PE_Computer_Partition_Capacity" -> "P.E. & Computer Partition Budget (H10)";
             case "H11_Recess_Separation_Capacity" -> "Repeated Subject Recess Separation Budget (H11)";
+            case "H12_Daily_Theory_Distribution_Capacity" -> "Daily Theory Subject Distribution Limit (H12)";
+            case "H13_Activity_No_Divisions" -> "Synchronized Activity Participating Divisions (H13)";
+            case "H13_Activity_Window_Capacity" -> "Synchronized Activity Eligible Slot Window (H13)";
+            case "H13_Activity_Unknown_Instructor" -> "Synchronized Activity Instructor Missing (H13)";
+            case "H13_Activity_Facility_Capacity" -> "Synchronized Activity Facility Capacity (H13)";
+            case "H13_Activity_Instructor_Capacity" -> "Synchronized Activity Instructor Capacity (H13)";
             case "S7_Same_Subject_Adjacency_Capacity" -> "Non-Consecutive Subject Slot Budget (S7 Hard)";
             case "DATA_QUALITY_ISSUE" -> "Unassigned Class Teacher Data Notice";
             default -> cat.replace('_', ' ');
@@ -505,6 +513,10 @@ public class SolverDiagnosticsService {
                     "Enable recess on all active days with P.E./Computer, or disable H10 in Timetable Rules.";
             case "H11_Recess_Separation_Capacity" ->
                     "Enable recess on active days, reduce the repeated subject's weekly lectures, or disable H11 in Timetable Rules.";
+            case "H12_Daily_Theory_Distribution_Capacity" ->
+                    "Reduce the subject's weekly theory lectures, add working days, or disable H12 in Mandatory School Rules.";
+            case "H13_Activity_No_Divisions", "H13_Activity_Window_Capacity", "H13_Activity_Unknown_Instructor", "H13_Activity_Facility_Capacity", "H13_Activity_Instructor_Capacity" ->
+                    "Review the activity's participating divisions, eligible days/periods, instructor code, or facility allocation in Rules -> Synchronized Activities.";
             case "S7_Same_Subject_Adjacency_Capacity" ->
                     "Switch S7 (Same-Subject Consecutive Periods) from HARD to SOFT/OFF, or reduce the subject's weekly periods.";
             case "DATA_QUALITY_ISSUE" ->
@@ -523,6 +535,8 @@ public class SolverDiagnosticsService {
             case "H8" -> "Increase H8 daily activity period cap (currently " + (config != null ? config.getH8MaxActivityPeriodsPerDay() : 2) + ") or reduce activity periods.";
             case "H10" -> "Disable H10 P.E./Computer recess partition or ensure recess is enabled on days with both subjects.";
             case "H11" -> "Enable recess on active days so repeated daily lectures can be split across recess, or disable H11 in Timetable Rules.";
+            case "H12" -> "Check weekly theory lecture counts against daily caps (1-5/week -> max 1/day, 6+/week -> max 2/day) or disable H12.";
+            case "H13" -> "Check synchronized activity eligible days/start periods, instructor/facility availability, and participating divisions.";
             case "S7" -> "Switch S7 (Same-Subject Consecutive Periods) from HARD to SOFT or OFF in Timetable Rules.";
             default -> "Review allocations and active hard rules in School Setup and Timetable Rules.";
         };

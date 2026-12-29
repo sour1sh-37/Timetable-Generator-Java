@@ -154,9 +154,9 @@ public class CpSatTimetableSolver {
 
         try {
             // =============================================================
-            // PHASE 1: Find Feasible Schedule Baseline (H1 through H10)
+            // PHASE 1: Find Feasible Schedule Baseline (H1 through H13)
             // =============================================================
-            System.out.println("  [Phase 1] Solving pure hard constraint satisfaction baseline (H1–H11)...");
+            System.out.println("  [Phase 1] Solving pure hard constraint satisfaction baseline (H1–H13)...");
             long tBuild1Start = System.currentTimeMillis();
             CpModel satModel = new CpModel();
             IntVar[][][][] xSat = new IntVar[numClasses][numDays][][];
@@ -178,7 +178,9 @@ public class CpSatTimetableSolver {
                 }
             }
 
-            HardConstraintBuilder.applyHardConstraints(satModel, xSat, recResult, config);
+            HardConstraintBuilder.HardConstraintBuildResult satBuild =
+                    HardConstraintBuilder.applyHardConstraintsWithTeacherVarsAndSync(satModel, xSat, recResult, config);
+            List<HardConstraintBuilder.SyncActivityVarEntry> satSyncEntries = satBuild.syncActivityVars();
             double build1Seconds = (System.currentTimeMillis() - tBuild1Start) / 1000.0;
             long phase1TotalVars = satModel.model().getVariablesCount();
             long phase1Constraints = satModel.model().getConstraintsCount();
@@ -304,7 +306,14 @@ public class CpSatTimetableSolver {
                 }
             }
 
-            IntVar[][][] optIsTeaching = HardConstraintBuilder.applyHardConstraintsWithTeacherVars(optModel, xOpt, recResult, config);
+            HardConstraintBuilder.HardConstraintBuildResult optBuild =
+                    HardConstraintBuilder.applyHardConstraintsWithTeacherVarsAndSync(optModel, xOpt, recResult, config);
+            IntVar[][][] optIsTeaching = optBuild.isTeaching();
+            List<HardConstraintBuilder.SyncActivityVarEntry> optSyncEntries = optBuild.syncActivityVars();
+            // Add warm-start hints for synchronized activity variables too
+            for (int i = 0; i < Math.min(satSyncEntries.size(), optSyncEntries.size()); i++) {
+                optModel.addHint(optSyncEntries.get(i).var(), satSolver.value(satSyncEntries.get(i).var()));
+            }
             LinearExpr objective = SoftConstraintBuilder.buildObjective(optModel, xOpt, optIsTeaching, recResult, config);
             optModel.minimize(objective);
             double build2Seconds = (System.currentTimeMillis() - tBuild2Start) / 1000.0;
@@ -371,6 +380,7 @@ public class CpSatTimetableSolver {
             boolean optSucceeded = (optStatus == CpSolverStatus.OPTIMAL || optStatus == CpSolverStatus.FEASIBLE);
             CpSolver activeSolver = optSucceeded ? optSolver : satSolver;
             IntVar[][][][] activeVars = optSucceeded ? xOpt : xSat;
+            List<HardConstraintBuilder.SyncActivityVarEntry> activeSyncEntries = optSucceeded ? optSyncEntries : satSyncEntries;
             CpSolverStatus finalStatus = optSucceeded ? optStatus : satStatus;
 
             // Extract Schedule from Best Solution
@@ -398,6 +408,33 @@ public class CpSatTimetableSolver {
                                 ));
                                 break;
                             }
+                        }
+                    }
+                }
+            }
+
+            // Extract Standard-Wide Synchronized Activity Assignments (H13)
+            for (HardConstraintBuilder.SyncActivityVarEntry se : activeSyncEntries) {
+                if (activeSolver.value(se.var()) == 1) {
+                    SynchronizedActivity act = se.activity();
+                    Day day = config.getDays().get(se.dayIdx());
+                    Subject syncSubj = act.toSubject();
+                    Teacher fallbackSynthetic = act.createSyntheticTeacher();
+                    for (SchoolClass sc : se.participatingClasses()) {
+                        String instCode = act.resolveInstructorCodeForClass(sc);
+                        Teacher resolvedTeacher = (instCode != null && recResult.teacherMap().containsKey(instCode.toUpperCase()))
+                                ? recResult.teacherMap().get(instCode.toUpperCase())
+                                : fallbackSynthetic;
+                        for (int off = 0; off < act.getSessionDurationPeriods(); off++) {
+                            Period period = config.getPeriods().get(se.startPeriod1Based() + off);
+                            assignments.add(new ScheduleAssignment(
+                                    sc,
+                                    new TimeSlot(day, period),
+                                    resolvedTeacher,
+                                    syncSubj,
+                                    null,
+                                    act.getId()
+                            ));
                         }
                     }
                 }
@@ -900,6 +937,37 @@ public class CpSatTimetableSolver {
                                     sc.getDisplayName(), "CLASS"
                             ));
                         }
+                    }
+                }
+            }
+
+            // H12 per class exact daily theory subject distribution (1-5/wk -> max 1/day, 6+/wk -> max 2/day)
+            if (config.isHardConstraintEnabled("H12")) {
+                for (int c = 0; c < numClasses; c++) {
+                    SchoolClass sc = recResult.classes().get(c);
+                    List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                    Map<String, List<Integer>> theoryMap = HardConstraintBuilder.groupRegularTheorySubjectAllocs(allocs, config);
+                    if (!theoryMap.isEmpty()) {
+                        BoolVar lit = diagModel.newBoolVar("assume_H12_" + sc.getCanonicalName());
+                        for (List<Integer> subjIndices : theoryMap.values()) {
+                            int weeklyK = 0;
+                            for (int aIdx : subjIndices) weeklyK += allocs.get(aIdx).getPeriodCount();
+                            if (weeklyK <= 0) continue;
+                            int maxPerDay = (weeklyK <= 5) ? 1 : 2;
+                            for (int d = 0; d < numDays; d++) {
+                                int pDay = config.getDailyPeriods(config.getDays().get(d));
+                                LinearExprBuilder daySum = LinearExpr.newBuilder();
+                                for (int p = 0; p < pDay; p++) {
+                                    for (int aIdx : subjIndices) daySum.add(x[c][d][p][aIdx]);
+                                }
+                                diagModel.addLessOrEqual(daySum.build(), maxPerDay).onlyEnforceIf(lit);
+                            }
+                        }
+                        diagModel.addAssumption(lit);
+                        assumptionMap.put(lit.getIndex(), new AssumptionDiagnosticEntry(
+                                lit.getIndex(), "H12", "Exact Daily Theory Subject Distribution",
+                                sc.getDisplayName(), "CLASS"
+                        ));
                     }
                 }
             }

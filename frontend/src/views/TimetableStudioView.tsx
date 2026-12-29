@@ -1944,7 +1944,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 <span>School Scheduling Rules Verification</span>
               </span>
             }
-            subtitle="Independent post-solve verification across all mandatory rules (H1–H11) and scheduling preferences (S1–S9)"
+            subtitle="Independent post-solve verification across all mandatory rules (H1–H13) and scheduling preferences (S1–S9)"
             headerRight={
               <Badge
                 variant={infringementCount !== null && infringementCount > 0 ? 'crimson' : 'jade'}

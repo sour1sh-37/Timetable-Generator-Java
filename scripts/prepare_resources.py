@@ -49,7 +49,7 @@ def main():
     print("   [OK] Private JRE generated successfully.")
     
     print("2. Staging backend JAR and libraries...")
-    preferred_jar = os.path.join(root, "target", "timetable-generator-1.4.3.jar")
+    preferred_jar = os.path.join(root, "target", "timetable-generator-1.4.4.jar")
     if os.path.isfile(preferred_jar):
         jar_src = preferred_jar
     else:

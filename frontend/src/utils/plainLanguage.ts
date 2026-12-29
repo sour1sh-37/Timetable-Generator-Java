@@ -96,6 +96,16 @@ const HARD_RULE_PLAIN_COPY: Record<string, RulePlainCopy> = {
     description:
       'When a regular (non-lab) subject occurs twice on the same day, schedules one before recess and one after recess using the configured recess break.',
   },
+  H12: {
+    title: 'Daily Limit Per Theory Subject',
+    description:
+      'Each division gets at most 1 lecture per day for any theory subject with 1–5 weekly lectures, and at most 2 per day for 6 or more weekly lectures. Practical and lab blocks are exempt.',
+  },
+  H13: {
+    title: 'Synchronized Standard-Wide Activities',
+    description:
+      'Keeps shared group activities (such as Scouts & Guides) at the exact same day, time, and duration across every participating division, with no overlapping regular classes.',
+  },
 };
 
 const SOFT_PREFERENCE_PLAIN_COPY: Record<string, RulePlainCopy> = {
@@ -487,7 +497,7 @@ export function buildRepairAdminViewModel(preview: RepairPreviewResponse): Repai
 
   const stillValid = Boolean(preview.canApply && preview.independentValidationPassed && remainingCount === 0);
   const validityLabel = stillValid
-    ? 'Yes — All mandatory school rules (H1–H11) pass with 0 conflicts'
+    ? 'Yes — All mandatory school rules (H1–H13) pass with 0 conflicts'
     : preview.canApply && preview.independentValidationPassed
     ? `Valid adjustment available, though ${remainingCount} pre-existing conflict(s) remain`
     : 'No — A valid, rule-compliant timetable could not be produced';

@@ -86,17 +86,20 @@ public class InputValidator {
             }
         }
 
-        // 1. Dynamic validation: Each class must have required periods and Available >= Required
+        // 1. Dynamic validation: Each class must have required periods (regular + mandatory sync activities) and Available >= Required
+        int totalSyncSchoolPeriods = 0;
         for (SchoolClass sc : recResult.classes()) {
+            int syncPeriods = config.getTotalSynchronizedPeriodsForClass(sc);
+            totalSyncSchoolPeriods += syncPeriods;
             int classPeriodSum = recResult.allocations().stream()
                     .filter(a -> sc.equals(a.getSchoolClass()))
                     .mapToInt(TeachingAllocation::getPeriodCount)
-                    .sum();
+                    .sum() + syncPeriods;
 
             if (classPeriodSum == weeklyRequired && totalWeeklySlots >= weeklyRequired) {
                 String note = (totalWeeklySlots > weeklyRequired) ?
-                        String.format("Class requirement (%d) satisfied (%d available, %d spare slots).", weeklyRequired, totalWeeklySlots, totalWeeklySlots - weeklyRequired) :
-                        String.format("Class requirement exactly matches weekly slot capacity (%d slots).", totalWeeklySlots);
+                        String.format("Class requirement (%d incl. %d sync activity periods) satisfied (%d available, %d spare slots).", weeklyRequired, syncPeriods, totalWeeklySlots, totalWeeklySlots - weeklyRequired) :
+                        String.format("Class requirement (%d incl. %d sync activity periods) exactly matches weekly slot capacity (%d slots).", weeklyRequired, syncPeriods, totalWeeklySlots);
                 checks.add(new ValidationCheckResult(
                         "H3_Class_Capacity_Check",
                         sc.getDisplayName(),
@@ -124,14 +127,14 @@ public class InputValidator {
                         "FAIL",
                         weeklyRequired + " Periods",
                         classPeriodSum + " Periods",
-                        String.format("Class requirement (%d) does not equal configured required periods (%d).", classPeriodSum, weeklyRequired)
+                        String.format("Class requirement (%d incl. %d sync activity periods) does not equal configured required periods (%d).", classPeriodSum, syncPeriods, weeklyRequired)
                 ));
             }
         }
 
         // 2. Dynamic validation of H9 assumption: Total periods across all classes
         int totalExpectedSchoolPeriods = recResult.classes().size() * weeklyRequired;
-        int actualTotalPeriods = recResult.allocations().stream().mapToInt(TeachingAllocation::getPeriodCount).sum();
+        int actualTotalPeriods = recResult.allocations().stream().mapToInt(TeachingAllocation::getPeriodCount).sum() + totalSyncSchoolPeriods;
 
         if (actualTotalPeriods == totalExpectedSchoolPeriods) {
             checks.add(new ValidationCheckResult(
@@ -464,6 +467,127 @@ public class InputValidator {
                                         e.getKey(), sc.getDisplayName(), e.getValue(), maxS7)
                         ));
                     }
+                }
+            }
+
+            // H12 weekly capacity per regular theory subject (1-5/wk -> max 1/day, 6+/wk -> max 2/day)
+            if (config.isHardConstraintEnabled("H12")) {
+                int activeDayCount = 0;
+                for (Day d : config.getDays()) {
+                    if (config.getDailyPeriods(d) > 0) activeDayCount++;
+                }
+                Map<String, Integer> theoryTotals = new LinkedHashMap<>();
+                for (TeachingAllocation a : cAllocs) {
+                    if (a.getSubject() == null || !config.isRegularTheorySubject(a.getSubject())) continue;
+                    String key = a.getSubject().getNormalizedName().toUpperCase().trim();
+                    theoryTotals.merge(key, a.getPeriodCount(), Integer::sum);
+                }
+                for (Map.Entry<String, Integer> e : theoryTotals.entrySet()) {
+                    int weeklyK = e.getValue();
+                    int maxPerDay = (weeklyK <= 5) ? 1 : 2;
+                    int maxWeekly = activeDayCount * maxPerDay;
+                    if (weeklyK > maxWeekly) {
+                        checks.add(new ValidationCheckResult(
+                                "H12_Daily_Theory_Distribution_Capacity",
+                                sc.getDisplayName() + " • " + e.getKey(),
+                                "Daily Theory Distribution (H12)",
+                                "FAIL",
+                                "<= " + maxWeekly + " periods/week (max " + maxPerDay + "/day across " + activeDayCount + " days)",
+                                weeklyK + " periods/week",
+                                String.format("Theory subject %s in %s has %d weekly lectures, exceeding maximum %d allowed under H12 (max %d/day across %d active days).",
+                                        e.getKey(), sc.getDisplayName(), weeklyK, maxWeekly, maxPerDay, activeDayCount)
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 7. H13 Standard-Wide Synchronized Activities Feasibility
+        if (config.isHardConstraintEnabled("H13")) {
+            Map<String, Integer> facilityDemand = new LinkedHashMap<>();
+            Map<String, Integer> instructorSyncLoad = new LinkedHashMap<>();
+            for (SynchronizedActivity act : config.getActiveMandatoryActivities()) {
+                List<SchoolClass> parts = act.resolveParticipatingClasses(recResult.classes());
+                if (parts.isEmpty()) {
+                    checks.add(new ValidationCheckResult(
+                            "H13_Activity_No_Divisions",
+                            act.getName() + " (Std " + act.getStandard() + ")",
+                            "Synchronized Activity (H13)",
+                            "FAIL",
+                            ">= 1 participating division",
+                            "0 divisions matched",
+                            String.format("Mandatory synchronized activity '%s' for Standard %d matches no configured divisions.",
+                                    act.getName(), act.getStandard())
+                    ));
+                    continue;
+                }
+                List<int[]> validStarts = act.getValidStartSlots(config);
+                if (validStarts.size() < act.getWeeklyFrequency()) {
+                    checks.add(new ValidationCheckResult(
+                            "H13_Activity_Window_Capacity",
+                            act.getName() + " (Std " + act.getStandard() + ")",
+                            "Synchronized Activity (H13)",
+                            "FAIL",
+                            ">= " + act.getWeeklyFrequency() + " valid start slot(s)",
+                            validStarts.size() + " valid start slot(s)",
+                            String.format("Mandatory synchronized activity '%s' requires %d session(s)/week of %d period(s), but only %d valid start slot(s) exist without crossing recess or leaving eligible days/periods.",
+                                    act.getName(), act.getWeeklyFrequency(), act.getSessionDurationPeriods(), validStarts.size())
+                    ));
+                }
+                for (String tCode : act.getAllReferencedInstructorCodes(parts)) {
+                    Teacher matched = recResult.teacherMap().get(tCode.toUpperCase());
+                    if (matched == null) {
+                        checks.add(new ValidationCheckResult(
+                                "H13_Activity_Unknown_Instructor",
+                                act.getName() + " • " + tCode,
+                                "Synchronized Activity (H13)",
+                                "FAIL",
+                                "Registered faculty code",
+                                tCode + " (not found)",
+                                String.format("Synchronized activity '%s' requires instructor '%s', who is not defined in the faculty roster.",
+                                        act.getName(), tCode)
+                        ));
+                    } else {
+                        instructorSyncLoad.merge(matched.getCode(), act.getTotalPeriodsPerDivision(), Integer::sum);
+                    }
+                }
+                String fac = act.getNormalizedFacility();
+                if (fac != null) {
+                    facilityDemand.merge(fac, act.getTotalPeriodsPerDivision(), Integer::sum);
+                }
+            }
+            for (Map.Entry<String, Integer> e : facilityDemand.entrySet()) {
+                if (e.getValue() > totalWeeklySlots) {
+                    checks.add(new ValidationCheckResult(
+                            "H13_Activity_Facility_Capacity",
+                            e.getKey(),
+                            "Shared Facility (H13)",
+                            "FAIL",
+                            "<= " + totalWeeklySlots + " slots/week",
+                            e.getValue() + " slots required",
+                            String.format("Facility '%s' is requested for %d synchronized activity periods/week, exceeding %d total available weekly slots.",
+                                    e.getKey(), e.getValue(), totalWeeklySlots)
+                    ));
+                }
+            }
+            for (Map.Entry<String, Integer> e : instructorSyncLoad.entrySet()) {
+                Teacher t = recResult.teacherMap().get(e.getKey());
+                if (t == null) continue;
+                int regLoad = recResult.allocations().stream()
+                        .filter(a -> t.equals(a.getTeacher()))
+                        .mapToInt(TeachingAllocation::getPeriodCount)
+                        .sum();
+                if (regLoad + e.getValue() > totalWeeklySlots) {
+                    checks.add(new ValidationCheckResult(
+                            "H13_Activity_Instructor_Capacity",
+                            t.getFullName() + " (" + t.getCode() + ")",
+                            "Activity Instructor (H13)",
+                            "FAIL",
+                            "<= " + totalWeeklySlots + " periods/week",
+                            (regLoad + e.getValue()) + " (" + regLoad + " regular + " + e.getValue() + " sync)",
+                            String.format("Instructor %s has %d regular + %d synchronized activity periods (%d total), exceeding %d weekly slots.",
+                                    t.getCode(), regLoad, e.getValue(), regLoad + e.getValue(), totalWeeklySlots)
+                    ));
                 }
             }
         }

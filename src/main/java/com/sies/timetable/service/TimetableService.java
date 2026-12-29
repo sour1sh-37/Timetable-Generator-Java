@@ -537,8 +537,12 @@ public class TimetableService {
                     if (sa != null) {
                         cells[d][col++] = new TimetableCell(
                                 sa.subject().getNormalizedName(),
-                                sa.teacher().getCode(),
-                                sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
+                                sa.isSynchronizedActivity()
+                                        ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC • " + sa.teacher().getCode())
+                                        : sa.teacher().getCode(),
+                                sa.isSynchronizedActivity()
+                                        ? sa.subject().getNormalizedName() + " [SYNCHRONIZED]" + (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "" : " (" + sa.teacher().getCode() + ")")
+                                        : sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
                                 false, false, sa.subject().getCategory()
                         );
                     } else {
@@ -619,13 +623,15 @@ public class TimetableService {
             for (int p = 1; p <= splitPeriod; p++) {
                 if (p <= dailyPeriods) {
                     Period period = config.getPeriods().get(p);
-                    ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                    if (sa != null) {
+                    List<ScheduleAssignment> tList = schedule.getTeacherAssignmentsAtSlot(teacher, new TimeSlot(day, period));
+                    if (!tList.isEmpty()) {
+                        String clsLabel = tList.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().collect(java.util.stream.Collectors.joining(", "));
+                        String subjLabel = tList.get(0).subject().getNormalizedName() + (tList.get(0).isSynchronizedActivity() ? " [SYNC]" : "");
                         cells[d][col++] = new TimetableCell(
-                                sa.schoolClass().getCanonicalName(),
-                                sa.subject().getNormalizedName(),
-                                sa.schoolClass().getCanonicalName() + " (" + sa.subject().getNormalizedName() + ")",
-                                false, false, sa.subject().getCategory()
+                                clsLabel,
+                                subjLabel,
+                                clsLabel + " (" + subjLabel + ")",
+                                false, false, tList.get(0).subject().getCategory()
                         );
                     } else {
                         cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);

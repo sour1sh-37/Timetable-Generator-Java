@@ -67,8 +67,9 @@ public class AdaptiveRepairSolverTest {
             model.setDailyRecessEnabled(d, d != Day.SATURDAY);
         }
         model.setWeeklyRequiredPeriodsPerClass(45);
-        // Pre-v1.4.3 repair fixture swaps repeated subjects into same half-session
+        // Pre-v1.4.3/v1.4.4 repair fixture swaps repeated subjects into same half-session
         model.setHardConstraintEnabled("H11", false);
+        model.setHardConstraintEnabled("H12", false);
 
         Subject math = new Subject("MATHEMATICS", SubjectCategory.CORE_ACADEMIC, false);
         Subject hindi = new Subject("HINDI", SubjectCategory.CORE_ACADEMIC, false);
@@ -248,8 +249,9 @@ public class AdaptiveRepairSolverTest {
             model.setDailyRecessEnabled(d, d != Day.SATURDAY);
         }
         model.setWeeklyRequiredPeriodsPerClass(45);
-        // Pre-v1.4.3 repair fixture swaps repeated subjects into same half-session
+        // Pre-v1.4.3/v1.4.4 repair fixture swaps repeated subjects into same half-session
         model.setHardConstraintEnabled("H11", false);
+        model.setHardConstraintEnabled("H12", false);
 
         Subject math = new Subject("MATHEMATICS", SubjectCategory.CORE_ACADEMIC, false);
         Subject hindi = new Subject("HINDI", SubjectCategory.CORE_ACADEMIC, false);
@@ -298,6 +300,7 @@ public class AdaptiveRepairSolverTest {
 
         SchoolConfig cfg = model.getStructureConfig();
         cfg.setHardConstraintEnabled("H11", false);
+        cfg.setHardConstraintEnabled("H12", false);
         cfg.setH5MaxConcurrentLabClasses(1);
         cfg.setOutputDir(tempDir.toAbsolutePath().toString());
         AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfg);

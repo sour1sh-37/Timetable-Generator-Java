@@ -17,7 +17,7 @@ import './layout.css';
 
 export type ActiveNavView = 'home' | 'school-setup' | 'timetable-rules' | 'generate' | 'timetable-studio' | 'command-center';
 export type SetupTab = 'structure' | 'subjects' | 'faculty' | 'allocations' | 'bell' | 'constraints' | 'review';
-export type RulesTab = 'bell' | 'hard' | 'soft';
+export type RulesTab = 'bell' | 'hard' | 'soft' | 'activities';
 
 export interface SidebarProps {
   activeView: ActiveNavView;
@@ -163,6 +163,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <SlidersHorizontal size={13} />
               <span>Scheduling Preferences</span>
+            </button>
+
+            <button
+              type="button"
+              className={`app-sidebar__sub-item ${activeRulesTab === 'activities' ? 'is-active' : ''}`}
+              onClick={() => onSelectView('timetable-rules', undefined, 'activities')}
+            >
+              <Users size={13} />
+              <span>Synchronized Activities</span>
             </button>
           </div>
         )}

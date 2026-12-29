@@ -49,6 +49,8 @@ constraints:
     H9: {enabled: true}
     H10: {enabled: true}
     H11: {enabled: true}
+    H12: {enabled: true}
+    H13: {enabled: true}
   soft_constraints:
     S1: {enabled: true, weight: 120}
     S2: {enabled: true, weight: 90}
@@ -59,6 +61,7 @@ constraints:
     S7: {enabled: true, weight: 70, mode: SOFT}
     S8: {enabled: true, weight: 45, avoid_consecutive_languages: true, max_languages_per_day_soft: 2}
     S9: {enabled: true, weight: 35}
+synchronized_activities: []
 paths: {standardwise_file: sample-data/sample-standardwise-allotment.xlsx, teacherwise_file: sample-data/sample-teacherwise-allotment.xlsx,
   class_teachers_file: sample-data/sample-classteacher-list.xlsx, constraints_file: sample-data/sample-constraints.csv,
   output_dir: output}

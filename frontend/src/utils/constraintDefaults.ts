@@ -83,6 +83,20 @@ export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
       mandatory: false,
       enabled: true,
     },
+    H12: {
+      id: 'H12',
+      name: 'Exact Daily Theory Subject Distribution',
+      description: 'Limits each regular theory subject per division independently: 1–5 weekly lectures allow at most 1 per day; 6 or more allow at most 2 per day. Practical/lab subjects are exempt.',
+      mandatory: false,
+      enabled: true,
+    },
+    H13: {
+      id: 'H13',
+      name: 'Standard-Wide Synchronized Activities',
+      description: 'Schedules configured group activities (e.g., Scouts & Guides) simultaneously across participating divisions on the exact same day, start period, and duration.',
+      mandatory: false,
+      enabled: true,
+    },
   },
   softConstraints: {
     S1: {

@@ -454,6 +454,22 @@ export interface ConstraintsResponse {
   constraints: ConstraintsSetupDto;
 }
 
+export interface SynchronizedActivityDto {
+  id: string;
+  name: string;
+  standard: number;
+  allDivisions: boolean;
+  participatingDivisions: string[];
+  weeklyFrequency: number;
+  sessionDurationPeriods: number;
+  eligibleDays: string[];
+  eligibleStartPeriods: number[];
+  instructorCode?: string;
+  divisionInstructorMap?: Record<string, string>;
+  facilityName?: string;
+  mandatory: boolean;
+}
+
 export interface SetupModelDto {
   startStandard: number;
   endStandard: number;
@@ -464,6 +480,7 @@ export interface SetupModelDto {
   professors: ProfessorSetupItem[];
   bellSchedule: BellScheduleSetup;
   constraints?: ConstraintsSetupDto;
+  synchronizedActivities?: SynchronizedActivityDto[];
 }
 
 export interface SetupValidationDto {

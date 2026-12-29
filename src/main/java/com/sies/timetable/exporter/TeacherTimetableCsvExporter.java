@@ -8,6 +8,7 @@ import java.io.BufferedWriter;
 import java.io.FileWriter;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.List;
 
 /**
  * Exports production teacher timetables in clean CSV grid format,
@@ -55,9 +56,11 @@ public class TeacherTimetableCsvExporter {
                         sb.append(",");
                         if (p <= dailyPeriods) {
                             Period period = config.getPeriods().get(p);
-                            ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                            if (sa != null) {
-                                sb.append(String.format("\"%s (%s)\"", sa.schoolClass().getCanonicalName(), sa.subject().getNormalizedName()));
+                            List<ScheduleAssignment> tList = schedule.getTeacherAssignmentsAtSlot(teacher, new TimeSlot(day, period));
+                            if (!tList.isEmpty()) {
+                                String clsLabel = tList.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().collect(java.util.stream.Collectors.joining(" & "));
+                                String subjLabel = tList.get(0).subject().getNormalizedName() + (tList.get(0).isSynchronizedActivity() ? " [SYNC]" : "");
+                                sb.append(String.format("\"%s (%s)\"", clsLabel, subjLabel));
                             } else {
                                 sb.append("\"FREE\"");
                             }
@@ -76,9 +79,11 @@ public class TeacherTimetableCsvExporter {
                         sb.append(",");
                         if (p <= dailyPeriods) {
                             Period period = config.getPeriods().get(p);
-                            ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                            if (sa != null) {
-                                sb.append(String.format("\"%s (%s)\"", sa.schoolClass().getCanonicalName(), sa.subject().getNormalizedName()));
+                            List<ScheduleAssignment> tList = schedule.getTeacherAssignmentsAtSlot(teacher, new TimeSlot(day, period));
+                            if (!tList.isEmpty()) {
+                                String clsLabel = tList.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().collect(java.util.stream.Collectors.joining(" & "));
+                                String subjLabel = tList.get(0).subject().getNormalizedName() + (tList.get(0).isSynchronizedActivity() ? " [SYNC]" : "");
+                                sb.append(String.format("\"%s (%s)\"", clsLabel, subjLabel));
                             } else {
                                 sb.append("\"FREE\"");
                             }

@@ -65,6 +65,8 @@ public class SchoolConfig {
     private String s7ConsecutiveMode = S7_MODE_SOFT;
     private boolean s8AvoidConsecutiveLanguages = true;
     private int s8MaxLanguagesPerDaySoft = 2;
+    // v1.4.4 reusable standard-wide synchronized activities (H13)
+    private List<SynchronizedActivity> synchronizedActivities = new ArrayList<>();
     private String standardwiseFile;
     private String teacherwiseFile;
     private String classTeachersFile;
@@ -278,8 +280,8 @@ public class SchoolConfig {
         cfg.hardConstraintsEnabled = new LinkedHashMap<>();
         cfg.softConstraintsEnabled = new LinkedHashMap<>();
 
-        // Institutional Defaults (v1.4.3 includes H11 and S7-S9)
-        for (int i = 1; i <= 11; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
+        // Institutional Defaults (v1.4.4 includes H11-H13 and S7-S9)
+        for (int i = 1; i <= 13; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
         for (int i = 1; i <= 9; i++) cfg.softConstraintsEnabled.put("S" + i, true);
         cfg.softConstraintWeights.put("S1", 100);
         cfg.softConstraintWeights.put("S2", 80);
@@ -388,6 +390,18 @@ public class SchoolConfig {
                             cfg.s7ConsecutiveMode = S7_MODE_OFF;
                         }
                     }
+                }
+            }
+        }
+
+        // Synchronized Activities (v1.4.4)
+        cfg.synchronizedActivities = new ArrayList<>();
+        Object rawSyncActs = data.get("synchronized_activities");
+        if (rawSyncActs == null) rawSyncActs = data.get("synchronizedActivities");
+        if (rawSyncActs instanceof List<?> actList) {
+            for (Object item : actList) {
+                if (item instanceof Map<?, ?> m) {
+                    cfg.synchronizedActivities.add(SynchronizedActivity.fromMap(m));
                 }
             }
         }
@@ -967,6 +981,64 @@ public class SchoolConfig {
         return isLabRequired(subject.getNormalizedName()) || isLabRequired(subject.getName());
     }
 
+    /**
+     * Identifies regular theory subjects subject to H12 exact daily distribution (1-5/wk -> max 1/day,
+     * 6+/wk -> max 2/day). Exempts practical/lab subjects and co-curricular activity subjects.
+     */
+    public boolean isRegularTheorySubject(Subject subject) {
+        if (subject == null) return false;
+        if (isPracticalOrLab(subject)) return false;
+        return subject.getCategory() == SubjectCategory.CORE_ACADEMIC
+                || subject.getCategory() == SubjectCategory.SPECIAL_CURRICULAR;
+    }
+
+    public List<SynchronizedActivity> getSynchronizedActivities() {
+        return synchronizedActivities != null ? Collections.unmodifiableList(synchronizedActivities) : Collections.emptyList();
+    }
+
+    public void setSynchronizedActivities(Collection<SynchronizedActivity> activities) {
+        if (this.synchronizedActivities == null) {
+            this.synchronizedActivities = new ArrayList<>();
+        } else {
+            this.synchronizedActivities.clear();
+        }
+        if (activities != null) {
+            for (SynchronizedActivity a : activities) {
+                if (a != null) this.synchronizedActivities.add(a);
+            }
+        }
+    }
+
+    public List<SynchronizedActivity> getActiveMandatoryActivities() {
+        if (!isHardConstraintEnabled("H13") || synchronizedActivities == null) {
+            return Collections.emptyList();
+        }
+        return synchronizedActivities.stream()
+                .filter(SynchronizedActivity::isMandatory)
+                .toList();
+    }
+
+    public int getTotalSynchronizedPeriodsForClass(SchoolClass sc) {
+        if (sc == null) return 0;
+        int sum = 0;
+        for (SynchronizedActivity a : getActiveMandatoryActivities()) {
+            if (a.involvesClass(sc)) {
+                sum += a.getTotalPeriodsPerDivision();
+            }
+        }
+        return sum;
+    }
+
+    public List<Map<String, Object>> toSynchronizedActivitiesList() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (synchronizedActivities != null) {
+            for (SynchronizedActivity a : synchronizedActivities) {
+                out.add(a.toMap());
+            }
+        }
+        return out;
+    }
+
     public static String normalizeS7Mode(String raw) {
         if (raw == null || raw.isBlank()) return S7_MODE_SOFT;
         String upper = raw.trim().toUpperCase();
@@ -1048,7 +1120,7 @@ public class SchoolConfig {
 
     public Map<String, Boolean> getHardConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 11; i++) {
+        for (int i = 1; i <= 13; i++) {
             String id = "H" + i;
             res.put(id, isHardConstraintEnabled(id));
         }
@@ -1145,7 +1217,7 @@ public class SchoolConfig {
         map.put("weights", wMap);
 
         Map<String, Object> hcMap = new LinkedHashMap<>();
-        for (int i = 1; i <= 11; i++) {
+        for (int i = 1; i <= 13; i++) {
             String id = "H" + i;
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("enabled", isHardConstraintEnabled(id));
@@ -1241,7 +1313,7 @@ public class SchoolConfig {
         cfg.softConstraintWeights.put("S9", 35);
 
         cfg.hardConstraintsEnabled = new LinkedHashMap<>();
-        for (int i = 1; i <= 11; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
+        for (int i = 1; i <= 13; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
 
         cfg.softConstraintsEnabled = new LinkedHashMap<>();
         for (int i = 1; i <= 9; i++) cfg.softConstraintsEnabled.put("S" + i, true);

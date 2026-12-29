@@ -14,6 +14,7 @@ import {
   Calendar,
   Info,
   Link2,
+  Users,
 } from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
@@ -23,7 +24,9 @@ import type { TimetableApiClient } from '../api/client';
 import type {
   SetupModelDto,
   ConstraintsSetupDto,
+  SynchronizedActivityDto,
 } from '../api/types';
+import { SynchronizedActivitiesPanel } from './SynchronizedActivitiesPanel';
 import { DEFAULT_CONSTRAINTS } from '../utils/constraintDefaults';
 import { computeDayBellTimeline } from '../utils/studioUtils';
 import { getHardRuleCopy, getSoftRuleCopy } from '../utils/plainLanguage';
@@ -61,7 +64,7 @@ import {
 } from '../utils/scheduleSync';
 import './rules.css';
 
-export type RulesSubTab = 'bell' | 'hard' | 'soft';
+export type RulesSubTab = 'bell' | 'hard' | 'soft' | 'activities';
 
 export interface TimetableRulesViewProps {
   client: TimetableApiClient;
@@ -736,7 +739,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         <div className="rules-stat-card">
           <span className="rules-stat-card__label">Mandatory School Rules</span>
           <div className="rules-stat-card__val">
-            {activeHardCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 11 Active</span>
+            {activeHardCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 13 Active</span>
           </div>
           <span className="rules-stat-card__sub">
             {mandatoryCount} core integrity rules always locked on
@@ -798,7 +801,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         >
           <Shield size={16} />
           <span>Mandatory Rules</span>
-          <span className="rules-nav-tab__badge">{activeHardCount}/11</span>
+          <span className="rules-nav-tab__badge">{activeHardCount}/13</span>
         </button>
 
         <button
@@ -809,6 +812,16 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
           <SlidersHorizontal size={16} />
           <span>Scheduling Preferences</span>
           <span className="rules-nav-tab__badge">{activeSoftCount}/9</span>
+        </button>
+
+        <button
+          type="button"
+          className={`rules-nav-tab ${activeTab === 'activities' ? 'is-active' : ''}`}
+          onClick={() => handleSelectTab('activities')}
+        >
+          <Users size={16} />
+          <span>Synchronized Activities</span>
+          <span className="rules-nav-tab__badge">{model.synchronizedActivities?.length ?? 0}</span>
         </button>
       </nav>
 
@@ -1577,7 +1590,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       })()}
 
       {/* =========================================================================
-          TAB 2: HARD CONSTRAINTS (H1–H11)
+          TAB 2: HARD CONSTRAINTS (H1–H13)
           ========================================================================= */}
       {activeTab === 'hard' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -1586,19 +1599,19 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
               <div>
                 <h2 className="rules-card__title">
                   <Shield size={18} className="text-jade" />{' '}
-                  Mandatory School Rules (H1–H11)
+                  Mandatory School Rules (H1–H13)
                 </h2>
                 <p className="rules-card__subtitle">
-                  These rules prevent teacher clashes, protect lab capacity, split repeated daily lectures across recess, and ensure every class receives all planned weekly periods. Core rules (H3, H4, H9) stay locked on.
+                  These rules prevent teacher clashes, protect lab capacity, enforce daily theory limits (1–5 weekly → max 1/day, 6+ weekly → max 2/day), synchronize standard-wide activities, split repeated daily lectures across recess, and ensure every class receives all planned weekly periods. Core rules (H3, H4, H9) stay locked on.
                 </p>
               </div>
-              <Badge variant={activeHardCount === 11 ? 'jade' : 'gold'} size="md">
-                {activeHardCount} of 11 Active
+              <Badge variant={activeHardCount === 13 ? 'jade' : 'gold'} size="md">
+                {activeHardCount} of 13 Active
               </Badge>
             </div>
 
             <div className="rules-constraints-grid">
-              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11'].map((id) => {
+              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13'].map((id) => {
                 const c = currentConstraints.hardConstraints[id];
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
@@ -1970,12 +1983,27 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         </div>
       )}
 
+      {/* =========================================================================
+          TAB 4: STANDARD-WIDE SYNCHRONIZED ACTIVITIES (H13)
+          ========================================================================= */}
+      {activeTab === 'activities' && (
+        <SynchronizedActivitiesPanel
+          model={model}
+          disabled={isSaving}
+          onChangeActivities={(next: SynchronizedActivityDto[]) => {
+            setModel({ ...model, synchronizedActivities: next });
+            setIsDirty(true);
+          }}
+        />
+      )}
+
       {/* Persistent Bottom Action Bar */}
       <div className="rules-footer-bar">
         <div className="rules-footer-bar__status">
           <span>
-            Rules summary: <strong>{activeHardCount}/11 mandatory rules on</strong> •{' '}
-            <strong>{activeSoftCount}/9 preferences active</strong>
+            Rules summary: <strong>{activeHardCount}/13 mandatory rules on</strong> •{' '}
+            <strong>{activeSoftCount}/9 preferences active</strong> •{' '}
+            <strong>{model.synchronizedActivities?.length ?? 0} synchronized activities</strong>
           </span>
           {isDirty && (
             <Badge variant="gold" size="sm" icon={<AlertTriangle size={12} />}>

@@ -204,7 +204,10 @@ public class ExcelTimetableExporter {
                             Period period = config.getPeriods().get(p);
                             ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
                             if (sa != null) {
-                                scCell.setCellValue(sa.subject().getNormalizedName() + "\n(" + sa.teacher().getCode() + ")");
+                                String tag = sa.isSynchronizedActivity()
+                                        ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC/" + sa.teacher().getCode())
+                                        : sa.teacher().getCode();
+                                scCell.setCellValue(sa.subject().getNormalizedName() + "\n(" + tag + ")");
                             } else {
                                 scCell.setCellValue("---");
                             }
@@ -229,7 +232,10 @@ public class ExcelTimetableExporter {
                             Period period = config.getPeriods().get(p);
                             ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
                             if (sa != null) {
-                                scCell.setCellValue(sa.subject().getNormalizedName() + "\n(" + sa.teacher().getCode() + ")");
+                                String tag = sa.isSynchronizedActivity()
+                                        ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC/" + sa.teacher().getCode())
+                                        : sa.teacher().getCode();
+                                scCell.setCellValue(sa.subject().getNormalizedName() + "\n(" + tag + ")");
                             } else {
                                 scCell.setCellValue("---");
                             }
@@ -279,9 +285,11 @@ public class ExcelTimetableExporter {
                         Cell scCell = dRow.createCell(col++);
                         if (p <= dailyPeriods) {
                             Period period = config.getPeriods().get(p);
-                            ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                            if (sa != null) {
-                                scCell.setCellValue(sa.schoolClass().getCanonicalName() + "\n" + sa.subject().getNormalizedName());
+                            List<ScheduleAssignment> tList = schedule.getTeacherAssignmentsAtSlot(teacher, new TimeSlot(day, period));
+                            if (!tList.isEmpty()) {
+                                String clsLabel = tList.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().collect(java.util.stream.Collectors.joining(", "));
+                                String subjLabel = tList.get(0).subject().getNormalizedName() + (tList.get(0).isSynchronizedActivity() ? " [SYNC]" : "");
+                                scCell.setCellValue(clsLabel + "\n" + subjLabel);
                             } else {
                                 scCell.setCellValue("FREE");
                             }
@@ -304,9 +312,11 @@ public class ExcelTimetableExporter {
                         Cell scCell = dRow.createCell(col++);
                         if (p <= dailyPeriods) {
                             Period period = config.getPeriods().get(p);
-                            ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                            if (sa != null) {
-                                scCell.setCellValue(sa.schoolClass().getCanonicalName() + "\n" + sa.subject().getNormalizedName());
+                            List<ScheduleAssignment> tList = schedule.getTeacherAssignmentsAtSlot(teacher, new TimeSlot(day, period));
+                            if (!tList.isEmpty()) {
+                                String clsLabel = tList.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().collect(java.util.stream.Collectors.joining(", "));
+                                String subjLabel = tList.get(0).subject().getNormalizedName() + (tList.get(0).isSynchronizedActivity() ? " [SYNC]" : "");
+                                scCell.setCellValue(clsLabel + "\n" + subjLabel);
                             } else {
                                 scCell.setCellValue("FREE");
                             }

@@ -260,7 +260,16 @@ public class AdaptiveRepairSolver {
             RepairRequest request
     ) {
         long tStart = System.currentTimeMillis();
-        Map<SlotKey, ProtectionLevel> protMap = protections != null ? protections : Collections.emptyMap();
+        Map<SlotKey, ProtectionLevel> protMap = new LinkedHashMap<>();
+        if (protections != null) protMap.putAll(protections);
+        // Protect all synchronized standard-wide activity slots from single-division displacement during repair
+        if (baseline != null) {
+            for (ScheduleAssignment sa : baseline.getAssignments()) {
+                if (sa.isSynchronizedActivity()) {
+                    protMap.put(SlotKey.of(sa.schoolClass(), sa.getDay(), sa.getPeriodIndex()), ProtectionLevel.HARD_LOCK);
+                }
+            }
+        }
 
         if (baseline == null || recResult == null || config == null || request == null || request.trigger() == null) {
             return invalidInputResult(tStart, request, "Missing required schedule, configuration, or repair request parameters.");
@@ -1270,6 +1279,51 @@ public class AdaptiveRepairSolver {
                                 free.forEach(sum::add);
                                 model.addLessOrEqual(sum.build(), allowed);
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // H12 (Exact Daily Theory Subject Distribution: 1-5/wk -> max 1/day, 6+/wk -> max 2/day)
+        if (config.isHardConstraintEnabled("H12")) {
+            for (int c : unlockedClasses) {
+                SchoolClass sc = recResult.classes().get(c);
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(sc, Collections.emptyList());
+                Map<String, List<Integer>> theoryMap = HardConstraintBuilder.groupRegularTheorySubjectAllocs(allocs, config);
+
+                for (Map.Entry<String, List<Integer>> entry : theoryMap.entrySet()) {
+                    String subjKey = entry.getKey();
+                    Set<Integer> idxSet = new HashSet<>(entry.getValue());
+                    int weeklyK = 0;
+                    for (int aIdx : idxSet) weeklyK += allocs.get(aIdx).getPeriodCount();
+                    if (weeklyK <= 0) continue;
+                    int maxPerDay = (weeklyK <= 5) ? 1 : 2;
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        int frozen = 0;
+                        List<BoolVar> free = new ArrayList<>();
+                        for (int p = 0; p < pCount; p++) {
+                            SlotKey sk = SlotKey.of(sc, day, p + 1);
+                            if (!unlocked.contains(sk)) {
+                                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                if (sa != null && !sa.isSynchronizedActivity()
+                                        && config.isRegularTheorySubject(sa.subject())
+                                        && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey)) {
+                                    frozen++;
+                                }
+                            } else if (vars[c][d][p] != null) {
+                                for (Map.Entry<Integer, BoolVar> ve : vars[c][d][p].entrySet()) {
+                                    if (idxSet.contains(ve.getKey())) free.add(ve.getValue());
+                                }
+                            }
+                        }
+                        if (!free.isEmpty()) {
+                            int remAllowed = Math.max(0, maxPerDay - frozen);
+                            LinearExprBuilder sum = LinearExpr.newBuilder();
+                            free.forEach(sum::add);
+                            model.addLessOrEqual(sum.build(), remAllowed);
                         }
                     }
                 }

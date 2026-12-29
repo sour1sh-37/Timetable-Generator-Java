@@ -81,7 +81,7 @@ public class ApjSchedulingConstraintsTest {
         model.setDivisionCount(8, 1);
         model.setLinguisticSubjects(Collections.emptyList());
         // Disable unrelated optional rules for isolated tests (keep H3, H4, H9, H11)
-        for (String opt : List.of("H1", "H2", "H5", "H6", "H7", "H8", "H10")) {
+        for (String opt : List.of("H1", "H2", "H5", "H6", "H7", "H8", "H10", "H12")) {
             model.setHardConstraintEnabled(opt, false);
         }
         return model;
@@ -530,10 +530,10 @@ public class ApjSchedulingConstraintsTest {
             HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
             String base = server.getBaseUrl();
 
-            // Health reports 1.4.3
+            // Health reports 1.4.4
             var hResp = client.send(HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
-            assertEquals("1.4.3", MAPPER.readTree(hResp.body()).get("apiVersion").asText());
+            assertEquals("1.4.4", MAPPER.readTree(hResp.body()).get("apiVersion").asText());
 
             // Reject invalid S7 mode
             var badModeResp = client.send(HttpRequest.newBuilder(URI.create(base + "/api/constraints"))

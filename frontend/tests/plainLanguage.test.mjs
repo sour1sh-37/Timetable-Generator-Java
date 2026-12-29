@@ -27,6 +27,10 @@ test('getHardRuleCopy and getSoftRuleCopy produce unified administrator copy for
   assert.equal(h4.technicalName, 'No Teacher Double-Booking');
   const h11 = getHardRuleCopy('H11', 'Fallback H11', 'Fallback desc');
   assert.match(h11.title, /Recess/i);
+  const h12 = getHardRuleCopy('H12', 'Fallback H12', 'Fallback desc');
+  assert.match(h12.title, /Daily|Theory|Distribution/i);
+  const h13 = getHardRuleCopy('H13', 'Fallback H13', 'Fallback desc');
+  assert.match(h13.title, /Synchronized|Activities/i);
 
   for (const activeId of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9']) {
     const soft = getSoftRuleCopy(activeId, 'Fallback Name', 'Fallback Desc');

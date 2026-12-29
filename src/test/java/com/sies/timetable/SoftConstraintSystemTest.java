@@ -172,6 +172,8 @@ public class SoftConstraintSystemTest {
         // - 2-period Subject B (ENGLISH): mirrors same structure (or forced complementary).
         // Flipping S1 vs S2 weights deterministically switches the optimal assignment between clustered vs consecutive-day!
         ManualTimetableModel model = createCustomDaysModel(tempDir, List.of(Day.MONDAY, Day.TUESDAY), 2);
+        // Case B intentionally clusters a 2-period/week subject onto 1 day to test S1 vs S2 soft trade-offs
+        model.setHardConstraintEnabled("H12", false);
         Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
         Subject eng = new Subject("ENGLISH", SubjectCategory.CORE_ACADEMIC, false);
         model.addSubject(math);

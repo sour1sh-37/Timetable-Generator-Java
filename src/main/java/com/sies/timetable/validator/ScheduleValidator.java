@@ -159,16 +159,58 @@ public class ScheduleValidator {
         int recessAfter = config.getRecessAfterPeriod();
 
         // -------------------------------------------------------------
-        // H3: Class Slot Capacity & Allotment Coverage
+        // H3: Class Slot Capacity & Allotment Coverage (includes mandatory H13 synchronized activities)
         // -------------------------------------------------------------
         int h3Violations = 0;
-        int totalExpectedSchoolPeriods = recResult.allocations().stream().mapToInt(TeachingAllocation::getPeriodCount).sum();
+        int totalSyncSchoolPeriods = 0;
+        for (SchoolClass sc : recResult.classes()) {
+            totalSyncSchoolPeriods += config.getTotalSynchronizedPeriodsForClass(sc);
+        }
+        int totalExpectedSchoolPeriods = recResult.allocations().stream().mapToInt(TeachingAllocation::getPeriodCount).sum()
+                + totalSyncSchoolPeriods;
+
+        // Detect raw overlapping assignments for the same (class, day, period) directly from list
+        Map<String, List<ScheduleAssignment>> rawClassSlotAssignments = new LinkedHashMap<>();
+        for (ScheduleAssignment sa : schedule.getAssignments()) {
+            String key = sa.schoolClass().getCanonicalName() + "|" + sa.getDay().name() + "|" + sa.getPeriodIndex();
+            rawClassSlotAssignments.computeIfAbsent(key, k -> new ArrayList<>()).add(sa);
+        }
+        for (List<ScheduleAssignment> slotList : rawClassSlotAssignments.values()) {
+            if (slotList.size() > 1) {
+                ScheduleAssignment first = slotList.get(0);
+                h3Violations++;
+                String overlapDesc = slotList.stream()
+                        .map(a -> a.subject().getNormalizedName() + (a.isSynchronizedActivity() ? " [SYNC]" : " (" + a.teacher().getCode() + ")"))
+                        .collect(Collectors.joining(" vs "));
+                violations.add(new ViolationDetail(
+                        "H3", "Overlapping Class Time Slot", "HARD",
+                        first.getDay().getDisplayName(), String.valueOf(first.getPeriodIndex()),
+                        first.schoolClass().getDisplayName(),
+                        slotList.stream().map(a -> a.teacher().getCode()).distinct().collect(Collectors.joining(", ")),
+                        slotList.stream().map(a -> a.subject().getNormalizedName()).distinct().collect(Collectors.joining(", ")),
+                        "",
+                        overlapDesc,
+                        String.format("Class %s has %d overlapping assignments at %s Period %d: %s.",
+                                first.schoolClass().getDisplayName(), slotList.size(),
+                                first.getDay().getDisplayName(), first.getPeriodIndex(), overlapDesc),
+                        0,
+                        new StructuredViolationInfo(
+                                List.of(first.schoolClass().getCanonicalName()),
+                                List.of(first.schoolClass().getDisplayName()),
+                                slotList.stream().map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                slotList.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                List.of(first.getDay().getDisplayName()),
+                                List.of(first.getPeriodIndex())
+                        )
+                ));
+            }
+        }
 
         for (SchoolClass sc : recResult.classes()) {
             int classExpectedPeriods = recResult.allocations().stream()
                     .filter(a -> a.getSchoolClass().equals(sc))
                     .mapToInt(TeachingAllocation::getPeriodCount)
-                    .sum();
+                    .sum() + config.getTotalSynchronizedPeriodsForClass(sc);
             int classScheduledPeriods = schedule.getAssignmentsForClass(sc).size();
 
             if (classScheduledPeriods != classExpectedPeriods) {
@@ -240,6 +282,10 @@ public class ScheduleValidator {
         Set<TeachingAllocation> expectedAllocs = new HashSet<>(recResult.allocations());
         List<ScheduleAssignment> unlinkedAssignments = new ArrayList<>();
         for (ScheduleAssignment sa : schedule.getAssignments()) {
+            if (sa.isSynchronizedActivity()) {
+                // Validated independently under H13
+                continue;
+            }
             TeachingAllocation saAlloc = sa.allocation();
             if (saAlloc == null || !expectedAllocs.contains(saAlloc)) {
                 unlinkedAssignments.add(sa);
@@ -319,10 +365,25 @@ public class ScheduleValidator {
                             .filter(a -> a.teacher().equals(t))
                             .toList();
 
-                    if (tAssigns.size() > 1) {
+                    // Multiple divisions attending the SAME synchronized activity count as 1 combined session.
+                    // Regular+regular, regular+sync, or two different sync activities count as a teacher clash.
+                    int distinctSessions = 0;
+                    Set<String> seenSyncIds = new HashSet<>();
+                    for (ScheduleAssignment sa : tAssigns) {
+                        if (sa.isSynchronizedActivity()) {
+                            if (seenSyncIds.add(sa.synchronizedActivityId())) {
+                                distinctSessions++;
+                            }
+                        } else {
+                            distinctSessions++;
+                        }
+                    }
+
+                    if (distinctSessions > 1) {
                         h4Violations++;
                         String conflictClasses = tAssigns.stream()
-                                .map(a -> a.schoolClass().getDisplayName() + " (" + a.subject().getNormalizedName() + ")")
+                                .map(a -> a.schoolClass().getDisplayName() + " (" + a.subject().getNormalizedName()
+                                        + (a.isSynchronizedActivity() ? " [SYNC]" : "") + ")")
                                 .collect(Collectors.joining(" vs "));
 
                         violations.add(new ViolationDetail(
@@ -377,7 +438,7 @@ public class ScheduleValidator {
                         }
                         int expectedP1 = Math.min(activeDaysWithP1, totalCtAllocInClass);
                         long actualP1 = schedule.getAssignmentsForClass(sc).stream()
-                                .filter(a -> a.isPeriod1() && a.teacher().equals(ct))
+                                .filter(a -> !a.isSynchronizedActivity() && a.isPeriod1() && a.teacher().equals(ct))
                                 .count();
 
                         if (actualP1 != expectedP1) {
@@ -460,7 +521,7 @@ public class ScheduleValidator {
                     Period period = config.getPeriods().get(p);
                     TimeSlot slot = new TimeSlot(d, period);
                     List<ScheduleAssignment> compAssigns = schedule.getAssignmentsAtSlot(slot).stream()
-                            .filter(ScheduleAssignment::isComputer)
+                            .filter(a -> !a.isSynchronizedActivity() && a.isComputer())
                             .toList();
 
                     if (compAssigns.size() > maxLab) {
@@ -507,7 +568,7 @@ public class ScheduleValidator {
         } else {
             int h6Violations = 0;
             for (ScheduleAssignment sa : schedule.getAssignments()) {
-                if (sa.isPhysicalEducation() && sa.getPeriodIndex() == prohibitedP) {
+                if (!sa.isSynchronizedActivity() && sa.isPhysicalEducation() && sa.getPeriodIndex() == prohibitedP) {
                     h6Violations++;
                     violations.add(new ViolationDetail(
                             "H6", "P.E. in Period " + prohibitedP, "HARD",
@@ -543,7 +604,7 @@ public class ScheduleValidator {
         } else {
             int h7Violations = 0;
             for (ScheduleAssignment sa : schedule.getAssignments()) {
-                if (sa.isPhysicalEducation()) {
+                if (!sa.isSynchronizedActivity() && sa.isPhysicalEducation()) {
                     if (config.isRecessEnabled(sa.getDay())) {
                         int recessP = config.getRecessAfterPeriod(sa.getDay());
                         if (recessP > 0 && sa.getPeriodIndex() == recessP + 1) {
@@ -587,7 +648,7 @@ public class ScheduleValidator {
             for (SchoolClass sc : recResult.classes()) {
                 for (Day d : config.getDays()) {
                     List<ScheduleAssignment> actAssigns = schedule.getAssignmentsForClassAndDay(sc, d).stream()
-                            .filter(ScheduleAssignment::isActivity)
+                            .filter(a -> !a.isSynchronizedActivity() && a.isActivity())
                             .toList();
 
                     if (actAssigns.size() > maxAct) {
@@ -635,7 +696,9 @@ public class ScheduleValidator {
             int h10Violations = 0;
             for (SchoolClass sc : recResult.classes()) {
                 for (Day d : config.getDays()) {
-                    List<ScheduleAssignment> dayAssigns = schedule.getAssignmentsForClassAndDay(sc, d);
+                    List<ScheduleAssignment> dayAssigns = schedule.getAssignmentsForClassAndDay(sc, d).stream()
+                            .filter(a -> !a.isSynchronizedActivity())
+                            .toList();
                     boolean hasPE = dayAssigns.stream().anyMatch(ScheduleAssignment::isPhysicalEducation);
                     boolean hasComp = dayAssigns.stream().anyMatch(ScheduleAssignment::isComputer);
 
@@ -725,7 +788,7 @@ public class ScheduleValidator {
                     int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
                     Map<String, List<ScheduleAssignment>> bySubj = new LinkedHashMap<>();
                     for (ScheduleAssignment sa : schedule.getAssignmentsForClassAndDay(sc, d)) {
-                        if (config.isPracticalOrLab(sa.subject())) continue;
+                        if (sa.isSynchronizedActivity() || config.isPracticalOrLab(sa.subject())) continue;
                         String key = sa.subject().getNormalizedName().toUpperCase().trim();
                         bySubj.computeIfAbsent(key, k -> new ArrayList<>()).add(sa);
                     }
@@ -786,6 +849,285 @@ public class ScheduleValidator {
                     h11Violations == 0 ? "PASS" : "FAIL", h11Violations, 0,
                     h11Violations == 0 ? "All repeated daily regular subject lectures are cleanly split across recess." : h11Violations + " recess separation violations."));
             totalHardViolations += h11Violations;
+        }
+
+        // -------------------------------------------------------------
+        // H12: Exact Daily Theory Subject Distribution
+        // Per division & regular theory subject (practical/lab & sync activities exempt):
+        //   1-5 weekly theory sessions -> max 1 per day
+        //   6+  weekly theory sessions -> max 2 per day
+        // -------------------------------------------------------------
+        if (!config.isHardConstraintEnabled("H12")) {
+            checks.add(new ConstraintCheck("H12", "Exact Daily Theory Subject Distribution", "HARD",
+                    "DISABLED", 0, 0, "Constraint disabled by administrator."));
+        } else {
+            int h12Violations = 0;
+            for (SchoolClass sc : recResult.classes()) {
+                Map<String, Integer> weeklyTheoryCounts = new LinkedHashMap<>();
+                Map<String, String> subjLabels = new LinkedHashMap<>();
+                for (TeachingAllocation a : recResult.allocations()) {
+                    if (!sc.equals(a.getSchoolClass())) continue;
+                    if (!config.isRegularTheorySubject(a.getSubject())) continue;
+                    String key = a.getSubject().getNormalizedName().toUpperCase().trim();
+                    weeklyTheoryCounts.merge(key, a.getPeriodCount(), Integer::sum);
+                    subjLabels.putIfAbsent(key, a.getSubject().getNormalizedName());
+                }
+
+                for (Map.Entry<String, Integer> entry : weeklyTheoryCounts.entrySet()) {
+                    String subjKey = entry.getKey();
+                    int weeklyK = entry.getValue();
+                    if (weeklyK <= 0) continue;
+                    int maxAllowed = (weeklyK <= 5) ? 1 : 2;
+                    String subjLabel = subjLabels.get(subjKey);
+
+                    for (Day d : config.getDays()) {
+                        List<ScheduleAssignment> dayAssigns = schedule.getAssignmentsForClassAndDay(sc, d).stream()
+                                .filter(sa -> !sa.isSynchronizedActivity()
+                                        && config.isRegularTheorySubject(sa.subject())
+                                        && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey))
+                                .toList();
+                        if (dayAssigns.size() > maxAllowed) {
+                            h12Violations++;
+                            List<Integer> pList = dayAssigns.stream().map(ScheduleAssignment::getPeriodIndex).sorted().toList();
+                            String teachersLabel = dayAssigns.stream().map(a -> a.teacher().getCode()).distinct().collect(Collectors.joining(", "));
+                            String reason = String.format(
+                                    "Standard %d Division %s — %s has %d weekly theory lecture(s) (max allowed per day: %d), but %d lecture(s) were scheduled on %s (%s).",
+                                    sc.getStandard(), sc.getDivision(), subjLabel, weeklyK, maxAllowed,
+                                    dayAssigns.size(), d.getDisplayName(),
+                                    pList.stream().map(p -> "P" + p).collect(Collectors.joining(", ")));
+                            violations.add(new ViolationDetail(
+                                    "H12", "Daily Theory Lecture Limit Exceeded", "HARD",
+                                    d.getDisplayName(),
+                                    pList.stream().map(p -> "P" + p).collect(Collectors.joining(", ")),
+                                    sc.getDisplayName(), teachersLabel, subjLabel,
+                                    String.format("Std %d Div %s", sc.getStandard(), sc.getDivision()),
+                                    String.format("Weekly: %d | Max/day: %d | Actual on %s: %d", weeklyK, maxAllowed, d.getDisplayName(), dayAssigns.size()),
+                                    reason, 0,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                            List.of(subjLabel),
+                                            dayAssigns.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                            List.of(d.getDisplayName()), pList
+                                    )
+                            ));
+                        }
+                    }
+                }
+            }
+            checks.add(new ConstraintCheck("H12", "Exact Daily Theory Subject Distribution", "HARD",
+                    h12Violations == 0 ? "PASS" : "FAIL", h12Violations, 0,
+                    h12Violations == 0 ? "Every regular theory subject respects 1–5/wk → max 1/day and 6+/wk → max 2/day across all divisions."
+                            : h12Violations + " daily theory distribution violation(s)."));
+            totalHardViolations += h12Violations;
+        }
+
+        // -------------------------------------------------------------
+        // H13: Standard-Wide Synchronized Activities
+        // Independently verifies participation, exact day/start/duration sync,
+        // non-overlap with theory/practicals, recess integrity, instructor & facility conflicts.
+        // -------------------------------------------------------------
+        if (!config.isHardConstraintEnabled("H13")) {
+            checks.add(new ConstraintCheck("H13", "Standard-Wide Synchronized Activities", "HARD",
+                    "DISABLED", 0, 0, "Constraint disabled by administrator."));
+        } else {
+            int h13Violations = 0;
+            List<SynchronizedActivity> mandatoryActs = config.getActiveMandatoryActivities();
+            Map<String, List<ScheduleAssignment>> rawByClassSlot = rawClassSlotAssignments;
+            // Track (facility, day, period) -> set of distinct activity IDs
+            Map<String, Set<String>> facilityUsage = new LinkedHashMap<>();
+
+            for (SynchronizedActivity act : mandatoryActs) {
+                List<SchoolClass> parts = act.resolveParticipatingClasses(recResult.classes());
+                if (parts.isEmpty()) {
+                    h13Violations++;
+                    violations.add(new ViolationDetail(
+                            "H13", "Synchronized Activity Has No Participating Divisions", "HARD",
+                            "Weekly", "-", "Standard " + act.getStandard(), "", act.getName(),
+                            act.getFacilityName() != null ? act.getFacilityName() : "",
+                            "0 matching divisions",
+                            String.format("Mandatory synchronized activity '%s' for Standard %d matches zero configured divisions.", act.getName(), act.getStandard()),
+                            0, null
+                    ));
+                    continue;
+                }
+
+                // Collect raw occurrences of this activity per class
+                Map<SchoolClass, List<ScheduleAssignment>> occByClass = new LinkedHashMap<>();
+                for (SchoolClass sc : parts) occByClass.put(sc, new ArrayList<>());
+                Set<String> nonMemberClasses = new LinkedHashSet<>();
+
+                for (ScheduleAssignment sa : schedule.getAssignments()) {
+                    if (!act.getId().equals(sa.synchronizedActivityId())) continue;
+                    if (occByClass.containsKey(sa.schoolClass())) {
+                        occByClass.get(sa.schoolClass()).add(sa);
+                    } else {
+                        nonMemberClasses.add(sa.schoolClass().getDisplayName());
+                    }
+                    // Check overlap with regular theory or practical session in the raw assignment list
+                    String csKey = sa.schoolClass().getCanonicalName() + "|" + sa.getDay().name() + "|" + sa.getPeriodIndex();
+                    List<ScheduleAssignment> inSlot = rawByClassSlot.getOrDefault(csKey, List.of());
+                    for (ScheduleAssignment other : inSlot) {
+                        if (other != sa && !act.getId().equals(other.synchronizedActivityId())) {
+                            h13Violations++;
+                            violations.add(new ViolationDetail(
+                                    "H13", "Synchronized Activity Slot Overlap", "HARD",
+                                    sa.getDay().getDisplayName(), String.valueOf(sa.getPeriodIndex()),
+                                    sa.schoolClass().getDisplayName(), other.teacher().getCode(),
+                                    act.getName() + " vs " + other.subject().getNormalizedName(),
+                                    act.getFacilityName() != null ? act.getFacilityName() : "",
+                                    String.format("%s overlaps %s", act.getName(), other.subject().getNormalizedName()),
+                                    String.format("Division %s has a conflicting %s session during synchronized activity '%s' on %s Period %d.",
+                                            sa.schoolClass().getDisplayName(), other.subject().getNormalizedName(),
+                                            act.getName(), sa.getDay().getDisplayName(), sa.getPeriodIndex()),
+                                    0, null
+                            ));
+                        }
+                    }
+                    // Check facility usage tracking
+                    String normFac = act.getNormalizedFacility();
+                    if (normFac != null) {
+                        String facKey = normFac + "|" + sa.getDay().name() + "|" + sa.getPeriodIndex();
+                        facilityUsage.computeIfAbsent(facKey, k -> new LinkedHashSet<>()).add(act.getId());
+                    }
+                }
+
+                // Check each participating division's sessions (frequency, day/start/duration sync, eligibility, recess)
+                Map<SchoolClass, List<String>> sessionSigsByClass = new LinkedHashMap<>();
+                for (SchoolClass sc : parts) {
+                    List<ScheduleAssignment> list = occByClass.get(sc);
+                    // Group contiguous periods on the same day into sessions
+                    Map<Day, List<Integer>> periodsByDay = new LinkedHashMap<>();
+                    for (ScheduleAssignment sa : list) {
+                        periodsByDay.computeIfAbsent(sa.getDay(), k -> new ArrayList<>()).add(sa.getPeriodIndex());
+                        // Instructor check when configured
+                        String reqInst = act.resolveInstructorCodeForClass(sc);
+                        if (reqInst != null && !sa.teacher().getCode().equalsIgnoreCase(reqInst)) {
+                            h13Violations++;
+                            violations.add(new ViolationDetail(
+                                    "H13", "Synchronized Activity Instructor Mismatch", "HARD",
+                                    sa.getDay().getDisplayName(), String.valueOf(sa.getPeriodIndex()),
+                                    sc.getDisplayName(), sa.teacher().getCode(), act.getName(), "",
+                                    String.format("Expected instructor: %s | Actual: %s", reqInst, sa.teacher().getCode()),
+                                    String.format("Synchronized activity '%s' in %s requires instructor %s, but %s was assigned.",
+                                            act.getName(), sc.getDisplayName(), reqInst, sa.teacher().getCode()),
+                                    0, null
+                            ));
+                        }
+                    }
+                    List<String> sigs = new ArrayList<>();
+                    for (Map.Entry<Day, List<Integer>> de : periodsByDay.entrySet()) {
+                        Day day = de.getKey();
+                        List<Integer> sortedP = de.getValue().stream().distinct().sorted().toList();
+                        int idx = 0;
+                        while (idx < sortedP.size()) {
+                            int startP = sortedP.get(idx);
+                            int endP = startP;
+                            while (idx + 1 < sortedP.size() && sortedP.get(idx + 1) == endP + 1) {
+                                idx++;
+                                endP = sortedP.get(idx);
+                            }
+                            int dur = endP - startP + 1;
+                            sigs.add(day.name() + "@P" + startP + "x" + dur);
+                            if (dur != act.getSessionDurationPeriods()) {
+                                h13Violations++;
+                                violations.add(new ViolationDetail(
+                                        "H13", "Synchronized Activity Duration Mismatch", "HARD",
+                                        day.getDisplayName(), "P" + startP + "-P" + endP,
+                                        sc.getDisplayName(), "", act.getName(), "",
+                                        String.format("Expected duration: %d | Actual: %d", act.getSessionDurationPeriods(), dur),
+                                        String.format("Synchronized activity '%s' in %s has duration %d period(s) on %s, expected %d.",
+                                                act.getName(), sc.getDisplayName(), dur, day.getDisplayName(), act.getSessionDurationPeriods()),
+                                        0, null
+                                ));
+                            } else if (!act.isStartPeriodValidOnDay(day, startP, config)) {
+                                h13Violations++;
+                                violations.add(new ViolationDetail(
+                                        "H13", "Synchronized Activity Ineligible Slot or Recess Crossing", "HARD",
+                                        day.getDisplayName(), "P" + startP + "-P" + endP,
+                                        sc.getDisplayName(), "", act.getName(), "",
+                                        String.format("%s P%d (%dp)", day.getDisplayName(), startP, dur),
+                                        String.format("Synchronized activity '%s' in %s is scheduled outside its eligible day/start window or crosses recess on %s P%d.",
+                                                act.getName(), sc.getDisplayName(), day.getDisplayName(), startP),
+                                        0, null
+                                ));
+                            }
+                            idx++;
+                        }
+                    }
+                    Collections.sort(sigs);
+                    sessionSigsByClass.put(sc, sigs);
+                    if (sigs.size() != act.getWeeklyFrequency()) {
+                        h13Violations++;
+                        violations.add(new ViolationDetail(
+                                "H13", "Synchronized Activity Frequency / Participation Mismatch", "HARD",
+                                "Weekly", "-", sc.getDisplayName(), "", act.getName(), "",
+                                String.format("Expected sessions: %d | Actual: %d (%s)", act.getWeeklyFrequency(), sigs.size(), sigs.isEmpty() ? "MISSING" : String.join(", ", sigs)),
+                                String.format("Division %s is missing or has wrong session count for mandatory synchronized activity '%s' (expected %d, actual %d).",
+                                        sc.getDisplayName(), act.getName(), act.getWeeklyFrequency(), sigs.size()),
+                                0, null
+                        ));
+                    }
+                }
+
+                // Exact cross-division synchronization signature check
+                Set<List<String>> uniqueSigs = new LinkedHashSet<>(sessionSigsByClass.values());
+                if (uniqueSigs.size() > 1) {
+                    h13Violations++;
+                    String summary = sessionSigsByClass.entrySet().stream()
+                            .map(e -> e.getKey().getDisplayName() + ": " + (e.getValue().isEmpty() ? "MISSING" : String.join(", ", e.getValue())))
+                            .collect(Collectors.joining(" | "));
+                    violations.add(new ViolationDetail(
+                            "H13", "Synchronized Activity Time Mismatch Across Divisions", "HARD",
+                            "Multiple Days/Slots", "-",
+                            parts.stream().map(SchoolClass::getDisplayName).collect(Collectors.joining(", ")),
+                            "", act.getName(), act.getFacilityName() != null ? act.getFacilityName() : "",
+                            summary,
+                            String.format("Participating divisions for '%s' (Std %d) are NOT synchronized at identical day, start period, and duration: %s",
+                                    act.getName(), act.getStandard(), summary),
+                            0, null
+                    ));
+                }
+
+                if (!nonMemberClasses.isEmpty()) {
+                    h13Violations++;
+                    violations.add(new ViolationDetail(
+                            "H13", "Non-Participating Division Assigned Synchronized Activity", "HARD",
+                            "Weekly", "-", String.join(", ", nonMemberClasses), "", act.getName(), "",
+                            "Unexpected participation",
+                            String.format("Divisions %s are not configured as participants of '%s' (Std %d).",
+                                    String.join(", ", nonMemberClasses), act.getName(), act.getStandard()),
+                            0, null
+                    ));
+                }
+            }
+
+            // Facility conflict check (two distinct synchronized activities using same facility at same time)
+            for (Map.Entry<String, Set<String>> fe : facilityUsage.entrySet()) {
+                if (fe.getValue().size() > 1) {
+                    h13Violations++;
+                    String[] parts = fe.getKey().split("\\|");
+                    String facName = parts[0];
+                    String dayName = parts[1];
+                    String periodNum = parts[2];
+                    violations.add(new ViolationDetail(
+                            "H13", "Synchronized Activity Facility Conflict", "HARD",
+                            dayName, periodNum, "Multiple", "", String.join(" vs ", fe.getValue()), facName,
+                            String.format("Facility %s double-booked by %s", facName, String.join(" and ", fe.getValue())),
+                            String.format("Shared facility '%s' is simultaneously required by multiple synchronized activities (%s) on %s Period %s.",
+                                    facName, String.join(", ", fe.getValue()), dayName, periodNum),
+                            0, null
+                    ));
+                }
+            }
+
+            checks.add(new ConstraintCheck("H13", "Standard-Wide Synchronized Activities", "HARD",
+                    h13Violations == 0 ? "PASS" : "FAIL", h13Violations, 0,
+                    mandatoryActs.isEmpty()
+                            ? "No mandatory standard-wide synchronized activities configured."
+                            : (h13Violations == 0
+                                ? String.format("All %d synchronized activity configuration(s) verified across all participating divisions.", mandatoryActs.size())
+                                : h13Violations + " synchronized activity violation(s).")));
+            totalHardViolations += h13Violations;
         }
 
         // -------------------------------------------------------------
@@ -1238,6 +1580,7 @@ public class ScheduleValidator {
                         ScheduleAssignment a1 = byPeriod.get(p);
                         ScheduleAssignment a2 = byPeriod.get(p + 1);
                         if (a1 == null || a2 == null) continue;
+                        if (a1.isSynchronizedActivity() || a2.isSynchronizedActivity()) continue;
                         if (config.isPracticalOrLab(a1.subject()) || config.isPracticalOrLab(a2.subject())) continue;
                         String k1 = a1.subject().getNormalizedName().toUpperCase().trim();
                         String k2 = a2.subject().getNormalizedName().toUpperCase().trim();
@@ -1301,12 +1644,14 @@ public class ScheduleValidator {
                     int pDay = config.getDailyPeriods(d);
                     boolean hasRecess = config.isRecessEnabled(d);
                     int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
-                    List<ScheduleAssignment> dayAssigns = schedule.getAssignmentsForClassAndDay(sc, d);
+                    List<ScheduleAssignment> dayAssigns = schedule.getAssignmentsForClassAndDay(sc, d).stream()
+                            .filter(a -> !a.isSynchronizedActivity())
+                            .toList();
                     Map<Integer, ScheduleAssignment> byPeriod = new HashMap<>();
                     List<ScheduleAssignment> langToday = new ArrayList<>();
                     for (ScheduleAssignment sa : dayAssigns) {
                         byPeriod.put(sa.getPeriodIndex(), sa);
-                        if (config.isLinguisticSubject(sa.subject())) {
+                        if (!sa.isSynchronizedActivity() && config.isLinguisticSubject(sa.subject())) {
                             langToday.add(sa);
                         }
                     }
@@ -1317,6 +1662,7 @@ public class ScheduleValidator {
                             ScheduleAssignment a1 = byPeriod.get(p);
                             ScheduleAssignment a2 = byPeriod.get(p + 1);
                             if (a1 != null && a2 != null
+                                    && !a1.isSynchronizedActivity() && !a2.isSynchronizedActivity()
                                     && config.isLinguisticSubject(a1.subject())
                                     && config.isLinguisticSubject(a2.subject())) {
                                 s8Count++;
@@ -1404,7 +1750,7 @@ public class ScheduleValidator {
                     String subjLabel = displayNameBySubj.get(key);
                     for (Day d : config.getDays()) {
                         boolean present = schedule.getAssignmentsForClassAndDay(sc, d).stream()
-                                .anyMatch(sa -> !config.isPracticalOrLab(sa.subject())
+                                .anyMatch(sa -> !sa.isSynchronizedActivity() && !config.isPracticalOrLab(sa.subject())
                                         && sa.subject().getNormalizedName().toUpperCase().trim().equals(key));
                         if (!present) {
                             s9Missing++;

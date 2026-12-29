@@ -404,7 +404,7 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
             <div className="readiness-audit-card__items">
               <div className="readiness-audit-card__item">
                 <span>Mandatory School Rules</span>
-                <strong>Protected &amp; Enforced (H1–H11)</strong>
+                <strong>Protected &amp; Enforced (H1–H13)</strong>
               </div>
               <div className="readiness-audit-card__item">
                 <span>Scheduling Preferences</span>
@@ -849,9 +849,9 @@ export const GenerateTimetableView: React.FC<GenerateTimetableViewProps> = ({
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
                 {infringementCount === null
-                  ? 'Checking mandatory school rules (H1–H11)'
+                  ? 'Checking mandatory school rules (H1–H13)'
                   : infringementCount === 0
-                  ? 'All mandatory school rules (H1–H11) passed'
+                  ? 'All mandatory school rules (H1–H13) passed'
                   : 'Inspect violation details in Timetable Studio'}
               </span>
             </div>

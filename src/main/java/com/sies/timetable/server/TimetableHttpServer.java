@@ -251,7 +251,7 @@ public class TimetableHttpServer {
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "UP");
                 response.put("service", "SIES APJ School Timetable Generator Engine");
-                response.put("apiVersion", "1.4.3");
+                response.put("apiVersion", "1.4.4");
                 response.put("port", getPort());
                 response.put("timestamp", System.currentTimeMillis());
                 response.put("jvm", jvmStats);
@@ -574,10 +574,11 @@ public class TimetableHttpServer {
                             }
                             // Overlay current in-memory constraint settings so workspace solves honor UI/API rule changes
                             SchoolConfig activeCfg = activeModel.buildSchoolConfig();
-                            for (int h = 1; h <= 11; h++) {
+                            for (int h = 1; h <= 13; h++) {
                                 String hid = "H" + h;
                                 wsConfig.setHardConstraintEnabled(hid, activeCfg.isHardConstraintEnabled(hid));
                             }
+                            wsConfig.setSynchronizedActivities(activeCfg.getSynchronizedActivities());
                             wsConfig.setH2MaxContinuousLectures(activeCfg.getH2MaxContinuousLectures());
                             wsConfig.setH5MaxConcurrentLabClasses(activeCfg.getH5MaxConcurrentLabClasses());
                             wsConfig.setH6ProhibitedPeriod(activeCfg.getH6ProhibitedPeriod());
@@ -1638,6 +1639,7 @@ public class TimetableHttpServer {
 
         dto.put("bellSchedule", bell);
         dto.put("constraints", buildConstraintsDto(model));
+        dto.put("synchronizedActivities", model.getSynchronizedActivities().stream().map(SynchronizedActivity::toMap).toList());
 
         return dto;
     }
@@ -1697,6 +1699,14 @@ public class TimetableHttpServer {
         addHardConstraintInfo(hc, "H11", "Repeated Daily Lectures Separated by Recess",
                 "When a regular (non-lab) subject has two lectures on the same day, schedules one before recess and one after recess using the configured recess position.",
                 false, model.isHardConstraintEnabled("H11"), null);
+
+        addHardConstraintInfo(hc, "H12", "Exact Daily Theory Subject Distribution",
+                "Limits each regular theory subject per division independently: 1–5 weekly lectures allow at most 1 per day; 6+ weekly lectures allow at most 2 per day (practical/lab subjects exempt).",
+                false, model.isHardConstraintEnabled("H12"), null);
+
+        addHardConstraintInfo(hc, "H13", "Standard-Wide Synchronized Activities",
+                "Schedules configured group activities (e.g., Scouts & Guides) simultaneously across all participating divisions on the exact same day, start period, and duration.",
+                false, model.isHardConstraintEnabled("H13"), null);
 
         root.put("hardConstraints", hc);
 
@@ -2685,6 +2695,22 @@ public class TimetableHttpServer {
                         // 5. Constraints
                         if (payload.containsKey("constraints") && payload.get("constraints") instanceof Map<?, ?> cMap) {
                             applyConstraintsMap(cMap, activeModel);
+                        }
+
+                        // 6. Standard-Wide Synchronized Activities (v1.4.4)
+                        Object rawSyncActs = payload.containsKey("synchronizedActivities")
+                                ? payload.get("synchronizedActivities")
+                                : payload.get("synchronized_activities");
+                        if (rawSyncActs instanceof List<?> actList) {
+                            List<SynchronizedActivity> parsedActs = new ArrayList<>();
+                            for (Object item : actList) {
+                                if (item instanceof Map<?, ?> am) {
+                                    parsedActs.add(SynchronizedActivity.fromMap(am));
+                                } else {
+                                    throw new IllegalArgumentException("Each synchronized activity entry must be an object.");
+                                }
+                            }
+                            activeModel.setSynchronizedActivities(parsedActs);
                         }
 
                         if (activeConfigFile != null) {

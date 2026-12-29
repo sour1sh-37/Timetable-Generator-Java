@@ -65,7 +65,7 @@ public class RecoveredSoftConstraintsTest {
         model.setWeeklyRequiredPeriodsPerClass(days.size() * periodsPerDay);
         model.setStandardRange(5, 5);
         model.setDivisionCount(5, 1);
-        for (int h = 1; h <= 11; h++) {
+        for (int h = 1; h <= 13; h++) {
             String hid = "H" + h;
             if (!SchoolConfig.isHardConstraintMandatory(hid)) {
                 model.setHardConstraintEnabled(hid, false);

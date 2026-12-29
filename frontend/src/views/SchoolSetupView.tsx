@@ -2820,10 +2820,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraint-stat-box">
               <span className="constraint-stat-box__label">Mandatory Rules</span>
               <div className="constraint-stat-box__val">
-                {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 11 Active</span>
+                {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 13 Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                {activeHardCount === 11 ? 'All operational rules enabled' : `${11 - activeHardCount} optional rule(s) turned off`}
+                {activeHardCount === 13 ? 'All operational rules enabled' : `${13 - activeHardCount} optional rule(s) turned off`}
               </span>
             </div>
 
@@ -2868,21 +2868,21 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div className="constraints-section__title-group">
                 <h3>
                   <Shield size={18} className="text-jade" />{' '}
-                  Mandatory School Rules (H1–H11)
+                  Mandatory School Rules (H1–H13)
                 </h3>
                 <p>
                   Rules the timetable must satisfy so every class and teacher schedule works cleanly without clashes. Core rules (H3, H4, H9) cannot be disabled.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Badge variant={activeHardCount === 11 ? 'jade' : 'gold'} size="sm">
-                  {activeHardCount} / 11 Active
+                <Badge variant={activeHardCount === 13 ? 'jade' : 'gold'} size="sm">
+                  {activeHardCount} / 13 Active
                 </Badge>
               </div>
             </div>
 
             <div className="constraints-grid">
-              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11'].map((id) => {
+              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13'].map((id) => {
                 const c = currentConstraints.hardConstraints[id];
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
@@ -3266,7 +3266,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>HARD CONSTRAINTS</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-jade)', marginTop: '0.15rem' }}>
-                  {activeHardCount} of 11 Enabled
+                  {activeHardCount} of 13 Enabled
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
                   Mandatory: H3, H4, H9 Locked

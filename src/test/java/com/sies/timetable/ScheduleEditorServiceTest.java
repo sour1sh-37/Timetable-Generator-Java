@@ -67,6 +67,7 @@ public class ScheduleEditorServiceTest {
         // 5 * 8 + 5 = 45 periods per class (pre-v1.4.3 fixture uses repeated daily subjects without H11)
         model.setWeeklyRequiredPeriodsPerClass(45);
         model.setHardConstraintEnabled("H11", false);
+        model.setHardConstraintEnabled("H12", false);
 
         Subject math = new Subject("MATHEMATICS", SubjectCategory.CORE_ACADEMIC, false);
         Subject eng = new Subject("ENGLISH", SubjectCategory.CORE_ACADEMIC, false);
@@ -573,6 +574,7 @@ public class ScheduleEditorServiceTest {
         }
         model.setWeeklyRequiredPeriodsPerClass(44);
         model.setHardConstraintEnabled("H11", false);
+        model.setHardConstraintEnabled("H12", false);
 
         Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
         Subject sanskrit = new Subject("SANSKRIT", SubjectCategory.CORE_ACADEMIC, false);

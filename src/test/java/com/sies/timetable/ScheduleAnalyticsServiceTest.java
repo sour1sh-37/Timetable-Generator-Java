@@ -114,8 +114,9 @@ public class ScheduleAnalyticsServiceTest {
             }
         }
         model.setWeeklyRequiredPeriodsPerClass(44);
-        // Synthetic 4-teacher fixture (14/14/12/4 across 6 days) predates H11
+        // Synthetic 4-teacher fixture (14/14/12/4 across 6 days) predates H11/H12
         model.setHardConstraintEnabled("H11", false);
+        model.setHardConstraintEnabled("H12", false);
 
         Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
         Subject eng = new Subject("ENGLISH", SubjectCategory.CORE_ACADEMIC, false);
@@ -208,8 +209,9 @@ public class ScheduleAnalyticsServiceTest {
             }
         }
         model.setWeeklyRequiredPeriodsPerClass(44);
-        // Synthetic 4-teacher fixture (14/14/12/4 across 6 days) predates H11
+        // Synthetic 4-teacher fixture (14/14/12/4 across 6 days) predates H11/H12
         model.setHardConstraintEnabled("H11", false);
+        model.setHardConstraintEnabled("H12", false);
 
         Subject math = new Subject("MATHS", SubjectCategory.CORE_ACADEMIC, false);
         Subject eng = new Subject("ENGLISH", SubjectCategory.CORE_ACADEMIC, false);

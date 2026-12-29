@@ -1172,6 +1172,10 @@ public class ScheduleEditorService {
         } else if (p2Level == ProtectionLevel.HARD_LOCK) {
             lockMsg = String.format("Target slot (%s P%d) is HARD_LOCKED and cannot be moved.", d2.getDisplayName(), p2.getIndex());
         }
+        if ((sa1 != null && sa1.isSynchronizedActivity()) || (sa2 != null && sa2.isSynchronizedActivity())) {
+            lockBlocked = true;
+            lockMsg = "Synchronized standard-wide activity slots cannot be moved for a single division. Edit them under Rules → Synchronized Activities.";
+        }
 
         return new SwapEvaluation(
                 targetClass, d1, p1, d2, p2, sa1, sa2,

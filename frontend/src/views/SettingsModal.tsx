@@ -466,7 +466,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Runtime PID: {health?.jvm?.pid ?? '—'}
               </span>
               <span style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)', display: 'block' }}>
-                Release: v{pkg.version} • API: v{health?.apiVersion ?? '1.4.3'}
+                Release: v{pkg.version} • API: v{health?.apiVersion ?? '1.4.4'}
               </span>
             </div>
           </div>

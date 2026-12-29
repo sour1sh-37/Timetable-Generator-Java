@@ -55,6 +55,12 @@ public class Schedule {
         return map != null ? map.get(timeSlot) : null;
     }
 
+    public List<ScheduleAssignment> getTeacherAssignmentsAtSlot(Teacher teacher, TimeSlot timeSlot) {
+        return getAssignmentsAtSlot(timeSlot).stream()
+                .filter(sa -> sa.teacher().equals(teacher))
+                .toList();
+    }
+
     public List<ScheduleAssignment> getAssignmentsForClass(SchoolClass schoolClass) {
         Map<TimeSlot, ScheduleAssignment> map = classTimeSlotMap.get(schoolClass);
         return map != null ? new ArrayList<>(map.values()) : Collections.emptyList();
