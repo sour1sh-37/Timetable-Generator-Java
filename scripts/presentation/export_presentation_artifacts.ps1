@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 $ppt = New-Object -ComObject PowerPoint.Application
 $presPath = (Resolve-Path "SIES_Timetable_Generator_Presentation.pptx").Path
 $pdfPath = Join-Path (Get-Location) "SIES_Timetable_Generator_Presentation.pdf"
-$imagesDir = Join-Path (Get-Location) "presentation\slide_images"
+$imagesDir = Join-Path (Get-Location) "docs\presentation\slide_images"
 
 if (-not (Test-Path $imagesDir)) {
     New-Item -ItemType Directory -Path $imagesDir -Force | Out-Null

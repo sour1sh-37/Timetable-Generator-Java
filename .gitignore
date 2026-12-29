@@ -67,7 +67,7 @@ output/*
 
 # Temporary screenshot dumps & visual documentation
 /screenshots/
-!docs/screenshots/*.png
+!docs/screenshots/**
 
 # ==============================================================================
 # Exclude Raw Institutional / Sensitive Files
