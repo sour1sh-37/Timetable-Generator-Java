@@ -14,8 +14,8 @@ import java.util.stream.Collectors;
 
 /**
  * Independent post-solve validator that verifies the generated Schedule against all
- * Hard Constraints (H1–H10) and Soft Constraints (S1–S6) with granular, location-specific
- * diagnostic records and human-readable explanations.
+ * Hard Constraints (H1–H11, plus S7 when HARD) and Soft Constraints (S1–S9) with granular,
+ * location-specific diagnostic records and human-readable explanations.
  */
 public class ScheduleValidator {
 
@@ -710,7 +710,86 @@ public class ScheduleValidator {
         }
 
         // -------------------------------------------------------------
-        // Soft Constraints (S1, S2, S3, S4, S5, S6) Detailed Diagnostics
+        // H11: Separate Repeated Daily Regular Subject Lectures Using Recess
+        // Practical/lab subjects are exempt.
+        // -------------------------------------------------------------
+        if (!config.isHardConstraintEnabled("H11")) {
+            checks.add(new ConstraintCheck("H11", "Repeated Daily Lectures Separated by Recess", "HARD",
+                    "DISABLED", 0, 0, "Constraint disabled by administrator."));
+        } else {
+            int h11Violations = 0;
+            for (SchoolClass sc : recResult.classes()) {
+                for (Day d : config.getDays()) {
+                    boolean hasRecess = config.isRecessEnabled(d);
+                    int pDay = config.getDailyPeriods(d);
+                    int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
+                    Map<String, List<ScheduleAssignment>> bySubj = new LinkedHashMap<>();
+                    for (ScheduleAssignment sa : schedule.getAssignmentsForClassAndDay(sc, d)) {
+                        if (config.isPracticalOrLab(sa.subject())) continue;
+                        String key = sa.subject().getNormalizedName().toUpperCase().trim();
+                        bySubj.computeIfAbsent(key, k -> new ArrayList<>()).add(sa);
+                    }
+                    for (Map.Entry<String, List<ScheduleAssignment>> e : bySubj.entrySet()) {
+                        List<ScheduleAssignment> list = e.getValue();
+                        if (list.size() <= 1) continue;
+                        list.sort(Comparator.comparingInt(ScheduleAssignment::getPeriodIndex));
+                        String subjLabel = list.get(0).subject().getNormalizedName();
+                        String teachersLabel = list.stream().map(a -> a.teacher().getCode()).distinct().collect(Collectors.joining(", "));
+                        List<Integer> periodsList = list.stream().map(ScheduleAssignment::getPeriodIndex).toList();
+                        if (hasRecess && recessP > 0 && recessP < pDay) {
+                            long pre = list.stream().filter(a -> a.getPeriodIndex() <= recessP).count();
+                            long post = list.stream().filter(a -> a.getPeriodIndex() > recessP).count();
+                            if (pre > 1 || post > 1) {
+                                h11Violations++;
+                                String reason = String.format(
+                                        "%s appears %d times on %s (pre-recess: %d, post-recess: %d around Period %d recess). Repeated daily regular lectures must be split with at most 1 before and 1 after recess.",
+                                        subjLabel, list.size(), d.getDisplayName(), pre, post, recessP);
+                                violations.add(new ViolationDetail(
+                                        "H11", "Repeated Subject Not Separated by Recess", "HARD",
+                                        d.getDisplayName(),
+                                        periodsList.stream().map(p -> "P" + p).collect(Collectors.joining(", ")),
+                                        sc.getDisplayName(), teachersLabel, subjLabel, "Recess after P" + recessP,
+                                        String.format("%s at %s on %s", subjLabel, periodsList.stream().map(p -> "P" + p).collect(Collectors.joining(", ")), d.getDisplayName()),
+                                        reason, 0,
+                                        new StructuredViolationInfo(
+                                                List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                                List.of(subjLabel),
+                                                list.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                                List.of(d.getDisplayName()), periodsList
+                                        )
+                                ));
+                            }
+                        } else {
+                            h11Violations++;
+                            String reason = String.format(
+                                    "%s appears %d times on %s, which has no recess break to separate repeated daily lectures.",
+                                    subjLabel, list.size(), d.getDisplayName());
+                            violations.add(new ViolationDetail(
+                                    "H11", "Repeated Subject on Non-Recess Day", "HARD",
+                                    d.getDisplayName(),
+                                    periodsList.stream().map(p -> "P" + p).collect(Collectors.joining(", ")),
+                                    sc.getDisplayName(), teachersLabel, subjLabel, "No Recess",
+                                    String.format("%s at %s on %s", subjLabel, periodsList.stream().map(p -> "P" + p).collect(Collectors.joining(", ")), d.getDisplayName()),
+                                    reason, 0,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                            List.of(subjLabel),
+                                            list.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                            List.of(d.getDisplayName()), periodsList
+                                    )
+                            ));
+                        }
+                    }
+                }
+            }
+            checks.add(new ConstraintCheck("H11", "Repeated Daily Lectures Separated by Recess", "HARD",
+                    h11Violations == 0 ? "PASS" : "FAIL", h11Violations, 0,
+                    h11Violations == 0 ? "All repeated daily regular subject lectures are cleanly split across recess." : h11Violations + " recess separation violations."));
+            totalHardViolations += h11Violations;
+        }
+
+        // -------------------------------------------------------------
+        // Soft Constraints (S1–S9; S7 can optionally run as HARD)
         // -------------------------------------------------------------
         // S1: Subject distribution
         int wS1 = config.getWeight("S1", 100);
@@ -1132,6 +1211,226 @@ public class ScheduleValidator {
                     "IMPLEMENTED_AND_EVALUATED", true, null));
         }
 
+        // S7: Same-Subject Consecutive Periods (OFF / SOFT / HARD; exempts practical/lab subjects)
+        String s7Mode = config.getS7ConsecutiveMode();
+        int wS7 = config.getWeight("S7", 70);
+        if (SchoolConfig.S7_MODE_OFF.equals(s7Mode)
+                || (SchoolConfig.S7_MODE_SOFT.equals(s7Mode) && (!config.isSoftConstraintEnabled("S7") || wS7 == 0))) {
+            checks.add(new ConstraintCheck("S7", "Same-Subject Consecutive Periods", "SOFT",
+                    "DISABLED", 0, 0, "Disabled by administrator (mode: " + s7Mode + ").",
+                    "DISABLED", false, null));
+        } else {
+            boolean isHardMode = SchoolConfig.S7_MODE_HARD.equals(s7Mode);
+            int s7Count = 0;
+            for (SchoolClass sc : recResult.classes()) {
+                for (Day d : config.getDays()) {
+                    int pDay = config.getDailyPeriods(d);
+                    if (pDay < 2) continue;
+                    boolean hasRecess = config.isRecessEnabled(d);
+                    int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
+
+                    Map<Integer, ScheduleAssignment> byPeriod = new HashMap<>();
+                    for (ScheduleAssignment sa : schedule.getAssignmentsForClassAndDay(sc, d)) {
+                        byPeriod.put(sa.getPeriodIndex(), sa);
+                    }
+                    for (int p = 1; p < pDay; p++) {
+                        if (hasRecess && recessP > 0 && p == recessP) continue;
+                        ScheduleAssignment a1 = byPeriod.get(p);
+                        ScheduleAssignment a2 = byPeriod.get(p + 1);
+                        if (a1 == null || a2 == null) continue;
+                        if (config.isPracticalOrLab(a1.subject()) || config.isPracticalOrLab(a2.subject())) continue;
+                        String k1 = a1.subject().getNormalizedName().toUpperCase().trim();
+                        String k2 = a2.subject().getNormalizedName().toUpperCase().trim();
+                        if (k1.equals(k2)) {
+                            s7Count++;
+                            int pen = isHardMode ? 0 : wS7;
+                            if (isHardMode) {
+                                totalHardViolations++;
+                            } else {
+                                totalSoftPenalty += pen;
+                            }
+                            String subjLabel = a1.subject().getNormalizedName();
+                            violations.add(new ViolationDetail(
+                                    "S7",
+                                    isHardMode ? "Consecutive Same-Subject Lectures (Hard)" : "Consecutive Same-Subject Lectures",
+                                    isHardMode ? "HARD" : "SOFT",
+                                    d.getDisplayName(), "P" + p + ", P" + (p + 1),
+                                    sc.getDisplayName(),
+                                    java.util.stream.Stream.of(a1.teacher().getCode(), a2.teacher().getCode()).distinct().collect(Collectors.joining(", ")),
+                                    subjLabel, "",
+                                    String.format("%s at P%d and P%d on %s", subjLabel, p, p + 1, d.getDisplayName()),
+                                    String.format("Regular subject %s is scheduled consecutively in Periods %d and %d on %s.", subjLabel, p, p + 1, d.getDisplayName()),
+                                    pen,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                            List.of(subjLabel),
+                                            java.util.stream.Stream.of(a1.teacher().getCode(), a2.teacher().getCode()).distinct().toList(),
+                                            List.of(d.getDisplayName()), List.of(p, p + 1)
+                                    )
+                            ));
+                        }
+                    }
+                }
+            }
+            if (isHardMode) {
+                checks.add(new ConstraintCheck("S7", "Same-Subject Consecutive Periods (Hard Mode)", "HARD",
+                        s7Count == 0 ? "PASS" : "FAIL", s7Count, 0,
+                        s7Count == 0 ? "Zero consecutive regular same-subject periods (practical blocks exempt)." : s7Count + " consecutive same-subject hard violations.",
+                        "IMPLEMENTED_AND_EVALUATED", true, "Enforced as HARD constraint."));
+            } else {
+                checks.add(new ConstraintCheck("S7", "Same-Subject Consecutive Periods", "SOFT",
+                        "OPTIMIZED", s7Count, s7Count * wS7,
+                        "Consecutive same-subject regular pairs: " + s7Count + " (Penalty: " + (s7Count * wS7) + ")",
+                        "IMPLEMENTED_AND_EVALUATED", true, "Soft mode; practical/lab blocks exempt."));
+            }
+        }
+
+        // S8: Language Subject Distribution (configurable subjects.linguistic; NO hardcoded names)
+        int wS8 = config.getWeight("S8", 45);
+        if (!config.isSoftConstraintEnabled("S8") || wS8 == 0) {
+            checks.add(new ConstraintCheck("S8", "Language Subject Distribution", "SOFT",
+                    "DISABLED", 0, 0, "Optimization objective disabled (Inactive).",
+                    "DISABLED", false, null));
+        } else {
+            boolean avoidConsecLang = config.isS8AvoidConsecutiveLanguages();
+            int maxLangPerDaySoft = config.getS8MaxLanguagesPerDaySoft();
+            int s8Count = 0;
+
+            for (SchoolClass sc : recResult.classes()) {
+                for (Day d : config.getDays()) {
+                    int pDay = config.getDailyPeriods(d);
+                    boolean hasRecess = config.isRecessEnabled(d);
+                    int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
+                    List<ScheduleAssignment> dayAssigns = schedule.getAssignmentsForClassAndDay(sc, d);
+                    Map<Integer, ScheduleAssignment> byPeriod = new HashMap<>();
+                    List<ScheduleAssignment> langToday = new ArrayList<>();
+                    for (ScheduleAssignment sa : dayAssigns) {
+                        byPeriod.put(sa.getPeriodIndex(), sa);
+                        if (config.isLinguisticSubject(sa.subject())) {
+                            langToday.add(sa);
+                        }
+                    }
+
+                    if (avoidConsecLang && pDay >= 2) {
+                        for (int p = 1; p < pDay; p++) {
+                            if (hasRecess && recessP > 0 && p == recessP) continue;
+                            ScheduleAssignment a1 = byPeriod.get(p);
+                            ScheduleAssignment a2 = byPeriod.get(p + 1);
+                            if (a1 != null && a2 != null
+                                    && config.isLinguisticSubject(a1.subject())
+                                    && config.isLinguisticSubject(a2.subject())) {
+                                s8Count++;
+                                totalSoftPenalty += wS8;
+                                String subjs = a1.subject().getNormalizedName() + ", " + a2.subject().getNormalizedName();
+                                violations.add(new ViolationDetail(
+                                        "S8", "Consecutive Language Periods", "SOFT",
+                                        d.getDisplayName(), "P" + p + ", P" + (p + 1),
+                                        sc.getDisplayName(),
+                                        java.util.stream.Stream.of(a1.teacher().getCode(), a2.teacher().getCode()).distinct().collect(Collectors.joining(", ")),
+                                        subjs, "",
+                                        String.format("%s (P%d) followed by %s (P%d)", a1.subject().getNormalizedName(), p, a2.subject().getNormalizedName(), p + 1),
+                                        "Two configured language subjects are scheduled consecutively without an intervening subject or recess break.",
+                                        wS8,
+                                        new StructuredViolationInfo(
+                                                List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                                java.util.stream.Stream.of(a1.subject().getNormalizedName(), a2.subject().getNormalizedName()).distinct().toList(),
+                                                java.util.stream.Stream.of(a1.teacher().getCode(), a2.teacher().getCode()).distinct().toList(),
+                                                List.of(d.getDisplayName()), List.of(p, p + 1)
+                                        )
+                                ));
+                            }
+                        }
+                    }
+
+                    if (langToday.size() > maxLangPerDaySoft) {
+                        int excess = langToday.size() - maxLangPerDaySoft;
+                        s8Count += excess;
+                        int pen = excess * wS8;
+                        totalSoftPenalty += pen;
+                        langToday.sort(Comparator.comparingInt(ScheduleAssignment::getPeriodIndex));
+                        violations.add(new ViolationDetail(
+                                "S8", "Language Subject Daily Clustering", "SOFT",
+                                d.getDisplayName(),
+                                langToday.stream().map(a -> "P" + a.getPeriodIndex()).collect(Collectors.joining(", ")),
+                                sc.getDisplayName(),
+                                langToday.stream().map(a -> a.teacher().getCode()).distinct().collect(Collectors.joining(", ")),
+                                langToday.stream().map(a -> a.subject().getNormalizedName()).collect(Collectors.joining(", ")),
+                                "",
+                                String.format("%d language periods on %s (soft threshold: %d)", langToday.size(), d.getDisplayName(), maxLangPerDaySoft),
+                                String.format("Class %s has %d configured language periods on %s, exceeding the preferred daily soft threshold of %d.",
+                                        sc.getDisplayName(), langToday.size(), d.getDisplayName(), maxLangPerDaySoft),
+                                pen,
+                                new StructuredViolationInfo(
+                                        List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                        langToday.stream().map(a -> a.subject().getNormalizedName()).distinct().toList(),
+                                        langToday.stream().map(a -> a.teacher().getCode()).distinct().toList(),
+                                        List.of(d.getDisplayName()),
+                                        langToday.stream().map(ScheduleAssignment::getPeriodIndex).toList()
+                                )
+                        ));
+                    }
+                }
+            }
+            checks.add(new ConstraintCheck("S8", "Language Subject Distribution", "SOFT", "OPTIMIZED", s8Count, s8Count * wS8,
+                    "Language adjacency/clustering units: " + s8Count + " (Penalty: " + (s8Count * wS8) + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true,
+                    "Driven by subjects.linguistic (max " + maxLangPerDaySoft + "/day soft, avoid consecutive=" + avoidConsecLang + ")."));
+        }
+
+        // S9: General Weekly Subject Spread (covers every active day when non-lab subject K >= numDays)
+        int wS9 = config.getWeight("S9", 35);
+        if (!config.isSoftConstraintEnabled("S9") || wS9 == 0 || numDays < 2) {
+            checks.add(new ConstraintCheck("S9", "General Weekly Subject Spread", "SOFT",
+                    (!config.isSoftConstraintEnabled("S9") || wS9 == 0) ? "DISABLED" : "OPTIMIZED", 0, 0,
+                    (!config.isSoftConstraintEnabled("S9") || wS9 == 0) ? "Optimization objective disabled (Inactive)." : "Insufficient active days.",
+                    (!config.isSoftConstraintEnabled("S9") || wS9 == 0) ? "DISABLED" : "IMPLEMENTED_AND_EVALUATED",
+                    config.isSoftConstraintEnabled("S9") && wS9 > 0, null));
+        } else {
+            int s9Missing = 0;
+            for (SchoolClass sc : recResult.classes()) {
+                Map<String, Integer> weeklyCountsBySubj = new LinkedHashMap<>();
+                Map<String, String> displayNameBySubj = new LinkedHashMap<>();
+                for (TeachingAllocation a : recResult.allocations()) {
+                    if (!sc.equals(a.getSchoolClass())) continue;
+                    if (config.isPracticalOrLab(a.getSubject())) continue;
+                    String key = a.getSubject().getNormalizedName().toUpperCase().trim();
+                    weeklyCountsBySubj.merge(key, a.getPeriodCount(), Integer::sum);
+                    displayNameBySubj.putIfAbsent(key, a.getSubject().getNormalizedName());
+                }
+
+                for (Map.Entry<String, Integer> entry : weeklyCountsBySubj.entrySet()) {
+                    if (entry.getValue() < numDays) continue;
+                    String key = entry.getKey();
+                    String subjLabel = displayNameBySubj.get(key);
+                    for (Day d : config.getDays()) {
+                        boolean present = schedule.getAssignmentsForClassAndDay(sc, d).stream()
+                                .anyMatch(sa -> !config.isPracticalOrLab(sa.subject())
+                                        && sa.subject().getNormalizedName().toUpperCase().trim().equals(key));
+                        if (!present) {
+                            s9Missing++;
+                            totalSoftPenalty += wS9;
+                            violations.add(new ViolationDetail(
+                                    "S9", "Unscheduled Subject Day", "SOFT",
+                                    d.getDisplayName(), "-", sc.getDisplayName(), "-", subjLabel, "",
+                                    String.format("%s (%d/week) has 0 lectures on %s", subjLabel, entry.getValue(), d.getDisplayName()),
+                                    String.format("Subject %s has %d weekly periods (>= %d school days) but is missing from %s.",
+                                            subjLabel, entry.getValue(), numDays, d.getDisplayName()),
+                                    wS9,
+                                    new StructuredViolationInfo(
+                                            List.of(sc.getCanonicalName()), List.of(sc.getDisplayName()),
+                                            List.of(subjLabel), List.of(),
+                                            List.of(d.getDisplayName()), List.of()
+                                    )
+                            ));
+                        }
+                    }
+                }
+            }
+            checks.add(new ConstraintCheck("S9", "General Weekly Subject Spread", "SOFT", "OPTIMIZED", s9Missing, s9Missing * wS9,
+                    "Missing daily coverage occurrences for K >= days subjects: " + s9Missing + " (Penalty: " + (s9Missing * wS9) + ")",
+                    "IMPLEMENTED_AND_EVALUATED", true, null));
+        }
+
         return new ScheduleValidationResult(
                 totalHardViolations == 0,
                 totalHardViolations,
@@ -1199,7 +1498,7 @@ public class ScheduleValidator {
             bw.write("ConstraintID,ConstraintName,Severity,Day,Period,Class,Teacher,Subject,Resource,ConflictingAssignments,Reason,PenaltyScore\n");
 
             if (valResult.violations().isEmpty()) {
-                bw.write("ALL,\"All Hard Constraints\",HARD,All Days,All Periods,All Classes,All Teachers,All Subjects,,\"None\",\"All 10 Hard Constraints passed with 0 violations across all scheduled time slots.\",0\n");
+                bw.write("ALL,\"All Hard Constraints\",HARD,All Days,All Periods,All Classes,All Teachers,All Subjects,,\"None\",\"All active Hard Constraints passed with 0 violations across all scheduled time slots.\",0\n");
             } else {
                 for (ViolationDetail v : valResult.violations()) {
                     bw.write(String.format("%s,\"%s\",%s,\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",%d\n",

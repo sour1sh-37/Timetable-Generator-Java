@@ -25,10 +25,17 @@ export function resolveSoftObjectiveState(obj: {
   id: string;
   enabled: boolean;
   weight: number;
+  mode?: 'OFF' | 'SOFT' | 'HARD';
   implementationStatus?: ObjectiveImplementationStatus | string;
 }): UnifiedSoftObjectiveState {
   if (obj.implementationStatus === 'NOT_IMPLEMENTED') {
     return 'NOT_EVALUATED';
+  }
+  if (obj.id === 'S7' && obj.mode === 'HARD') {
+    return 'ACTIVE';
+  }
+  if (obj.id === 'S7' && obj.mode === 'OFF') {
+    return 'INACTIVE';
   }
   return obj.enabled && obj.weight > 0 ? 'ACTIVE' : 'INACTIVE';
 }
@@ -84,6 +91,11 @@ const HARD_RULE_PLAIN_COPY: Record<string, RulePlainCopy> = {
     description:
       'Places Computer Lab and P.E. on opposite sides of recess when both fall on the same full school day.',
   },
+  H11: {
+    title: 'Split Repeated Daily Lectures Across Recess',
+    description:
+      'When a regular (non-lab) subject occurs twice on the same day, schedules one before recess and one after recess using the configured recess break.',
+  },
 };
 
 const SOFT_PREFERENCE_PLAIN_COPY: Record<string, RulePlainCopy> = {
@@ -116,6 +128,21 @@ const SOFT_PREFERENCE_PLAIN_COPY: Record<string, RulePlainCopy> = {
     title: 'Prevent Long Runs of Heavy Academic Subjects',
     description:
       'Avoids scheduling more than 3 heavy academic periods in a row without an activity, special curricular, or language break.',
+  },
+  S7: {
+    title: 'Avoid Back-to-Back Periods of the Same Subject',
+    description:
+      'Prevents or discourages two regular lectures of the same subject in consecutive periods (practical/lab blocks stay allowed).',
+  },
+  S8: {
+    title: 'Distribute Language Subjects Across the Day',
+    description:
+      'Avoids back-to-back language periods and unnecessary clustering of configured language subjects on the same day.',
+  },
+  S9: {
+    title: 'Cover Every Active Day for Frequent Subjects',
+    description:
+      'Spreads any regular subject whose weekly periods equal or exceed the school week across all active working days.',
   },
 };
 
@@ -460,7 +487,7 @@ export function buildRepairAdminViewModel(preview: RepairPreviewResponse): Repai
 
   const stillValid = Boolean(preview.canApply && preview.independentValidationPassed && remainingCount === 0);
   const validityLabel = stillValid
-    ? 'Yes — All mandatory school rules (H1–H10) pass with 0 conflicts'
+    ? 'Yes — All mandatory school rules (H1–H11) pass with 0 conflicts'
     : preview.canApply && preview.independentValidationPassed
     ? `Valid adjustment available, though ${remainingCount} pre-existing conflict(s) remain`
     : 'No — A valid, rule-compliant timetable could not be produced';

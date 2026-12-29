@@ -1204,6 +1204,78 @@ public class AdaptiveRepairSolver {
             }
         }
 
+        // H11 (Repeated Daily Regular Subject Lectures Separated by Recess; practical/lab exempt)
+        if (config.isHardConstraintEnabled("H11")) {
+            for (int c : unlockedClasses) {
+                SchoolClass sc = recResult.classes().get(c);
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(sc, Collections.emptyList());
+                Map<String, List<Integer>> regularMap = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+
+                for (Map.Entry<String, List<Integer>> entry : regularMap.entrySet()) {
+                    String subjKey = entry.getKey();
+                    Set<Integer> idxSet = new HashSet<>(entry.getValue());
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+                        if (hasRecess && recessP > 0 && recessP < pCount) {
+                            addRegularSubjectBucketLimit(model, sc, day, 0, recessP, subjKey, idxSet, unlocked, baselineSlotMap, vars[c][d], config);
+                            addRegularSubjectBucketLimit(model, sc, day, recessP, pCount, subjKey, idxSet, unlocked, baselineSlotMap, vars[c][d], config);
+                        } else {
+                            addRegularSubjectBucketLimit(model, sc, day, 0, pCount, subjKey, idxSet, unlocked, baselineSlotMap, vars[c][d], config);
+                        }
+                    }
+                }
+            }
+        }
+
+        // S7 (HARD mode): Block Consecutive Regular Lectures of the Same Subject
+        if (config.isSameSubjectConsecutiveHard()) {
+            for (int c : unlockedClasses) {
+                SchoolClass sc = recResult.classes().get(c);
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(sc, Collections.emptyList());
+                Map<String, List<Integer>> regularMap = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+
+                for (Map.Entry<String, List<Integer>> entry : regularMap.entrySet()) {
+                    String subjKey = entry.getKey();
+                    Set<Integer> idxSet = new HashSet<>(entry.getValue());
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+                        for (int p = 0; p < pCount - 1; p++) {
+                            if (hasRecess && recessP > 0 && (p + 1) == recessP) continue;
+                            int frozen = 0;
+                            List<BoolVar> free = new ArrayList<>();
+                            for (int off = 0; off <= 1; off++) {
+                                int pp = p + off;
+                                SlotKey sk = SlotKey.of(sc, day, pp + 1);
+                                if (!unlocked.contains(sk)) {
+                                    ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                    if (sa != null && !config.isPracticalOrLab(sa.subject())
+                                            && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey)) {
+                                        frozen++;
+                                    }
+                                } else if (vars[c][d][pp] != null) {
+                                    for (Map.Entry<Integer, BoolVar> ve : vars[c][d][pp].entrySet()) {
+                                        if (idxSet.contains(ve.getKey())) free.add(ve.getValue());
+                                    }
+                                }
+                            }
+                            if (!free.isEmpty()) {
+                                int allowed = Math.max(0, 1 - frozen);
+                                LinearExprBuilder sum = LinearExpr.newBuilder();
+                                free.forEach(sum::add);
+                                model.addLessOrEqual(sum.build(), allowed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // -------------------------------------------------------------
         // Build Documented Hierarchical Repair Objective
         // -------------------------------------------------------------
@@ -1839,6 +1911,206 @@ public class AdaptiveRepairSolver {
                     }
                 }
             }
+
+            // S7 (SOFT mode): Same-Subject Consecutive Periods
+            if (config.isSameSubjectConsecutiveSoft()) {
+                int wS7 = config.getWeight("S7", 70);
+                Map<String, List<Integer>> regularMap = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+                for (Map.Entry<String, List<Integer>> entry : regularMap.entrySet()) {
+                    String subjKey = entry.getKey();
+                    Set<Integer> idxSet = new HashSet<>(entry.getValue());
+                    int totalK = 0;
+                    for (int idx : idxSet) totalK += allocs.get(idx).getPeriodCount();
+                    if (totalK < 2) continue;
+
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        if (pCount < 2) continue;
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                        LinearArgument[] subjExpr = new LinearArgument[pCount];
+                        boolean[] canSubj = new boolean[pCount];
+                        boolean[] mustSubj = new boolean[pCount];
+                        boolean anyUnlockedOnDay = false;
+                        for (int p = 0; p < pCount; p++) {
+                            SlotKey sk = SlotKey.of(sc, day, p + 1);
+                            if (!unlocked.contains(sk)) {
+                                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                boolean match = sa != null && !config.isPracticalOrLab(sa.subject())
+                                        && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey);
+                                canSubj[p] = match;
+                                mustSubj[p] = match;
+                                subjExpr[p] = LinearExpr.constant(match ? 1 : 0);
+                            } else if (vars[c][d][p] != null) {
+                                anyUnlockedOnDay = true;
+                                LinearExprBuilder sSum = LinearExpr.newBuilder();
+                                int terms = 0;
+                                for (Map.Entry<Integer, BoolVar> ve : vars[c][d][p].entrySet()) {
+                                    if (idxSet.contains(ve.getKey())) {
+                                        sSum.add(ve.getValue());
+                                        terms++;
+                                    }
+                                }
+                                if (terms > 0) {
+                                    canSubj[p] = true;
+                                    subjExpr[p] = sSum.build();
+                                } else {
+                                    subjExpr[p] = LinearExpr.constant(0);
+                                }
+                            } else {
+                                subjExpr[p] = LinearExpr.constant(0);
+                            }
+                        }
+                        if (!anyUnlockedOnDay) continue;
+
+                        for (int p = 0; p < pCount - 1; p++) {
+                            if (hasRecess && recessP > 0 && (p + 1) == recessP) continue;
+                            if (!canSubj[p] || !canSubj[p + 1] || (mustSubj[p] && mustSubj[p + 1])) continue;
+                            BoolVar adj = model.newBoolVar(String.format("rs7_c%d_d%d_p%d_%s", c, d, p, subjKey.replaceAll("[^A-Z0-9]", "")));
+                            model.addLessOrEqual(adj, subjExpr[p]);
+                            model.addLessOrEqual(adj, subjExpr[p + 1]);
+                            model.addGreaterOrEqual(
+                                    LinearExpr.newBuilder().add(adj).add(1).build(),
+                                    LinearExpr.newBuilder().add(subjExpr[p]).add(subjExpr[p + 1]).build()
+                            );
+                            obj.addTerm(adj, (long) wS7 * SOFT_OBJECTIVE_SCALE);
+                        }
+                    }
+                }
+            }
+
+            // S8: Language Subject Distribution
+            int wS8 = config.getWeight("S8", 45);
+            if (config.isSoftConstraintEnabled("S8") && wS8 > 0) {
+                boolean avoidConsecLang = config.isS8AvoidConsecutiveLanguages();
+                int maxLangPerDaySoft = config.getS8MaxLanguagesPerDaySoft();
+                Set<Integer> langIdx = new HashSet<>();
+                int totalLangK = 0;
+                for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                    if (config.isLinguisticSubject(allocs.get(aIdx).getSubject())) {
+                        langIdx.add(aIdx);
+                        totalLangK += allocs.get(aIdx).getPeriodCount();
+                    }
+                }
+                if (!langIdx.isEmpty() && totalLangK >= 2) {
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+                        boolean anyUnlockedOnDay = false;
+                        int frozenLang = 0;
+                        List<BoolVar> freeLang = new ArrayList<>();
+                        LinearArgument[] langExpr = new LinearArgument[pCount];
+                        boolean[] canLang = new boolean[pCount];
+                        boolean[] mustLang = new boolean[pCount];
+
+                        for (int p = 0; p < pCount; p++) {
+                            SlotKey sk = SlotKey.of(sc, day, p + 1);
+                            if (!unlocked.contains(sk)) {
+                                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                boolean isL = sa != null && config.isLinguisticSubject(sa.subject());
+                                if (isL) frozenLang++;
+                                canLang[p] = isL;
+                                mustLang[p] = isL;
+                                langExpr[p] = LinearExpr.constant(isL ? 1 : 0);
+                            } else if (vars[c][d][p] != null) {
+                                anyUnlockedOnDay = true;
+                                LinearExprBuilder lSum = LinearExpr.newBuilder();
+                                int terms = 0;
+                                for (Map.Entry<Integer, BoolVar> ve : vars[c][d][p].entrySet()) {
+                                    if (langIdx.contains(ve.getKey())) {
+                                        lSum.add(ve.getValue());
+                                        freeLang.add(ve.getValue());
+                                        terms++;
+                                    }
+                                }
+                                if (terms > 0) {
+                                    canLang[p] = true;
+                                    langExpr[p] = lSum.build();
+                                } else {
+                                    langExpr[p] = LinearExpr.constant(0);
+                                }
+                            } else {
+                                langExpr[p] = LinearExpr.constant(0);
+                            }
+                        }
+                        if (!anyUnlockedOnDay) continue;
+
+                        if (avoidConsecLang && pCount >= 2) {
+                            for (int p = 0; p < pCount - 1; p++) {
+                                if (hasRecess && recessP > 0 && (p + 1) == recessP) continue;
+                                if (!canLang[p] || !canLang[p + 1] || (mustLang[p] && mustLang[p + 1])) continue;
+                                BoolVar adj = model.newBoolVar(String.format("rs8a_c%d_d%d_p%d", c, d, p));
+                                model.addLessOrEqual(adj, langExpr[p]);
+                                model.addLessOrEqual(adj, langExpr[p + 1]);
+                                model.addGreaterOrEqual(
+                                        LinearExpr.newBuilder().add(adj).add(1).build(),
+                                        LinearExpr.newBuilder().add(langExpr[p]).add(langExpr[p + 1]).build()
+                                );
+                                obj.addTerm(adj, (long) wS8 * SOFT_OBJECTIVE_SCALE);
+                            }
+                        }
+
+                        if (!freeLang.isEmpty() && totalLangK > maxLangPerDaySoft && pCount > maxLangPerDaySoft) {
+                            LinearExprBuilder lDay = LinearExpr.newBuilder();
+                            lDay.add(frozenLang);
+                            freeLang.forEach(lDay::add);
+                            IntVar load = model.newIntVar(0, pCount, String.format("rs8l_c%d_d%d", c, d));
+                            model.addEquality(load, lDay.build());
+                            IntVar exc = model.newIntVar(0, pCount, String.format("rs8e_c%d_d%d", c, d));
+                            model.addMaxEquality(exc, new LinearArgument[]{
+                                    LinearExpr.constant(0),
+                                    LinearExpr.newBuilder().add(load).add(-maxLangPerDaySoft).build()
+                            });
+                            obj.addTerm(exc, (long) wS8 * SOFT_OBJECTIVE_SCALE);
+                        }
+                    }
+                }
+            }
+
+            // S9: General Weekly Subject Spread (missing days when non-lab K >= numDays)
+            int wS9 = config.getWeight("S9", 35);
+            if (config.isSoftConstraintEnabled("S9") && wS9 > 0 && numDays >= 2) {
+                Map<String, List<Integer>> regularMap = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+                for (Map.Entry<String, List<Integer>> entry : regularMap.entrySet()) {
+                    String subjKey = entry.getKey();
+                    Set<Integer> idxSet = new HashSet<>(entry.getValue());
+                    int totalK = 0;
+                    for (int idx : idxSet) totalK += allocs.get(idx).getPeriodCount();
+                    if (totalK < numDays) continue;
+
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int pCount = config.getDailyPeriods(day);
+                        int frozenCount = 0;
+                        List<BoolVar> freeVars = new ArrayList<>();
+                        for (int p = 0; p < pCount; p++) {
+                            SlotKey sk = SlotKey.of(sc, day, p + 1);
+                            if (!unlocked.contains(sk)) {
+                                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                                if (sa != null && !config.isPracticalOrLab(sa.subject())
+                                        && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey)) {
+                                    frozenCount++;
+                                }
+                            } else if (vars[c][d][p] != null) {
+                                for (Map.Entry<Integer, BoolVar> ve : vars[c][d][p].entrySet()) {
+                                    if (idxSet.contains(ve.getKey())) freeVars.add(ve.getValue());
+                                }
+                            }
+                        }
+                        if (frozenCount > 0 || freeVars.isEmpty()) continue;
+                        BoolVar miss = model.newBoolVar(String.format("rs9m_c%d_d%d_%s", c, d, subjKey.replaceAll("[^A-Z0-9]", "")));
+                        LinearExprBuilder sum = LinearExpr.newBuilder();
+                        freeVars.forEach(sum::add);
+                        sum.add(miss);
+                        model.addGreaterOrEqual(sum.build(), 1);
+                        obj.addTerm(miss, (long) wS9 * SOFT_OBJECTIVE_SCALE);
+                    }
+                }
+            }
         }
 
         return obj.build();
@@ -1916,6 +2188,45 @@ public class AdaptiveRepairSolver {
             int remAllowed = Math.max(0, 1 - frozenSpecials);
             LinearExprBuilder sum = LinearExpr.newBuilder();
             freeSpecials.forEach(sum::add);
+            model.addLessOrEqual(sum.build(), remAllowed);
+        }
+    }
+
+    private static void addRegularSubjectBucketLimit(
+            CpModel model,
+            SchoolClass sc,
+            Day day,
+            int startIdx,
+            int endIdx,
+            String subjKey,
+            Set<Integer> idxSet,
+            Set<SlotKey> unlocked,
+            Map<String, ScheduleAssignment> baselineSlotMap,
+            Map<Integer, BoolVar>[] dayVars,
+            SchoolConfig config
+    ) {
+        int frozen = 0;
+        List<BoolVar> free = new ArrayList<>();
+        for (int p = startIdx; p < endIdx; p++) {
+            SlotKey sk = SlotKey.of(sc, day, p + 1);
+            if (!unlocked.contains(sk)) {
+                ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
+                if (sa != null && !config.isPracticalOrLab(sa.subject())
+                        && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey)) {
+                    frozen++;
+                }
+            } else if (dayVars[p] != null) {
+                for (Map.Entry<Integer, BoolVar> entry : dayVars[p].entrySet()) {
+                    if (idxSet.contains(entry.getKey())) {
+                        free.add(entry.getValue());
+                    }
+                }
+            }
+        }
+        if (!free.isEmpty()) {
+            int remAllowed = Math.max(0, 1 - frozen);
+            LinearExprBuilder sum = LinearExpr.newBuilder();
+            free.forEach(sum::add);
             model.addLessOrEqual(sum.build(), remAllowed);
         }
     }
@@ -2124,13 +2435,13 @@ public class AdaptiveRepairSolver {
             teacherWorkloadChanges.add(new TeacherWorkloadChange(tCode, t.getFullName(), movedSlotsForT, dayDeltas));
         }
 
-        // Compute soft objective impacts across all 6 evaluated objectives S1–S6
+        // Compute soft objective impacts across all 9 evaluated objectives S1–S9
         Map<String, ScheduleValidator.ConstraintCheck> beforeChecks = indexChecks(baselineVal);
         Map<String, ScheduleValidator.ConstraintCheck> afterChecks = indexChecks(candVal);
         List<SoftImpactSummary> softImpacts = new ArrayList<>();
         int s1Delta = 0, s2Delta = 0, s3Delta = 0, s4Delta = 0, s5Delta = 0, s6Delta = 0;
 
-        for (String cid : List.of("S1", "S2", "S3", "S4", "S5", "S6")) {
+        for (String cid : List.of("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")) {
             ScheduleValidator.ConstraintCheck bc = beforeChecks.get(cid);
             ScheduleValidator.ConstraintCheck ac = afterChecks.get(cid);
             boolean evaluated = (ac != null && ac.activeInSolver()) || (bc != null && bc.activeInSolver());
@@ -2352,8 +2663,8 @@ public class AdaptiveRepairSolver {
 
     private static List<ObjectiveHierarchyDoc> documentedHierarchy() {
         return List.of(
-                new ObjectiveHierarchyDoc("H1–H10 & HARD_LOCK", 0, "1 (Strict)",
-                        "All hard scheduling constraints and HARD_LOCK slots enforced as strict feasibility requirements."),
+                new ObjectiveHierarchyDoc("H1–H11 & HARD_LOCK", 0, "1 (Strict)",
+                        "All hard scheduling constraints (including H11 recess separation and S7 when HARD) and HARD_LOCK slots enforced as strict feasibility requirements."),
                 new ObjectiveHierarchyDoc("PROTECTED Slot Displacement", W_MOVE_PROTECTED, "2 (50x Flexible)",
                         "Prevents moving PROTECTED assignments unless no pure-FLEXIBLE repair exists."),
                 new ObjectiveHierarchyDoc("FLEXIBLE Slot Displacement", W_MOVE_FLEXIBLE, "3 (> Max Soft Swing)",
@@ -2364,8 +2675,8 @@ public class AdaptiveRepairSolver {
                         "Minimizes shifts in each teacher's daily lecture count relative to baseline."),
                 new ObjectiveHierarchyDoc("Distinct Classes Disrupted", W_CLASS_DISRUPTED, "5",
                         "Prefers keeping repair moves inside already-affected classes."),
-                new ObjectiveHierarchyDoc("Evaluated Soft Objectives (S1–S6)", SOFT_OBJECTIVE_SCALE, "6 (25x Weight Scale)",
-                        "Preserves or improves all six evaluated soft objectives (S1–S6) across configured weights (0..500)."),
+                new ObjectiveHierarchyDoc("Evaluated Soft Objectives (S1–S9)", SOFT_OBJECTIVE_SCALE, "6 (25x Weight Scale)",
+                        "Preserves or improves all active evaluated soft objectives (S1–S9) across configured weights (0..500)."),
                 new ObjectiveHierarchyDoc("Subject Placement Tie-Breaker", W_PLACEMENT_DAY_SHIFT, "7 (< Scaled Soft)",
                         "Breaks ties among equal-disruption repairs by preferring original subject day/period alignment.")
         );

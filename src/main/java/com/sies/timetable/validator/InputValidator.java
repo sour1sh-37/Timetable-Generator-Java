@@ -426,6 +426,46 @@ public class InputValidator {
                                 sc.getDisplayName(), pePeriods, compPeriods, maxPePlusCompUnderH10)
                 ));
             }
+
+            // H11 & S7 (HARD) weekly capacity per non-lab subject
+            boolean h11Enabled = config.isHardConstraintEnabled("H11");
+            boolean s7Hard = config.isSameSubjectConsecutiveHard();
+            if (h11Enabled || s7Hard) {
+                Map<String, Integer> regSubjTotals = new LinkedHashMap<>();
+                for (TeachingAllocation a : cAllocs) {
+                    if (a.getSubject() == null || config.isPracticalOrLab(a.getSubject())) continue;
+                    String key = a.getSubject().getNormalizedName().toUpperCase().trim();
+                    regSubjTotals.merge(key, a.getPeriodCount(), Integer::sum);
+                }
+                int maxH11 = computeMaxRegularSubjectUnderH11(config);
+                int maxS7 = computeMaxRegularSubjectUnderS7Hard(config);
+                for (Map.Entry<String, Integer> e : regSubjTotals.entrySet()) {
+                    if (h11Enabled && e.getValue() > maxH11) {
+                        checks.add(new ValidationCheckResult(
+                                "H11_Recess_Separation_Capacity",
+                                sc.getDisplayName() + " • " + e.getKey(),
+                                "Recess Separation (H11)",
+                                "FAIL",
+                                "<= " + maxH11 + " periods/week under H11",
+                                e.getValue() + " periods/week",
+                                String.format("Subject %s in %s has %d weekly periods, exceeding the maximum of %d possible when H11 requires repeated daily lectures to be split across recess (at most 2/recess day, 1/non-recess day). Enable recess on active days, reduce periods, or disable H11.",
+                                        e.getKey(), sc.getDisplayName(), e.getValue(), maxH11)
+                        ));
+                    }
+                    if (s7Hard && e.getValue() > maxS7) {
+                        checks.add(new ValidationCheckResult(
+                                "S7_Same_Subject_Adjacency_Capacity",
+                                sc.getDisplayName() + " • " + e.getKey(),
+                                "No Consecutive Same Subject (S7 Hard)",
+                                "FAIL",
+                                "<= " + maxS7 + " non-consecutive periods/week under S7 HARD",
+                                e.getValue() + " periods/week",
+                                String.format("Subject %s in %s has %d weekly periods, exceeding the maximum of %d non-consecutive slots available under S7 HARD mode.",
+                                        e.getKey(), sc.getDisplayName(), e.getValue(), maxS7)
+                        ));
+                    }
+                }
+            }
         }
 
         if (h6Enabled || h7Enabled) {
@@ -491,6 +531,39 @@ public class InputValidator {
         int total = 0;
         for (Day d : config.getDays()) {
             total += Math.min(Math.max(0, maxActPerDay), config.getDailyPeriods(d));
+        }
+        return total;
+    }
+
+    public static int computeMaxRegularSubjectUnderH11(SchoolConfig config) {
+        int total = 0;
+        for (Day d : config.getDays()) {
+            int pDay = config.getDailyPeriods(d);
+            if (pDay <= 0) continue;
+            boolean hasRecess = config.isRecessEnabled(d);
+            int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
+            if (hasRecess && recessP > 0 && recessP < pDay) {
+                total += 2;
+            } else {
+                total += 1;
+            }
+        }
+        return total;
+    }
+
+    public static int computeMaxRegularSubjectUnderS7Hard(SchoolConfig config) {
+        int total = 0;
+        for (Day d : config.getDays()) {
+            int pDay = config.getDailyPeriods(d);
+            if (pDay <= 0) continue;
+            boolean hasRecess = config.isRecessEnabled(d);
+            int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
+            if (hasRecess && recessP > 0 && recessP < pDay) {
+                total += (recessP + 1) / 2;
+                total += ((pDay - recessP) + 1) / 2;
+            } else {
+                total += (pDay + 1) / 2;
+            }
         }
         return total;
     }

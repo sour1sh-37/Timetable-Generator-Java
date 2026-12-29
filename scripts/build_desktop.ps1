@@ -26,13 +26,22 @@ python scripts/prepare_resources.py
 Write-Host ""
 Write-Host "[Step 3/4] Building production React frontend..."
 Push-Location frontend
-npm run build
+$npmCmd = if (Get-Command npm.cmd -ErrorAction SilentlyContinue) { "npm.cmd" } else { "npm" }
+& $npmCmd run build
+$feExit = $LASTEXITCODE
 Pop-Location
+if ($feExit -ne 0) {
+    throw "Frontend production build failed with exit code $feExit"
+}
 
 # Step 4: Tauri Desktop Packaging & NSIS Installer Generation
 Write-Host ""
 Write-Host "[Step 4/4] Building Tauri Windows Application and NSIS Installer..."
-npx @tauri-apps/cli build
+$npxCmd = if (Get-Command npx.cmd -ErrorAction SilentlyContinue) { "npx.cmd" } else { "npx" }
+& $npxCmd @tauri-apps/cli build
+if ($LASTEXITCODE -ne 0) {
+    throw "Tauri build failed with exit code $LASTEXITCODE"
+}
 
 # Step 5: Mirror Installer to Root Directory for Direct Access
 $tauriCfg = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
@@ -44,6 +53,9 @@ $installerSrc = "src-tauri\target\release\bundle\nsis\$installerName"
 if (Test-Path $installerSrc) {
     Copy-Item $installerSrc $installerName -Force
     Write-Host "   [OK] Staged installer in root project directory: $installerName"
+    $namedRelease = "SIES-Timetable-Generator-${appVersion}-Setup.exe"
+    Copy-Item $installerSrc $namedRelease -Force
+    Write-Host "   [OK] Staged release installer: $namedRelease"
 } else {
     throw "Expected NSIS installer was not produced at: $installerSrc"
 }

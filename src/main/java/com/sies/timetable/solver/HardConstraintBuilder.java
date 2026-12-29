@@ -11,7 +11,7 @@ import com.sies.timetable.reconciliation.AllocationReconciler;
 import java.util.*;
 
 /**
- * Builds and enforces Hard Constraints (H1 through H10) on the CP-SAT model.
+ * Builds and enforces Hard Constraints (H1 through H11, plus S7 when configured as HARD) on the CP-SAT model.
  */
 public class HardConstraintBuilder {
 
@@ -326,7 +326,93 @@ public class HardConstraintBuilder {
             }
         }
 
+        // -------------------------------------------------------------
+        // H11: Separate Repeated Daily Regular Subject Lectures Using Recess
+        // Practical/lab subjects are exempted so double practical blocks remain allowed.
+        // -------------------------------------------------------------
+        if (config.isHardConstraintEnabled("H11")) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> regularSubjectAllocs = groupRegularSubjectAllocs(allocs, config);
+
+                for (List<Integer> subjIndices : regularSubjectAllocs.values()) {
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = config.getDays().get(d);
+                        int numPeriodsForDay = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                        if (hasRecess && recessP > 0 && recessP < numPeriodsForDay) {
+                            LinearExprBuilder preSum = LinearExpr.newBuilder();
+                            LinearExprBuilder postSum = LinearExpr.newBuilder();
+                            for (int p = 0; p < recessP; p++) {
+                                for (int aIdx : subjIndices) preSum.add(x[c][d][p][aIdx]);
+                            }
+                            for (int p = recessP; p < numPeriodsForDay; p++) {
+                                for (int aIdx : subjIndices) postSum.add(x[c][d][p][aIdx]);
+                            }
+                            model.addLessOrEqual(preSum.build(), 1);
+                            model.addLessOrEqual(postSum.build(), 1);
+                        } else {
+                            // No recess on this day: cannot separate repeated lectures across recess
+                            LinearExprBuilder daySum = LinearExpr.newBuilder();
+                            for (int p = 0; p < numPeriodsForDay; p++) {
+                                for (int aIdx : subjIndices) daySum.add(x[c][d][p][aIdx]);
+                            }
+                            model.addLessOrEqual(daySum.build(), 1);
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S7 (HARD mode): Block Consecutive Regular Lectures of the Same Subject
+        // Practical/lab blocks are exempt. Recess separates sessions.
+        // -------------------------------------------------------------
+        if (config.isSameSubjectConsecutiveHard()) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> regularSubjectAllocs = groupRegularSubjectAllocs(allocs, config);
+
+                for (List<Integer> subjIndices : regularSubjectAllocs.values()) {
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = config.getDays().get(d);
+                        int numPeriodsForDay = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                        for (int p = 0; p < numPeriodsForDay - 1; p++) {
+                            // Do not treat periods across recess as consecutive
+                            if (hasRecess && recessP > 0 && (p + 1) == recessP) {
+                                continue;
+                            }
+                            LinearExprBuilder pairSum = LinearExpr.newBuilder();
+                            for (int aIdx : subjIndices) {
+                                pairSum.add(x[c][d][p][aIdx]);
+                                pairSum.add(x[c][d][p + 1][aIdx]);
+                            }
+                            model.addLessOrEqual(pairSum.build(), 1);
+                        }
+                    }
+                }
+            }
+        }
+
         return isTeaching;
+    }
+
+    static Map<String, List<Integer>> groupRegularSubjectAllocs(List<TeachingAllocation> allocs, SchoolConfig config) {
+        Map<String, List<Integer>> grouped = new LinkedHashMap<>();
+        for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+            Subject s = allocs.get(aIdx).getSubject();
+            if (config.isPracticalOrLab(s)) {
+                continue;
+            }
+            String key = s.getNormalizedName().toUpperCase().trim();
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(aIdx);
+        }
+        return grouped;
     }
 
     private static void applyConsecutiveLimits(CpModel model, IntVar[] dayTeaching, int startIdx, int endIdx, int maxCont) {

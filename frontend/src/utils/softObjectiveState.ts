@@ -10,10 +10,16 @@ export function isImplementedSoftObjective(
 }
 
 export function resolveSoftObjectiveState(
-  obj: Pick<SoftConstraintConfig, 'id' | 'enabled' | 'weight' | 'implementationStatus'>
+  obj: Pick<SoftConstraintConfig, 'id' | 'enabled' | 'weight' | 'mode' | 'implementationStatus'>
 ): UnifiedSoftObjectiveState {
   if (!isImplementedSoftObjective(obj)) {
     return 'NOT_EVALUATED';
+  }
+  if (obj.id === 'S7' && obj.mode === 'HARD') {
+    return 'ACTIVE';
+  }
+  if (obj.id === 'S7' && obj.mode === 'OFF') {
+    return 'INACTIVE';
   }
   return obj.enabled && obj.weight > 0 ? 'ACTIVE' : 'INACTIVE';
 }
@@ -38,13 +44,14 @@ export function mergeServerConstraints(
         activeInSolver: false,
       };
     } else {
+      const isS7Hard = combined.id === 'S7' && combined.mode === 'HARD';
+      const isS7Off = combined.id === 'S7' && combined.mode === 'OFF';
+      const active = isS7Hard || (!isS7Off && Boolean(combined.enabled && combined.weight > 0));
       mergedSoft[key] = {
         ...combined,
-        implementationStatus:
-          combined.enabled && combined.weight > 0
-            ? 'IMPLEMENTED_AND_EVALUATED'
-            : 'DISABLED',
-        activeInSolver: Boolean(combined.enabled && combined.weight > 0),
+        enabled: isS7Hard ? true : isS7Off ? false : combined.enabled,
+        implementationStatus: active ? 'IMPLEMENTED_AND_EVALUATED' : 'DISABLED',
+        activeInSolver: active,
       };
     }
   }
@@ -81,6 +88,7 @@ export function toggleSoftConstraintUpdate(
         ...target,
         enabled: nextEnabled,
         weight: nextWeight,
+        ...(id === 'S7' ? { mode: nextEnabled ? 'SOFT' : 'OFF' } : {}),
         implementationStatus: active ? 'IMPLEMENTED_AND_EVALUATED' : 'DISABLED',
         activeInSolver: active,
       },
@@ -98,7 +106,8 @@ export function applySoftWeightUpdate(
     return null;
   }
   const clampedWeight = Math.max(0, Math.min(500, Math.round(Number.isFinite(weight) ? weight : 0)));
-  const active = clampedWeight > 0;
+  const isHardS7 = id === 'S7' && target.mode === 'HARD';
+  const active = isHardS7 || clampedWeight > 0;
   return {
     ...current,
     softConstraints: {
@@ -107,6 +116,7 @@ export function applySoftWeightUpdate(
         ...target,
         weight: clampedWeight,
         enabled: active,
+        ...(id === 'S7' && !isHardS7 ? { mode: clampedWeight > 0 ? 'SOFT' : 'OFF' } : {}),
         implementationStatus: active ? 'IMPLEMENTED_AND_EVALUATED' : 'DISABLED',
         activeInSolver: active,
       },

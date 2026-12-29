@@ -156,7 +156,7 @@ public class CpSatTimetableSolver {
             // =============================================================
             // PHASE 1: Find Feasible Schedule Baseline (H1 through H10)
             // =============================================================
-            System.out.println("  [Phase 1] Solving pure hard constraint satisfaction baseline (H1–H10)...");
+            System.out.println("  [Phase 1] Solving pure hard constraint satisfaction baseline (H1–H11)...");
             long tBuild1Start = System.currentTimeMillis();
             CpModel satModel = new CpModel();
             IntVar[][][][] xSat = new IntVar[numClasses][numDays][][];
@@ -280,7 +280,7 @@ public class CpSatTimetableSolver {
             // =============================================================
             // PHASE 2: Optimization with Soft Constraints & Warm Start Hints
             // =============================================================
-            System.out.println("  [Phase 2] Optimizing soft constraints with warm start (S1–S6 configurable objectives)...");
+            System.out.println("  [Phase 2] Optimizing soft constraints with warm start (S1–S9 configurable objectives)...");
             long tBuild2Start = System.currentTimeMillis();
             CpModel optModel = new CpModel();
             IntVar[][][][] xOpt = new IntVar[numClasses][numDays][][];
@@ -819,6 +819,87 @@ public class CpSatTimetableSolver {
                                 lit.getIndex(), "H10", "P.E. & Computer Same-Day Partition",
                                 sc.getDisplayName(), "CLASS"
                         ));
+                    }
+                }
+            }
+
+            // H11 per class repeated daily regular subject separated by recess
+            if (config.isHardConstraintEnabled("H11")) {
+                for (int c = 0; c < numClasses; c++) {
+                    SchoolClass sc = recResult.classes().get(c);
+                    List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                    Map<String, List<Integer>> regularMap = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+                    if (!regularMap.isEmpty()) {
+                        BoolVar lit = diagModel.newBoolVar("assume_H11_" + sc.getCanonicalName());
+                        for (List<Integer> subjIndices : regularMap.values()) {
+                            for (int d = 0; d < numDays; d++) {
+                                Day day = config.getDays().get(d);
+                                int pDay = config.getDailyPeriods(day);
+                                boolean hasRecess = config.isRecessEnabled(day);
+                                int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+                                if (hasRecess && recessP > 0 && recessP < pDay) {
+                                    LinearExprBuilder preSum = LinearExpr.newBuilder();
+                                    LinearExprBuilder postSum = LinearExpr.newBuilder();
+                                    for (int p = 0; p < recessP; p++) {
+                                        for (int aIdx : subjIndices) preSum.add(x[c][d][p][aIdx]);
+                                    }
+                                    for (int p = recessP; p < pDay; p++) {
+                                        for (int aIdx : subjIndices) postSum.add(x[c][d][p][aIdx]);
+                                    }
+                                    diagModel.addLessOrEqual(preSum.build(), 1).onlyEnforceIf(lit);
+                                    diagModel.addLessOrEqual(postSum.build(), 1).onlyEnforceIf(lit);
+                                } else {
+                                    LinearExprBuilder daySum = LinearExpr.newBuilder();
+                                    for (int p = 0; p < pDay; p++) {
+                                        for (int aIdx : subjIndices) daySum.add(x[c][d][p][aIdx]);
+                                    }
+                                    diagModel.addLessOrEqual(daySum.build(), 1).onlyEnforceIf(lit);
+                                }
+                            }
+                        }
+                        diagModel.addAssumption(lit);
+                        assumptionMap.put(lit.getIndex(), new AssumptionDiagnosticEntry(
+                                lit.getIndex(), "H11", "Repeated Daily Lectures Separated by Recess",
+                                sc.getDisplayName(), "CLASS"
+                        ));
+                    }
+                }
+            }
+
+            // S7 (HARD mode) per class consecutive regular subject prohibition
+            if (config.isSameSubjectConsecutiveHard()) {
+                for (int c = 0; c < numClasses; c++) {
+                    SchoolClass sc = recResult.classes().get(c);
+                    List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                    Map<String, List<Integer>> regularMap = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+                    if (!regularMap.isEmpty()) {
+                        BoolVar lit = diagModel.newBoolVar("assume_S7_" + sc.getCanonicalName());
+                        boolean added = false;
+                        for (List<Integer> subjIndices : regularMap.values()) {
+                            for (int d = 0; d < numDays; d++) {
+                                Day day = config.getDays().get(d);
+                                int pDay = config.getDailyPeriods(day);
+                                boolean hasRecess = config.isRecessEnabled(day);
+                                int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+                                for (int p = 0; p < pDay - 1; p++) {
+                                    if (hasRecess && recessP > 0 && (p + 1) == recessP) continue;
+                                    LinearExprBuilder pairSum = LinearExpr.newBuilder();
+                                    for (int aIdx : subjIndices) {
+                                        pairSum.add(x[c][d][p][aIdx]);
+                                        pairSum.add(x[c][d][p + 1][aIdx]);
+                                    }
+                                    diagModel.addLessOrEqual(pairSum.build(), 1).onlyEnforceIf(lit);
+                                    added = true;
+                                }
+                            }
+                        }
+                        if (added) {
+                            diagModel.addAssumption(lit);
+                            assumptionMap.put(lit.getIndex(), new AssumptionDiagnosticEntry(
+                                    lit.getIndex(), "S7", "No Consecutive Same-Subject Lectures (Hard Mode)",
+                                    sc.getDisplayName(), "CLASS"
+                            ));
+                        }
                     }
                 }
             }

@@ -463,6 +463,38 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     queueConstraintSync(updatedConstraints);
   };
 
+  const handleSoftExtraChange = (
+    id: string,
+    patch: { mode?: 'OFF' | 'SOFT' | 'HARD'; avoidConsecutiveLanguages?: boolean; maxLanguagesPerDaySoft?: number }
+  ) => {
+    if (isSaving || !model) return;
+    const target = currentConstraints.softConstraints[id];
+    if (!target) return;
+    const nextMode = patch.mode ?? target.mode;
+    const nextEnabled = id === 'S7' && nextMode ? nextMode !== 'OFF' : target.enabled;
+    const nextWeight = id === 'S7' && nextMode === 'SOFT' && target.weight <= 0 ? (target.defaultWeight || 70) : target.weight;
+    const active = id === 'S7' && nextMode === 'HARD' ? true : nextEnabled && nextWeight > 0;
+    const updatedConstraints: ConstraintsSetupDto = {
+      ...currentConstraints,
+      softConstraints: {
+        ...currentConstraints.softConstraints,
+        [id]: {
+          ...target,
+          ...patch,
+          ...(id === 'S7' && nextMode ? { mode: nextMode, enabled: nextEnabled, weight: nextWeight } : {}),
+          implementationStatus: active ? 'IMPLEMENTED_AND_EVALUATED' : 'DISABLED',
+          activeInSolver: active,
+        },
+      },
+    };
+    setModel({
+      ...model,
+      constraints: updatedConstraints,
+    });
+    setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
+  };
+
   const handleResetConstraints = () => {
     if (!model) return;
     if (!window.confirm('Reset all hard and soft constraints to official SIES APJ School default settings?')) {
@@ -1533,7 +1565,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       checked={newSubjIsLinguistic}
                       onChange={(e) => setNewSubjIsLinguistic(e.target.checked)}
                     />
-                    <span>Linguistic Break (S6)</span>
+                    <span>Language Subject (S6/S8)</span>
                   </label>
                 )}
               </div>
@@ -1580,7 +1612,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                         {subj.isLab ? (
                           <span style={{ color: 'var(--color-gold)' }}>Exclusive Lab Resource</span>
                         ) : subj.isLinguistic ? (
-                          <span style={{ color: 'var(--color-jade)' }}>Linguistic Break (S6)</span>
+                          <span style={{ color: 'var(--color-jade)' }}>Language Subject (S6/S8)</span>
                         ) : (
                           <span style={{ color: 'var(--color-ivory-subtle)' }}>Standard Classroom</span>
                         )}
@@ -2788,10 +2820,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraint-stat-box">
               <span className="constraint-stat-box__label">Mandatory Rules</span>
               <div className="constraint-stat-box__val">
-                {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 10 Active</span>
+                {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 11 Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                {activeHardCount === 10 ? 'All operational rules enabled' : `${10 - activeHardCount} optional rule(s) turned off`}
+                {activeHardCount === 11 ? 'All operational rules enabled' : `${11 - activeHardCount} optional rule(s) turned off`}
               </span>
             </div>
 
@@ -2808,10 +2840,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraint-stat-box">
               <span className="constraint-stat-box__label">Scheduling Preferences</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-brand)' }}>
-                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 6 Active</span>
+                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 9 Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                Total weight: {totalSoftWeight} across S1–S6
+                Total weight: {totalSoftWeight} across S1–S9
               </span>
             </div>
 
@@ -2836,21 +2868,21 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div className="constraints-section__title-group">
                 <h3>
                   <Shield size={18} className="text-jade" />{' '}
-                  Mandatory School Rules (H1–H10)
+                  Mandatory School Rules (H1–H11)
                 </h3>
                 <p>
                   Rules the timetable must satisfy so every class and teacher schedule works cleanly without clashes. Core rules (H3, H4, H9) cannot be disabled.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Badge variant={activeHardCount === 10 ? 'jade' : 'gold'} size="sm">
-                  {activeHardCount} / 10 Active
+                <Badge variant={activeHardCount === 11 ? 'jade' : 'gold'} size="sm">
+                  {activeHardCount} / 11 Active
                 </Badge>
               </div>
             </div>
 
             <div className="constraints-grid">
-              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10'].map((id) => {
+              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11'].map((id) => {
                 const c = currentConstraints.hardConstraints[id];
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
@@ -2986,21 +3018,21 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div className="constraints-section__title-group">
                 <h3>
                   <SlidersHorizontal size={18} className="text-brand" />{' '}
-                  Scheduling Preferences (S1–S6)
+                  Scheduling Preferences (S1–S9)
                 </h3>
                 <p>
-                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Active preferences (S1–S6) directly guide scheduling.
+                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Active preferences (S1–S9) directly guide scheduling.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="sm">
-                  {activeSoftCount} of 6 Active
+                  {activeSoftCount} of 9 Active
                 </Badge>
               </div>
             </div>
 
             <div className="constraints-grid">
-              {['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((id) => {
+              {['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9'].map((id) => {
                 const c = currentConstraints.softConstraints[id];
                 if (!c) return null;
                 const implemented = isImplementedSoftObjective(c);
@@ -3113,11 +3145,61 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                         <span>
                           {!implemented
                             ? 'Not Evaluated (No Effect)'
+                            : id === 'S7' && c.mode === 'HARD'
+                            ? 'Strict Hard Rule'
                             : isEnabled
                             ? 'Active'
                             : 'Inactive'}
                         </span>
                       </span>
+
+                      {id === 'S7' && (
+                        <div className="constraint-param-row" style={{ marginTop: '0.45rem' }}>
+                          <label>Enforcement Mode:</label>
+                          <select
+                            value={c.mode ?? (isEnabled ? 'SOFT' : 'OFF')}
+                            onChange={(e) =>
+                              handleSoftExtraChange('S7', { mode: e.target.value as 'OFF' | 'SOFT' | 'HARD' })
+                            }
+                            className="setup-select"
+                            style={{ width: '150px', padding: '0.25rem 0.45rem', fontSize: 'var(--text-xs)' }}
+                          >
+                            <option value="OFF">Off (Allow)</option>
+                            <option value="SOFT">Preferred (Soft)</option>
+                            <option value="HARD">Strict (Hard Rule)</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {id === 'S8' && isEnabled && (
+                        <div style={{ marginTop: '0.45rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: 'var(--text-xs)', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={c.avoidConsecutiveLanguages !== false}
+                              onChange={(e) =>
+                                handleSoftExtraChange('S8', { avoidConsecutiveLanguages: e.target.checked })
+                              }
+                            />
+                            <span>Avoid consecutive languages</span>
+                          </label>
+                          <div className="constraint-param-row">
+                            <label>Languages/day soft limit:</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={6}
+                              value={c.maxLanguagesPerDaySoft ?? 2}
+                              onChange={(e) =>
+                                handleSoftExtraChange('S8', {
+                                  maxLanguagesPerDaySoft: Math.max(1, Math.min(6, parseInt(e.target.value, 10) || 2)),
+                                })
+                              }
+                              className="constraint-param-input"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -3184,7 +3266,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>HARD CONSTRAINTS</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-jade)', marginTop: '0.15rem' }}>
-                  {activeHardCount} of 10 Enabled
+                  {activeHardCount} of 11 Enabled
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
                   Mandatory: H3, H4, H9 Locked
@@ -3194,10 +3276,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>SOFT OBJECTIVES</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-brand)', marginTop: '0.15rem' }}>
-                  {activeSoftCount} / 6 Evaluated Active (Weight: {totalSoftWeight})
+                  {activeSoftCount} / 9 Evaluated Active (Weight: {totalSoftWeight})
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
-                  All S1–S6 Weighted &amp; Evaluated in Solver
+                  All S1–S9 Weighted &amp; Evaluated in Solver
                 </div>
               </div>
 
@@ -3386,7 +3468,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                     checked={editingSubject.isLinguistic}
                     onChange={(e) => setEditingSubject({ ...editingSubject, isLinguistic: e.target.checked })}
                   />
-                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>Linguistic Break Subject (counts as S6 variety break between heavy quantitative runs)</span>
+                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>Language Subject (drives S6 variety break &amp; S8 language distribution)</span>
                 </label>
               )}
             </div>

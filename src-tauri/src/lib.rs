@@ -203,20 +203,34 @@ impl AppState {
     }
 }
 
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn spawn_java_backend(
     java_bin: &Path,
     backend_jar: &Path,
     working_dir: &Path,
     port: u16,
 ) -> Result<Child, String> {
-    let mut cmd = Command::new(java_bin);
+    let java_clean = strip_windows_verbatim(java_bin);
+    let jar_clean = strip_windows_verbatim(backend_jar);
+    let cwd_clean = strip_windows_verbatim(working_dir);
+    let mut cmd = Command::new(&java_clean);
     cmd.arg("--enable-native-access=ALL-UNNAMED")
         .arg("-Djava.awt.headless=true")
         .arg("-jar")
-        .arg(backend_jar)
+        .arg(&jar_clean)
         .arg("--server")
         .arg(port.to_string())
-        .current_dir(working_dir);
+        .current_dir(&cwd_clean);
 
     #[cfg(windows)]
     {
@@ -322,7 +336,7 @@ fn copy_dir_contents(src: &Path, dst: &Path) {
 }
 
 fn resolve_backend_jar(dir: &Path) -> Option<PathBuf> {
-    let preferred = dir.join("timetable-generator-1.4.2.jar");
+    let preferred = dir.join("timetable-generator-1.4.3.jar");
     if preferred.exists() {
         return Some(preferred);
     }
@@ -467,12 +481,25 @@ fn wait_for_health(port: u16, max_duration: Duration) -> Result<(), String> {
                 "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
             );
             if stream.write_all(request.as_bytes()).is_ok() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                let mut full_resp = Vec::with_capacity(1024);
                 let mut buf = [0u8; 512];
-                if let Ok(n) = stream.read(&mut buf) {
-                    let resp = String::from_utf8_lossy(&buf[..n]);
-                    if resp.contains("200 OK") && resp.contains("\"status\"") {
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    full_resp.extend_from_slice(&buf[..n]);
+                    if full_resp.len() >= 8192 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&full_resp);
+                    if text.contains("200 OK") && text.contains("\"status\"") {
                         return Ok(());
                     }
+                }
+                let resp = String::from_utf8_lossy(&full_resp);
+                if resp.contains("200 OK") && resp.contains("\"status\"") {
+                    return Ok(());
                 }
             }
         }

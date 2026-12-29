@@ -432,6 +432,9 @@ export interface SoftConstraintConfig {
   enabled: boolean;
   weight: number;
   defaultWeight: number;
+  mode?: 'OFF' | 'SOFT' | 'HARD';
+  avoidConsecutiveLanguages?: boolean;
+  maxLanguagesPerDaySoft?: number;
   implementationStatus?: ObjectiveImplementationStatus | string;
   activeInSolver?: boolean;
   canonicalDefinition?: string;

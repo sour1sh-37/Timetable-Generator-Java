@@ -255,7 +255,7 @@ public class SolverDiagnosticsService {
             }
             case "INFEASIBLE" -> {
                 title = "No Feasible Schedule Exists Under Current Rules";
-                summaryExplanation = "OR-Tools proved the active hard constraints (H1–H10) and allocations cannot be satisfied simultaneously."
+                summaryExplanation = "OR-Tools proved the active hard constraints (H1–H11) and allocations cannot be satisfied simultaneously."
                         + (coreConstraints.isEmpty()
                         ? " Inspect the conflicting constraints and bottleneck diagnostics below."
                         : " Conflicting rules identified in core: " + String.join(", ", coreConstraints) + ".");
@@ -449,7 +449,9 @@ public class SolverDiagnosticsService {
     private static String extractRuleId(String cat) {
         if (cat.startsWith("H1_H6")) return "H1+H6";
         if (cat.startsWith("H6_H7")) return "H6/H7";
+        if (cat.startsWith("H11")) return "H11";
         if (cat.startsWith("H10")) return "H10";
+        if (cat.startsWith("S7")) return "S7";
         if (cat.startsWith("H1")) return "H1";
         if (cat.startsWith("H2")) return "H2";
         if (cat.startsWith("H3")) return "H3";
@@ -474,6 +476,8 @@ public class SolverDiagnosticsService {
             case "H6_H7_PE_Teacher_Capacity" -> "P.E. Teacher Eligible Slot Capacity (H6/H7)";
             case "H8_Daily_Activity_Capacity" -> "Daily Activity Period Budget (H8)";
             case "H10_PE_Computer_Partition_Capacity" -> "P.E. & Computer Partition Budget (H10)";
+            case "H11_Recess_Separation_Capacity" -> "Repeated Subject Recess Separation Budget (H11)";
+            case "S7_Same_Subject_Adjacency_Capacity" -> "Non-Consecutive Subject Slot Budget (S7 Hard)";
             case "DATA_QUALITY_ISSUE" -> "Unassigned Class Teacher Data Notice";
             default -> cat.replace('_', ' ');
         };
@@ -499,6 +503,10 @@ public class SolverDiagnosticsService {
                     "Increase H8 max daily activity periods in Timetable Rules or reduce activity subject counts.";
             case "H10_PE_Computer_Partition_Capacity" ->
                     "Enable recess on all active days with P.E./Computer, or disable H10 in Timetable Rules.";
+            case "H11_Recess_Separation_Capacity" ->
+                    "Enable recess on active days, reduce the repeated subject's weekly lectures, or disable H11 in Timetable Rules.";
+            case "S7_Same_Subject_Adjacency_Capacity" ->
+                    "Switch S7 (Same-Subject Consecutive Periods) from HARD to SOFT/OFF, or reduce the subject's weekly periods.";
             case "DATA_QUALITY_ISSUE" ->
                     "Optional: assign a Class Teacher with teaching periods in this division in School Setup -> Faculty.";
             default -> "Inspect allocations and active constraints in School Setup and Timetable Rules.";
@@ -514,6 +522,8 @@ public class SolverDiagnosticsService {
             case "H7" -> "Disable H7 post-recess P.E. prohibition if P.E. slots are overly restricted.";
             case "H8" -> "Increase H8 daily activity period cap (currently " + (config != null ? config.getH8MaxActivityPeriodsPerDay() : 2) + ") or reduce activity periods.";
             case "H10" -> "Disable H10 P.E./Computer recess partition or ensure recess is enabled on days with both subjects.";
+            case "H11" -> "Enable recess on active days so repeated daily lectures can be split across recess, or disable H11 in Timetable Rules.";
+            case "S7" -> "Switch S7 (Same-Subject Consecutive Periods) from HARD to SOFT or OFF in Timetable Rules.";
             default -> "Review allocations and active hard rules in School Setup and Timetable Rules.";
         };
     }

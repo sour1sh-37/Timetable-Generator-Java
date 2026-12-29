@@ -68,11 +68,14 @@ public class SoftConstraintSystemTest {
         model.setWeeklyRequiredPeriodsPerClass(days.size() * periodsPerDay);
         model.setStandardRange(5, 5);
         model.setDivisionCount(5, 1);
-        for (int h = 1; h <= 10; h++) {
+        for (int h = 1; h <= 11; h++) {
             String hid = "H" + h;
             if (!SchoolConfig.isHardConstraintMandatory(hid)) {
                 model.setHardConstraintEnabled(hid, false);
             }
+        }
+        for (int s = 7; s <= 9; s++) {
+            model.setSoftConstraintEnabled("S" + s, false);
         }
         return model;
     }
@@ -135,13 +138,16 @@ public class SoftConstraintSystemTest {
         assertEquals(95L * 3, coeffs.getOrDefault("dev", 0L), "S4 coefficient sum must equal wS4 * teacher days");
         assertEquals(3, coeffs.size(), "On 3-day/2-period grid only S1 (excess), S2 (adj), and S4 (dev) terms apply");
 
-        // Now disable S1, S2, S3, S4, S5, S6 -> zero objective terms built!
+        // Now disable S1..S9 -> zero objective terms built!
         cfg.setSoftConstraintEnabled("S1", false);
         cfg.setSoftConstraintWeight("S2", 0);
         cfg.setSoftConstraintEnabled("S3", false);
         cfg.setSoftConstraintEnabled("S4", false);
         cfg.setSoftConstraintEnabled("S5", false);
         cfg.setSoftConstraintEnabled("S6", false);
+        cfg.setSoftConstraintEnabled("S7", false);
+        cfg.setSoftConstraintEnabled("S8", false);
+        cfg.setSoftConstraintEnabled("S9", false);
         CpModel disabledModel = new CpModel();
         IntVar[][][][] xd = new IntVar[1][numDays][2][allocs.size()];
         for (int d = 0; d < numDays; d++) {
@@ -397,9 +403,10 @@ public class SoftConstraintSystemTest {
             ManualTimetableModel.ProfessorEntry t1 = new ManualTimetableModel.ProfessorEntry("T1", "T01", false);
             t1.addAllocation(new ManualTimetableModel.AllocationEntry(math, List.of(sc), 6));
             activeModel.addProfessor(t1);
-            for (int h = 1; h <= 10; h++) {
+            for (int h = 1; h <= 11; h++) {
                 if (!SchoolConfig.isHardConstraintMandatory("H" + h)) activeModel.setHardConstraintEnabled("H" + h, false);
             }
+            reloaded.setHardConstraintEnabled("H11", false);
 
             AllocationReconciler.ReconciliationResult rec = activeModel.toReconciliationResult(reloaded);
             CpSatTimetableSolver.SolverResult solved = CpSatTimetableSolver.solve(rec, reloaded);

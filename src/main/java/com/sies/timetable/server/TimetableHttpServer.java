@@ -251,7 +251,7 @@ public class TimetableHttpServer {
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "UP");
                 response.put("service", "SIES APJ School Timetable Generator Engine");
-                response.put("apiVersion", "1.4.2");
+                response.put("apiVersion", "1.4.3");
                 response.put("port", getPort());
                 response.put("timestamp", System.currentTimeMillis());
                 response.put("jvm", jvmStats);
@@ -574,7 +574,7 @@ public class TimetableHttpServer {
                             }
                             // Overlay current in-memory constraint settings so workspace solves honor UI/API rule changes
                             SchoolConfig activeCfg = activeModel.buildSchoolConfig();
-                            for (int h = 1; h <= 10; h++) {
+                            for (int h = 1; h <= 11; h++) {
                                 String hid = "H" + h;
                                 wsConfig.setHardConstraintEnabled(hid, activeCfg.isHardConstraintEnabled(hid));
                             }
@@ -582,11 +582,15 @@ public class TimetableHttpServer {
                             wsConfig.setH5MaxConcurrentLabClasses(activeCfg.getH5MaxConcurrentLabClasses());
                             wsConfig.setH6ProhibitedPeriod(activeCfg.getH6ProhibitedPeriod());
                             wsConfig.setH8MaxActivityPeriodsPerDay(activeCfg.getH8MaxActivityPeriodsPerDay());
-                            for (int s = 1; s <= 6; s++) {
+                            for (int s = 1; s <= 9; s++) {
                                 String sid = "S" + s;
                                 wsConfig.setSoftConstraintEnabled(sid, activeCfg.isSoftConstraintEnabled(sid));
                                 wsConfig.setSoftConstraintWeight(sid, activeCfg.getWeight(sid, 0));
                             }
+                            wsConfig.setS7ConsecutiveMode(activeCfg.getS7ConsecutiveMode());
+                            wsConfig.setS8AvoidConsecutiveLanguages(activeCfg.isS8AvoidConsecutiveLanguages());
+                            wsConfig.setS8MaxLanguagesPerDaySoft(activeCfg.getS8MaxLanguagesPerDaySoft());
+                            wsConfig.setLinguisticSubjects(activeCfg.getLinguisticSubjects());
                         }
                         result = TimetableService.generate(detection, wsConfig, listener);
                     } else {
@@ -1690,6 +1694,10 @@ public class TimetableHttpServer {
                 "Fatigue management rule: partitions physical education and computer lab sessions across recess on days when both occur.",
                 false, model.isHardConstraintEnabled("H10"), null);
 
+        addHardConstraintInfo(hc, "H11", "Repeated Daily Lectures Separated by Recess",
+                "When a regular (non-lab) subject has two lectures on the same day, schedules one before recess and one after recess using the configured recess position.",
+                false, model.isHardConstraintEnabled("H11"), null);
+
         root.put("hardConstraints", hc);
 
         Map<String, Object> sc = new LinkedHashMap<>();
@@ -1717,6 +1725,23 @@ public class TimetableHttpServer {
                 "Avoids clustering more than 3 consecutive heavy academic periods without a co-curricular, special, or linguistic break.",
                 model.isSoftConstraintEnabled("S6"), model.getSoftConstraintWeight("S6", 20), 20);
 
+        Map<String, Object> s7Extra = new LinkedHashMap<>();
+        s7Extra.put("mode", model.getS7ConsecutiveMode());
+        addSoftConstraintInfo(sc, "S7", "Same-Subject Consecutive Periods",
+                "Avoids or prohibits scheduling two regular lectures of the same subject consecutively (practical/lab blocks remain exempt).",
+                model.isSoftConstraintEnabled("S7"), model.getSoftConstraintWeight("S7", 70), 70, s7Extra);
+
+        Map<String, Object> s8Extra = new LinkedHashMap<>();
+        s8Extra.put("avoidConsecutiveLanguages", model.isS8AvoidConsecutiveLanguages());
+        s8Extra.put("maxLanguagesPerDaySoft", model.getS8MaxLanguagesPerDaySoft());
+        addSoftConstraintInfo(sc, "S8", "Language Subject Distribution",
+                "Spreads configured language subjects (School Setup -> Subjects) to avoid consecutive language periods and excessive daily clustering.",
+                model.isSoftConstraintEnabled("S8"), model.getSoftConstraintWeight("S8", 45), 45, s8Extra);
+
+        addSoftConstraintInfo(sc, "S9", "General Weekly Subject Spread",
+                "Encourages scheduling every non-lab subject with weekly periods >= active school days at least once on each active day.",
+                model.isSoftConstraintEnabled("S9"), model.getSoftConstraintWeight("S9", 35), 35);
+
         root.put("softConstraints", sc);
         return root;
     }
@@ -1737,8 +1762,15 @@ public class TimetableHttpServer {
 
     private void addSoftConstraintInfo(Map<String, Object> target, String id, String name, String desc,
                                        boolean enabled, int weight, int defaultWeight) {
-        boolean implementedInSolver = id.matches("S[1-6]");
-        boolean activeInSolver = implementedInSolver && enabled && weight > 0;
+        addSoftConstraintInfo(target, id, name, desc, enabled, weight, defaultWeight, null);
+    }
+
+    private void addSoftConstraintInfo(Map<String, Object> target, String id, String name, String desc,
+                                       boolean enabled, int weight, int defaultWeight, Map<String, Object> extraParams) {
+        boolean implementedInSolver = id.matches("S[1-9]");
+        boolean isS7Hard = "S7".equals(id) && extraParams != null
+                && SchoolConfig.S7_MODE_HARD.equals(extraParams.get("mode"));
+        boolean activeInSolver = implementedInSolver && (isS7Hard || (enabled && weight > 0));
         String implStatus = !implementedInSolver
                 ? "NOT_IMPLEMENTED"
                 : (activeInSolver ? "IMPLEMENTED_AND_EVALUATED" : "DISABLED");
@@ -1747,11 +1779,14 @@ public class TimetableHttpServer {
         info.put("id", id);
         info.put("name", name);
         info.put("description", desc);
-        info.put("enabled", implementedInSolver && enabled);
+        info.put("enabled", implementedInSolver && (isS7Hard || enabled));
         info.put("weight", implementedInSolver ? weight : 0);
         info.put("defaultWeight", defaultWeight);
         info.put("implementationStatus", implStatus);
         info.put("activeInSolver", activeInSolver);
+        if (extraParams != null) {
+            info.putAll(extraParams);
+        }
 
         switch (id) {
             case "S1" -> {
@@ -1776,6 +1811,18 @@ public class TimetableHttpServer {
             }
             case "S6" -> {
                 info.put("canonicalDefinition", "Class Academic Variety & Sequencing (penalizes >3 consecutive heavy academic periods without co-curricular, special, or linguistic breaks).");
+                info.put("hasDefinitionConflict", false);
+            }
+            case "S7" -> {
+                info.put("canonicalDefinition", "Same-Subject Consecutive Periods (OFF / SOFT / HARD; exempts practical/lab blocks; recess breaks sessions).");
+                info.put("hasDefinitionConflict", false);
+            }
+            case "S8" -> {
+                info.put("canonicalDefinition", "Language Subject Distribution driven by subjects.linguistic (avoids consecutive language periods and daily clustering above soft threshold).");
+                info.put("hasDefinitionConflict", false);
+            }
+            case "S9" -> {
+                info.put("canonicalDefinition", "General Weekly Subject Spread (encourages at least 1 period per active day for non-lab subjects with weekly allocation >= active days).");
                 info.put("hasDefinitionConflict", false);
             }
             default -> info.put("hasDefinitionConflict", false);
@@ -1841,22 +1888,26 @@ public class TimetableHttpServer {
         if (scObj instanceof Map<?, ?> scMap) {
             for (Map.Entry<?, ?> e : scMap.entrySet()) {
                 String id = e.getKey().toString().trim().toUpperCase();
-                if (!id.matches("S[1-6]")) {
+                if (!id.matches("S[1-9]")) {
                     continue;
                 }
                 if (e.getValue() instanceof Map<?, ?> em) {
                     boolean hasEnabled = em.containsKey("enabled");
                     boolean hasWeight = em.containsKey("weight");
+                    boolean hasMode = em.containsKey("mode");
                     Integer parsedWeight = hasWeight ? requireInt(em.get("weight"), id + ".weight") : null;
                     if (parsedWeight != null) {
                         model.setSoftConstraintWeight(id, parsedWeight);
-                        if (parsedWeight == 0) {
+                        if (parsedWeight == 0 && !("S7".equals(id) && hasMode && SchoolConfig.S7_MODE_HARD.equalsIgnoreCase(String.valueOf(em.get("mode"))))) {
                             model.setSoftConstraintEnabled(id, false);
-                        } else if (!hasEnabled) {
+                        } else if (!hasEnabled && !hasMode) {
                             model.setSoftConstraintEnabled(id, true);
                         }
                     }
-                    if (hasEnabled) {
+                    if ("S7".equals(id) && hasMode && em.get("mode") != null) {
+                        String normMode = SchoolConfig.normalizeS7Mode(em.get("mode").toString());
+                        model.setS7ConsecutiveMode(normMode);
+                    } else if (hasEnabled) {
                         Object enObj = em.get("enabled");
                         if (enObj == null) {
                             throw new IllegalArgumentException(id + ".enabled cannot be null.");
@@ -1865,22 +1916,34 @@ public class TimetableHttpServer {
                         int curWeight = parsedWeight != null ? parsedWeight : model.getSoftConstraintWeight(id, 50);
                         model.setSoftConstraintEnabled(id, reqEnabled && curWeight > 0);
                     }
+                    if ("S8".equals(id)) {
+                        Object avoidObj = em.containsKey("avoidConsecutiveLanguages") ? em.get("avoidConsecutiveLanguages") : em.get("avoid_consecutive_languages");
+                        if (avoidObj != null) {
+                            model.setS8AvoidConsecutiveLanguages(Boolean.parseBoolean(avoidObj.toString()));
+                        }
+                        Object maxObj = em.containsKey("maxLanguagesPerDaySoft") ? em.get("maxLanguagesPerDaySoft") : em.get("max_languages_per_day_soft");
+                        if (maxObj != null) {
+                            model.setS8MaxLanguagesPerDaySoft(requireInt(maxObj, "S8.maxLanguagesPerDaySoft"));
+                        }
+                    }
                 } else if (e.getValue() instanceof Boolean b) {
                     model.setSoftConstraintEnabled(id, b);
                 }
             }
         }
 
-        // Backward-compatible weights map (all S1..S6; rejects negative or >500 weights)
+        // Backward-compatible weights map (all S1..S9; rejects negative or >500 weights)
         if (cMap.containsKey("weights") && cMap.get("weights") instanceof Map<?, ?> wMap) {
             for (Map.Entry<?, ?> e : wMap.entrySet()) {
                 String id = e.getKey().toString().trim().toUpperCase();
-                if (!id.matches("S[1-6]")) {
+                if (!id.matches("S[1-9]")) {
                     continue;
                 }
                 int w = requireInt(e.getValue(), "weights." + id);
                 model.setSoftConstraintWeight(id, w);
-                model.setSoftConstraintEnabled(id, w > 0);
+                if (!("S7".equals(id) && SchoolConfig.S7_MODE_HARD.equals(model.getS7ConsecutiveMode()))) {
+                    model.setSoftConstraintEnabled(id, w > 0);
+                }
             }
         }
     }

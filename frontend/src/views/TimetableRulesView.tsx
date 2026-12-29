@@ -258,6 +258,45 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
     queueConstraintSync(updatedConstraints);
   };
 
+  // Soft constraint extra mode/parameter change (S7 mode, S8 language controls)
+  const handleSoftExtraChange = (
+    id: string,
+    patch: { mode?: 'OFF' | 'SOFT' | 'HARD'; avoidConsecutiveLanguages?: boolean; maxLanguagesPerDaySoft?: number }
+  ) => {
+    if (isSaving || !model) return;
+    const target = currentConstraints.softConstraints[id];
+    if (!target) return;
+    const nextMode = patch.mode ?? target.mode;
+    const nextEnabled =
+      id === 'S7' && nextMode
+        ? nextMode !== 'OFF'
+        : target.enabled;
+    const nextWeight =
+      id === 'S7' && nextMode === 'SOFT' && target.weight <= 0
+        ? target.defaultWeight || 70
+        : target.weight;
+    const active = id === 'S7' && nextMode === 'HARD' ? true : nextEnabled && nextWeight > 0;
+    const updatedConstraints: ConstraintsSetupDto = {
+      ...currentConstraints,
+      softConstraints: {
+        ...currentConstraints.softConstraints,
+        [id]: {
+          ...target,
+          ...patch,
+          ...(id === 'S7' && nextMode ? { mode: nextMode, enabled: nextEnabled, weight: nextWeight } : {}),
+          implementationStatus: active ? 'IMPLEMENTED_AND_EVALUATED' : 'DISABLED',
+          activeInSolver: active,
+        },
+      },
+    };
+    setModel({
+      ...model,
+      constraints: updatedConstraints,
+    });
+    setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
+  };
+
   // Reset constraints to defaults
   const handleResetConstraints = () => {
     if (!model) return;
@@ -697,7 +736,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         <div className="rules-stat-card">
           <span className="rules-stat-card__label">Mandatory School Rules</span>
           <div className="rules-stat-card__val">
-            {activeHardCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 10 Active</span>
+            {activeHardCount} <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>/ 11 Active</span>
           </div>
           <span className="rules-stat-card__sub">
             {mandatoryCount} core integrity rules always locked on
@@ -709,11 +748,11 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
           <div className="rules-stat-card__val">
             {activeSoftCount}{' '}
             <span style={{ fontSize: '0.9rem', color: 'var(--color-text-secondary)' }}>
-              / 6 Active
+              / 9 Active
             </span>
           </div>
           <span className="rules-stat-card__sub">
-            Combined priority weight across S1–S6: {totalSoftWeight}
+            Combined priority weight across S1–S9: {totalSoftWeight}
           </span>
         </div>
       </section>
@@ -759,7 +798,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         >
           <Shield size={16} />
           <span>Mandatory Rules</span>
-          <span className="rules-nav-tab__badge">{activeHardCount}/10</span>
+          <span className="rules-nav-tab__badge">{activeHardCount}/11</span>
         </button>
 
         <button
@@ -769,7 +808,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
         >
           <SlidersHorizontal size={16} />
           <span>Scheduling Preferences</span>
-          <span className="rules-nav-tab__badge">{activeSoftCount}/6</span>
+          <span className="rules-nav-tab__badge">{activeSoftCount}/9</span>
         </button>
       </nav>
 
@@ -1538,7 +1577,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       })()}
 
       {/* =========================================================================
-          TAB 2: HARD CONSTRAINTS (H1–H10)
+          TAB 2: HARD CONSTRAINTS (H1–H11)
           ========================================================================= */}
       {activeTab === 'hard' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -1547,19 +1586,19 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
               <div>
                 <h2 className="rules-card__title">
                   <Shield size={18} className="text-jade" />{' '}
-                  Mandatory School Rules (H1–H10)
+                  Mandatory School Rules (H1–H11)
                 </h2>
                 <p className="rules-card__subtitle">
-                  These rules prevent teacher clashes, protect lab capacity, and ensure every class receives all planned weekly periods. Core rules (H3, H4, H9) stay locked on.
+                  These rules prevent teacher clashes, protect lab capacity, split repeated daily lectures across recess, and ensure every class receives all planned weekly periods. Core rules (H3, H4, H9) stay locked on.
                 </p>
               </div>
-              <Badge variant={activeHardCount === 10 ? 'jade' : 'gold'} size="md">
-                {activeHardCount} of 10 Active
+              <Badge variant={activeHardCount === 11 ? 'jade' : 'gold'} size="md">
+                {activeHardCount} of 11 Active
               </Badge>
             </div>
 
             <div className="rules-constraints-grid">
-              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10'].map((id) => {
+              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11'].map((id) => {
                 const c = currentConstraints.hardConstraints[id];
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
@@ -1692,7 +1731,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       )}
 
       {/* =========================================================================
-          TAB 3: SOFT CONSTRAINTS (S1–S6)
+          TAB 3: SOFT CONSTRAINTS (S1–S9)
           ========================================================================= */}
       {activeTab === 'soft' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -1701,14 +1740,14 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
               <div>
                 <h2 className="rules-card__title">
                   <SlidersHorizontal size={18} className="text-brand" />{' '}
-                  Scheduling Preferences (S1–S6)
+                  Scheduling Preferences (S1–S9)
                 </h2>
                 <p className="rules-card__subtitle">
-                  Preferences guide how the timetable generation engine optimizes subject spacing and teacher daily balance once all mandatory rules are met.
+                  Preferences guide how the timetable generation engine optimizes subject spacing, language separation, consecutive regular lectures, and teacher daily balance once all mandatory rules are met.
                 </p>
               </div>
               <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="md">
-                {activeSoftCount} of 6 Active
+                {activeSoftCount} of 9 Active
               </Badge>
             </div>
 
@@ -1719,15 +1758,15 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
               <div className="validation-alert-banner__content">
                 <strong>Preference States Explained — Active &amp; Inactive</strong>
                 <p style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>
-                  All six scheduling preferences (<strong>S1–S6</strong>) are evaluated by the timetable engine.{' '}
-                  <strong>Active</strong> preferences directly guide generation and repair by their priority weight.{' '}
-                  <strong>Inactive</strong> preferences are turned off and have zero solver influence. Configure linguistic break subjects for <strong>S6</strong> under School Setup → Subjects.
+                  All nine scheduling preferences (<strong>S1–S9</strong>) are evaluated by the timetable engine.{' '}
+                  <strong>Active</strong> preferences directly guide generation and repair by their priority weight (and <strong>S7</strong> can optionally be enforced as a strict hard rule).{' '}
+                  <strong>Inactive</strong> preferences are turned off and have zero solver influence. Configure language subjects for <strong>S6</strong> and <strong>S8</strong> under School Setup → Subjects.
                 </p>
               </div>
             </div>
 
             <div className="rules-constraints-grid">
-              {['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((id) => {
+              {['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9'].map((id) => {
                 const c = currentConstraints.softConstraints[id];
                 if (!c) return null;
                 const implemented = isImplementedSoftObjective(c);
@@ -1852,11 +1891,65 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                         <span>
                           {!implemented
                             ? 'Not Evaluated (No Solver Effect)'
+                            : id === 'S7' && c.mode === 'HARD'
+                            ? 'Strict Hard Rule (Always Enforced)'
                             : isEnabled
                             ? 'Active in Generation'
                             : 'Inactive (Excluded from Optimization)'}
                         </span>
                       </div>
+
+                      {id === 'S7' && (
+                        <div className="rule-card__param-row" style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid var(--surface-border-subtle)' }}>
+                          <span>Enforcement Mode:</span>
+                          <select
+                            id="s7-enforcement-mode"
+                            value={c.mode ?? (isEnabled ? 'SOFT' : 'OFF')}
+                            onChange={(e) =>
+                              handleSoftExtraChange('S7', {
+                                mode: e.target.value as 'OFF' | 'SOFT' | 'HARD',
+                              })
+                            }
+                            className="setup-select"
+                            style={{ width: '165px', padding: '0.3rem 0.5rem', fontSize: '0.78rem' }}
+                          >
+                            <option value="OFF">Off (Allow)</option>
+                            <option value="SOFT">Preferred (Soft)</option>
+                            <option value="HARD">Strict (Hard Rule)</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {id === 'S8' && isEnabled && (
+                        <div style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid var(--surface-border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.76rem', color: 'var(--color-text-primary)', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={c.avoidConsecutiveLanguages !== false}
+                              onChange={(e) =>
+                                handleSoftExtraChange('S8', { avoidConsecutiveLanguages: e.target.checked })
+                              }
+                            />
+                            <span>Avoid consecutive language periods</span>
+                          </label>
+                          <div className="rule-card__param-row">
+                            <span>Languages/day before penalty:</span>
+                            <input
+                              id="s8-max-languages-per-day"
+                              type="number"
+                              min={1}
+                              max={6}
+                              value={c.maxLanguagesPerDaySoft ?? 2}
+                              onChange={(e) =>
+                                handleSoftExtraChange('S8', {
+                                  maxLanguagesPerDaySoft: Math.max(1, Math.min(6, parseInt(e.target.value, 10) || 2)),
+                                })
+                              }
+                              className="rule-card__param-input"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1869,7 +1962,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
               </summary>
               <div className="rules-disclosure__content">
                 <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
-                  All six soft objectives (<strong>S1–S6</strong>) enter the CP-SAT minimization objective directly with their configured integer weights (<code>0–500</code>) and are independently verified 1:1 by <code>ScheduleValidator</code> and <code>AdaptiveRepairSolver</code>: weekly subject spread (<strong>S1</strong>), 2-period non-consecutive days (<strong>S2</strong>), 3+ repeated-lecture spacing (<strong>S3</strong>), teacher daily workload balance (<strong>S4</strong>), teacher idle gap minimization (<strong>S5</strong>), and heavy academic sequencing variety (<strong>S6</strong>). Setting weight to <code>0</code> or toggling a preference to <strong>Inactive</strong> omits its objective terms and penalty calculation cleanly.
+                  All nine soft objectives (<strong>S1–S9</strong>) enter the CP-SAT minimization objective directly with their configured integer weights (<code>0–500</code>) and are independently verified 1:1 by <code>ScheduleValidator</code> and <code>AdaptiveRepairSolver</code>: weekly subject spread (<strong>S1</strong>), 2-period non-consecutive days (<strong>S2</strong>), 3+ repeated-lecture spacing (<strong>S3</strong>), teacher daily workload balance (<strong>S4</strong>), teacher idle gap minimization (<strong>S5</strong>), heavy academic sequencing variety (<strong>S6</strong>), same-subject consecutive periods with optional hard mode (<strong>S7</strong>), configurable language subject distribution (<strong>S8</strong>), and full-week daily coverage for frequent subjects (<strong>S9</strong>). Setting weight to <code>0</code> or toggling a preference to <strong>Inactive</strong> omits its objective terms and penalty calculation cleanly.
                 </p>
               </div>
             </details>
@@ -1881,8 +1974,8 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
       <div className="rules-footer-bar">
         <div className="rules-footer-bar__status">
           <span>
-            Rules summary: <strong>{activeHardCount}/10 mandatory rules on</strong> •{' '}
-            <strong>{activeSoftCount}/6 preferences active</strong>
+            Rules summary: <strong>{activeHardCount}/11 mandatory rules on</strong> •{' '}
+            <strong>{activeSoftCount}/9 preferences active</strong>
           </span>
           {isDirty && (
             <Badge variant="gold" size="sm" icon={<AlertTriangle size={12} />}>

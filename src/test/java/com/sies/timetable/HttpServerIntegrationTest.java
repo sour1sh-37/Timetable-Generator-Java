@@ -66,7 +66,7 @@ public class HttpServerIntegrationTest {
 
         JsonNode json = mapper.readTree(response.body());
         assertEquals("UP", json.get("status").asText());
-        assertEquals("1.4.2", json.get("apiVersion").asText());
+        assertEquals("1.4.3", json.get("apiVersion").asText());
         assertEquals("Google OR-Tools CP-SAT", json.get("solver").get("engine").asText());
         assertTrue(json.get("jvm").get("pid").asLong() > 0);
     }
@@ -258,6 +258,8 @@ public class HttpServerIntegrationTest {
         model.setDivisionCount(5, 1); // 1 class: 5-A
         for (com.sies.timetable.model.Day d : com.sies.timetable.model.Day.values()) model.setDailyPeriods(d, 8);
         model.setWeeklyRequiredPeriodsPerClass(48);
+        // Synthetic 2-subject fixture (24 periods each) predates H11
+        model.setHardConstraintEnabled("H11", false);
 
         com.sies.timetable.model.Subject math = new com.sies.timetable.model.Subject("MATHS", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
         com.sies.timetable.model.Subject eng = new com.sies.timetable.model.Subject("ENGLISH", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
@@ -435,6 +437,8 @@ public class HttpServerIntegrationTest {
             }
         }
         model.setWeeklyRequiredPeriodsPerClass(45);
+        // Synthetic 3-subject fixture (22/21/2) predates H11
+        model.setHardConstraintEnabled("H11", false);
 
         com.sies.timetable.model.Subject math = new com.sies.timetable.model.Subject("MATHS", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
         com.sies.timetable.model.Subject eng = new com.sies.timetable.model.Subject("ENGLISH", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
@@ -712,6 +716,8 @@ public class HttpServerIntegrationTest {
             model.setDailyRecessEnabled(d, d != com.sies.timetable.model.Day.SATURDAY);
         }
         model.setWeeklyRequiredPeriodsPerClass(45);
+        // Synthetic 3-subject fixture (22/21/2) predates H11
+        model.setHardConstraintEnabled("H11", false);
 
         com.sies.timetable.model.Subject math = new com.sies.timetable.model.Subject("MATHS", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);
         com.sies.timetable.model.Subject hindi = new com.sies.timetable.model.Subject("HINDI", com.sies.timetable.model.SubjectCategory.CORE_ACADEMIC, false);

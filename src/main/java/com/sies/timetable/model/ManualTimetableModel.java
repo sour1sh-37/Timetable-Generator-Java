@@ -67,6 +67,9 @@ public class ManualTimetableModel {
     private int h5MaxConcurrentLabClasses = 1;
     private int h6ProhibitedPeriod = 1;
     private int h8MaxActivityPeriodsPerDay = 2;
+    private String s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
+    private boolean s8AvoidConsecutiveLanguages = true;
+    private int s8MaxLanguagesPerDaySoft = 2;
 
     public ManualTimetableModel() {
         initDefaultStructure();
@@ -114,9 +117,9 @@ public class ManualTimetableModel {
         saturdayRecessSourceDay = null;
 
         hardConstraintsEnabled.clear();
-        for (int i = 1; i <= 10; i++) hardConstraintsEnabled.put("H" + i, true);
+        for (int i = 1; i <= 11; i++) hardConstraintsEnabled.put("H" + i, true);
         softConstraintsEnabled.clear();
-        for (int i = 1; i <= 6; i++) softConstraintsEnabled.put("S" + i, true);
+        for (int i = 1; i <= 9; i++) softConstraintsEnabled.put("S" + i, true);
         softConstraintWeights.clear();
         softConstraintWeights.put("S1", 100);
         softConstraintWeights.put("S2", 80);
@@ -124,10 +127,16 @@ public class ManualTimetableModel {
         softConstraintWeights.put("S4", 40);
         softConstraintWeights.put("S5", 30);
         softConstraintWeights.put("S6", 20);
+        softConstraintWeights.put("S7", 70);
+        softConstraintWeights.put("S8", 45);
+        softConstraintWeights.put("S9", 35);
         h2MaxContinuousLectures = 2;
         h5MaxConcurrentLabClasses = 1;
         h6ProhibitedPeriod = 1;
         h8MaxActivityPeriodsPerDay = 2;
+        s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
+        s8AvoidConsecutiveLanguages = true;
+        s8MaxLanguagesPerDaySoft = 2;
     }
 
     // =========================================================================
@@ -993,6 +1002,9 @@ public class ManualTimetableModel {
         cfg.setH5MaxConcurrentLabClasses(h5MaxConcurrentLabClasses);
         cfg.setH6ProhibitedPeriod(h6ProhibitedPeriod);
         cfg.setH8MaxActivityPeriodsPerDay(h8MaxActivityPeriodsPerDay);
+        cfg.setS7ConsecutiveMode(s7ConsecutiveMode);
+        cfg.setS8AvoidConsecutiveLanguages(s8AvoidConsecutiveLanguages);
+        cfg.setS8MaxLanguagesPerDaySoft(s8MaxLanguagesPerDaySoft);
 
         for (Subject s : subjects) {
             if (s.isRequiresLab()) {
@@ -1222,6 +1234,9 @@ public class ManualTimetableModel {
             this.h5MaxConcurrentLabClasses = config.getH5MaxConcurrentLabClasses();
             this.h6ProhibitedPeriod = config.getH6ProhibitedPeriod();
             this.h8MaxActivityPeriodsPerDay = config.getH8MaxActivityPeriodsPerDay();
+            this.s7ConsecutiveMode = config.getS7ConsecutiveMode();
+            this.s8AvoidConsecutiveLanguages = config.isS8AvoidConsecutiveLanguages();
+            this.s8MaxLanguagesPerDaySoft = config.getS8MaxLanguagesPerDaySoft();
 
             // 3. Subjects & linguistic break classification (S6)
             this.linguisticSubjects.clear();
@@ -1285,7 +1300,7 @@ public class ManualTimetableModel {
 
     public Map<String, Boolean> getHardConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 10; i++) {
+        for (int i = 1; i <= 11; i++) {
             String id = "H" + i;
             res.put(id, isHardConstraintEnabled(id));
         }
@@ -1307,7 +1322,7 @@ public class ManualTimetableModel {
 
     public Map<String, Boolean> getSoftConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 9; i++) {
             String id = "S" + i;
             res.put(id, isSoftConstraintEnabled(id));
         }
@@ -1319,7 +1334,15 @@ public class ManualTimetableModel {
     }
 
     public void setSoftConstraintEnabled(String id, boolean enabled) {
-        softConstraintsEnabled.put(id.toUpperCase().trim(), enabled);
+        String u = id.toUpperCase().trim();
+        softConstraintsEnabled.put(u, enabled);
+        if ("S7".equals(u)) {
+            if (!enabled) {
+                this.s7ConsecutiveMode = SchoolConfig.S7_MODE_OFF;
+            } else if (SchoolConfig.S7_MODE_OFF.equals(this.s7ConsecutiveMode)) {
+                this.s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
+            }
+        }
     }
 
     public Map<String, Integer> getSoftConstraintWeights() {
@@ -1379,6 +1402,35 @@ public class ManualTimetableModel {
             throw new IllegalArgumentException("H8 max activity periods per day must be between 1 and 8.");
         }
         this.h8MaxActivityPeriodsPerDay = val;
+    }
+
+    public String getS7ConsecutiveMode() {
+        return s7ConsecutiveMode != null ? s7ConsecutiveMode : SchoolConfig.S7_MODE_SOFT;
+    }
+
+    public void setS7ConsecutiveMode(String mode) {
+        String normalized = SchoolConfig.normalizeS7Mode(mode);
+        this.s7ConsecutiveMode = normalized;
+        softConstraintsEnabled.put("S7", !SchoolConfig.S7_MODE_OFF.equals(normalized));
+    }
+
+    public boolean isS8AvoidConsecutiveLanguages() {
+        return s8AvoidConsecutiveLanguages;
+    }
+
+    public void setS8AvoidConsecutiveLanguages(boolean avoid) {
+        this.s8AvoidConsecutiveLanguages = avoid;
+    }
+
+    public int getS8MaxLanguagesPerDaySoft() {
+        return s8MaxLanguagesPerDaySoft > 0 ? s8MaxLanguagesPerDaySoft : 2;
+    }
+
+    public void setS8MaxLanguagesPerDaySoft(int maxPerDay) {
+        if (maxPerDay < 1 || maxPerDay > 6) {
+            throw new IllegalArgumentException("S8 max languages per day (soft) must be between 1 and 6.");
+        }
+        this.s8MaxLanguagesPerDaySoft = maxPerDay;
     }
 
     public void clearAll() {

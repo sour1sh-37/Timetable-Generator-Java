@@ -567,7 +567,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 {infringementCount === null
                   ? 'Validation status loading'
                   : infringementCount === 0
-                  ? 'All mandatory school rules (H1–H10) passed'
+                  ? 'All mandatory school rules (H1–H11) passed'
                   : `${infringementCount} hard constraint violation(s) detected`}
               </div>
             </div>

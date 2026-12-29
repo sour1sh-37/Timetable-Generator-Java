@@ -58,6 +58,13 @@ public class SchoolConfig {
     private int h5MaxConcurrentLabClasses = 1;
     private int h6ProhibitedPeriod = 1;
     private int h8MaxActivityPeriodsPerDay = 2;
+    // v1.4.3 APJ scheduling constraint settings
+    public static final String S7_MODE_OFF = "OFF";
+    public static final String S7_MODE_SOFT = "SOFT";
+    public static final String S7_MODE_HARD = "HARD";
+    private String s7ConsecutiveMode = S7_MODE_SOFT;
+    private boolean s8AvoidConsecutiveLanguages = true;
+    private int s8MaxLanguagesPerDaySoft = 2;
     private String standardwiseFile;
     private String teacherwiseFile;
     private String classTeachersFile;
@@ -271,15 +278,21 @@ public class SchoolConfig {
         cfg.hardConstraintsEnabled = new LinkedHashMap<>();
         cfg.softConstraintsEnabled = new LinkedHashMap<>();
 
-        // Institutional Defaults
-        for (int i = 1; i <= 10; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
-        for (int i = 1; i <= 6; i++) cfg.softConstraintsEnabled.put("S" + i, true);
+        // Institutional Defaults (v1.4.3 includes H11 and S7-S9)
+        for (int i = 1; i <= 11; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
+        for (int i = 1; i <= 9; i++) cfg.softConstraintsEnabled.put("S" + i, true);
         cfg.softConstraintWeights.put("S1", 100);
         cfg.softConstraintWeights.put("S2", 80);
         cfg.softConstraintWeights.put("S3", 50);
         cfg.softConstraintWeights.put("S4", 40);
         cfg.softConstraintWeights.put("S5", 30);
         cfg.softConstraintWeights.put("S6", 20);
+        cfg.softConstraintWeights.put("S7", 70);
+        cfg.softConstraintWeights.put("S8", 45);
+        cfg.softConstraintWeights.put("S9", 35);
+        cfg.s7ConsecutiveMode = S7_MODE_SOFT;
+        cfg.s8AvoidConsecutiveLanguages = true;
+        cfg.s8MaxLanguagesPerDaySoft = 2;
 
         if (constraintsMap != null) {
             // Backward-compatible weights
@@ -349,8 +362,31 @@ public class SchoolConfig {
                         if (entryMap.containsKey("weight") && entryMap.get("weight") instanceof Number n) {
                             cfg.softConstraintWeights.put(id, n.intValue());
                         }
+                        if ("S7".equalsIgnoreCase(id)) {
+                            Object modeVal = entryMap.get("mode");
+                            if (modeVal != null) {
+                                cfg.setS7ConsecutiveMode(modeVal.toString());
+                            } else if (entryMap.containsKey("enabled") && !Boolean.parseBoolean(String.valueOf(entryMap.get("enabled")))) {
+                                cfg.s7ConsecutiveMode = S7_MODE_OFF;
+                            }
+                        }
+                        if ("S8".equalsIgnoreCase(id)) {
+                            Object avoidVal = entryMap.get("avoid_consecutive_languages");
+                            if (avoidVal == null) avoidVal = entryMap.get("avoidConsecutiveLanguages");
+                            if (avoidVal != null) {
+                                cfg.setS8AvoidConsecutiveLanguages(Boolean.parseBoolean(avoidVal.toString()));
+                            }
+                            Object maxLangVal = entryMap.get("max_languages_per_day_soft");
+                            if (maxLangVal == null) maxLangVal = entryMap.get("maxLanguagesPerDaySoft");
+                            if (maxLangVal instanceof Number n) {
+                                cfg.setS8MaxLanguagesPerDaySoft(n.intValue());
+                            }
+                        }
                     } else if (e.getValue() instanceof Boolean b) {
                         cfg.softConstraintsEnabled.put(id, b);
+                        if ("S7".equalsIgnoreCase(id) && !b) {
+                            cfg.s7ConsecutiveMode = S7_MODE_OFF;
+                        }
                     }
                 }
             }
@@ -919,6 +955,72 @@ public class SchoolConfig {
         return !isLinguisticSubject(subject);
     }
 
+    /**
+     * Identifies legitimate practical/lab subjects that must remain exempt from regular-lecture
+     * anti-consecutive (S7) and recess-separation (H11) restrictions so continuous lab blocks remain valid.
+     */
+    public boolean isPracticalOrLab(Subject subject) {
+        if (subject == null) return false;
+        if (subject.isRequiresLab() || subject.getCategory() == SubjectCategory.LAB || subject.isComputer()) {
+            return true;
+        }
+        return isLabRequired(subject.getNormalizedName()) || isLabRequired(subject.getName());
+    }
+
+    public static String normalizeS7Mode(String raw) {
+        if (raw == null || raw.isBlank()) return S7_MODE_SOFT;
+        String upper = raw.trim().toUpperCase();
+        return switch (upper) {
+            case S7_MODE_OFF, S7_MODE_SOFT, S7_MODE_HARD -> upper;
+            default -> throw new IllegalArgumentException(
+                    "Invalid S7 same-subject consecutive mode '" + raw + "'. Allowed values: OFF, SOFT, HARD.");
+        };
+    }
+
+    public String getS7ConsecutiveMode() {
+        return s7ConsecutiveMode != null ? s7ConsecutiveMode : S7_MODE_SOFT;
+    }
+
+    public void setS7ConsecutiveMode(String mode) {
+        String normalized = normalizeS7Mode(mode);
+        this.s7ConsecutiveMode = normalized;
+        if (this.softConstraintsEnabled == null) this.softConstraintsEnabled = new LinkedHashMap<>();
+        if (S7_MODE_OFF.equals(normalized)) {
+            this.softConstraintsEnabled.put("S7", false);
+        } else {
+            this.softConstraintsEnabled.put("S7", true);
+        }
+    }
+
+    public boolean isSameSubjectConsecutiveHard() {
+        return S7_MODE_HARD.equals(getS7ConsecutiveMode());
+    }
+
+    public boolean isSameSubjectConsecutiveSoft() {
+        return S7_MODE_SOFT.equals(getS7ConsecutiveMode())
+                && isSoftConstraintEnabled("S7")
+                && getWeight("S7", 70) > 0;
+    }
+
+    public boolean isS8AvoidConsecutiveLanguages() {
+        return s8AvoidConsecutiveLanguages;
+    }
+
+    public void setS8AvoidConsecutiveLanguages(boolean avoid) {
+        this.s8AvoidConsecutiveLanguages = avoid;
+    }
+
+    public int getS8MaxLanguagesPerDaySoft() {
+        return s8MaxLanguagesPerDaySoft > 0 ? s8MaxLanguagesPerDaySoft : 2;
+    }
+
+    public void setS8MaxLanguagesPerDaySoft(int maxPerDay) {
+        if (maxPerDay < 1 || maxPerDay > 6) {
+            throw new IllegalArgumentException("S8 max languages per day (soft) must be between 1 and 6.");
+        }
+        this.s8MaxLanguagesPerDaySoft = maxPerDay;
+    }
+
     // =========================================================================
     // Constraint Configuration Helpers
     // =========================================================================
@@ -946,7 +1048,7 @@ public class SchoolConfig {
 
     public Map<String, Boolean> getHardConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 10; i++) {
+        for (int i = 1; i <= 11; i++) {
             String id = "H" + i;
             res.put(id, isHardConstraintEnabled(id));
         }
@@ -959,13 +1061,21 @@ public class SchoolConfig {
     }
 
     public void setSoftConstraintEnabled(String id, boolean enabled) {
+        String u = id.toUpperCase().trim();
         if (this.softConstraintsEnabled == null) this.softConstraintsEnabled = new LinkedHashMap<>();
-        this.softConstraintsEnabled.put(id.toUpperCase().trim(), enabled);
+        this.softConstraintsEnabled.put(u, enabled);
+        if ("S7".equals(u)) {
+            if (!enabled) {
+                this.s7ConsecutiveMode = S7_MODE_OFF;
+            } else if (S7_MODE_OFF.equals(this.s7ConsecutiveMode)) {
+                this.s7ConsecutiveMode = S7_MODE_SOFT;
+            }
+        }
     }
 
     public Map<String, Boolean> getSoftConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 9; i++) {
             String id = "S" + i;
             res.put(id, isSoftConstraintEnabled(id));
         }
@@ -1035,7 +1145,7 @@ public class SchoolConfig {
         map.put("weights", wMap);
 
         Map<String, Object> hcMap = new LinkedHashMap<>();
-        for (int i = 1; i <= 10; i++) {
+        for (int i = 1; i <= 11; i++) {
             String id = "H" + i;
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("enabled", isHardConstraintEnabled(id));
@@ -1048,11 +1158,17 @@ public class SchoolConfig {
         map.put("hard_constraints", hcMap);
 
         Map<String, Object> scMap = new LinkedHashMap<>();
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 9; i++) {
             String id = "S" + i;
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("enabled", isSoftConstraintEnabled(id));
             entry.put("weight", getWeight(id, 50));
+            if ("S7".equals(id)) {
+                entry.put("mode", getS7ConsecutiveMode());
+            } else if ("S8".equals(id)) {
+                entry.put("avoid_consecutive_languages", isS8AvoidConsecutiveLanguages());
+                entry.put("max_languages_per_day_soft", getS8MaxLanguagesPerDaySoft());
+            }
             scMap.put(id, entry);
         }
         map.put("soft_constraints", scMap);
@@ -1120,17 +1236,23 @@ public class SchoolConfig {
         cfg.softConstraintWeights.put("S4", 40);
         cfg.softConstraintWeights.put("S5", 30);
         cfg.softConstraintWeights.put("S6", 20);
+        cfg.softConstraintWeights.put("S7", 70);
+        cfg.softConstraintWeights.put("S8", 45);
+        cfg.softConstraintWeights.put("S9", 35);
 
         cfg.hardConstraintsEnabled = new LinkedHashMap<>();
-        for (int i = 1; i <= 10; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
+        for (int i = 1; i <= 11; i++) cfg.hardConstraintsEnabled.put("H" + i, true);
 
         cfg.softConstraintsEnabled = new LinkedHashMap<>();
-        for (int i = 1; i <= 6; i++) cfg.softConstraintsEnabled.put("S" + i, true);
+        for (int i = 1; i <= 9; i++) cfg.softConstraintsEnabled.put("S" + i, true);
 
         cfg.h2MaxContinuousLectures = 2;
         cfg.h5MaxConcurrentLabClasses = 1;
         cfg.h6ProhibitedPeriod = 1;
         cfg.h8MaxActivityPeriodsPerDay = 2;
+        cfg.s7ConsecutiveMode = S7_MODE_SOFT;
+        cfg.s8AvoidConsecutiveLanguages = true;
+        cfg.s8MaxLanguagesPerDaySoft = 2;
 
         cfg.recomputePeriodsFromConfig();
         return cfg;

@@ -21,6 +21,9 @@ import java.util.*;
  *   <li><b>S4:</b> Teacher Daily Workload Balance around rounded weekly mean</li>
  *   <li><b>S5:</b> Teacher Idle Gap Minimization (internal waiting gaps between first and last class per day)</li>
  *   <li><b>S6:</b> Class Academic Variety and Sequencing (penalizes {@code > 3} consecutive heavy quantitative/academic periods without a co-curricular, special, or linguistic break)</li>
+ *   <li><b>S7:</b> Same-Subject Consecutive Periods (configurable OFF/SOFT/HARD; exempts practical/lab blocks)</li>
+ *   <li><b>S8:</b> Language Subject Distribution (configurable via {@code subjects.linguistic}; avoids consecutive language periods &amp; clustering above daily soft threshold)</li>
+ *   <li><b>S9:</b> General Weekly Subject Spread (encourages covering every active day when a non-lab subject has {@code K >= |D|} weekly periods)</li>
  * </ul>
  */
 public class SoftConstraintBuilder {
@@ -93,6 +96,9 @@ public class SoftConstraintBuilder {
         int wS4 = config.getWeight("S4", 40);
         int wS5 = config.getWeight("S5", 30);
         int wS6 = config.getWeight("S6", 20);
+        int wS7 = config.getWeight("S7", 70);
+        int wS8 = config.getWeight("S8", 45);
+        int wS9 = config.getWeight("S9", 35);
 
         boolean evalS1 = config.isSoftConstraintEnabled("S1") && wS1 > 0;
         boolean evalS2 = config.isSoftConstraintEnabled("S2") && wS2 > 0;
@@ -100,6 +106,9 @@ public class SoftConstraintBuilder {
         boolean evalS4 = config.isSoftConstraintEnabled("S4") && wS4 > 0;
         boolean evalS5 = config.isSoftConstraintEnabled("S5") && wS5 > 0;
         boolean evalS6 = config.isSoftConstraintEnabled("S6") && wS6 > 0;
+        boolean evalS7 = config.isSameSubjectConsecutiveSoft();
+        boolean evalS8 = config.isSoftConstraintEnabled("S8") && wS8 > 0;
+        boolean evalS9 = config.isSoftConstraintEnabled("S9") && wS9 > 0;
 
         LinearExprBuilder objective = LinearExpr.newBuilder();
 
@@ -424,6 +433,154 @@ public class SoftConstraintBuilder {
                         winSum.add(-(runWindow - 1));
                         model.addGreaterOrEqual(run4, winSum.build());
                         objective.addTerm(run4, wS6);
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S7 (SOFT mode): Avoid Same-Subject Consecutive Regular Periods
+        // Practical/lab subjects are exempt. Recess separates sessions.
+        // -------------------------------------------------------------
+        if (evalS7) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> regularSubjectAllocs = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+
+                for (Map.Entry<String, List<Integer>> entry : regularSubjectAllocs.entrySet()) {
+                    List<Integer> subjIndices = entry.getValue();
+                    int totalK = 0;
+                    for (int aIdx : subjIndices) totalK += allocs.get(aIdx).getPeriodCount();
+                    if (totalK < 2) continue;
+
+                    String safeKey = entry.getKey().replaceAll("[^A-Z0-9]", "");
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = days.get(d);
+                        int numPeriodsForDay = config.getDailyPeriods(day);
+                        if (numPeriodsForDay < 2) continue;
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                        IntVar[] hasSubj = new IntVar[numPeriodsForDay];
+                        for (int p = 0; p < numPeriodsForDay; p++) {
+                            LinearExprBuilder sSum = LinearExpr.newBuilder();
+                            for (int aIdx : subjIndices) sSum.add(x[c][d][p][aIdx]);
+                            hasSubj[p] = model.newBoolVar("s7s_c" + c + "_" + safeKey + "_d" + d + "_p" + (p + 1));
+                            model.addEquality(hasSubj[p], sSum.build());
+                        }
+
+                        for (int p = 0; p < numPeriodsForDay - 1; p++) {
+                            if (hasRecess && recessP > 0 && (p + 1) == recessP) {
+                                continue;
+                            }
+                            IntVar consec = model.newBoolVar("s7adj_c" + c + "_" + safeKey + "_d" + d + "_p" + (p + 1));
+                            model.addLessOrEqual(consec, hasSubj[p]);
+                            model.addLessOrEqual(consec, hasSubj[p + 1]);
+                            model.addGreaterOrEqual(
+                                    LinearExpr.newBuilder().add(consec).add(1).build(),
+                                    LinearExpr.newBuilder().add(hasSubj[p]).add(hasSubj[p + 1]).build()
+                            );
+                            objective.addTerm(consec, wS7);
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S8: Language Subject Distribution (configurable via subjects.linguistic)
+        // Avoids consecutive in-session language periods & daily clustering above soft threshold.
+        // -------------------------------------------------------------
+        if (evalS8) {
+            boolean avoidConsecLang = config.isS8AvoidConsecutiveLanguages();
+            int maxLangPerDaySoft = config.getS8MaxLanguagesPerDaySoft();
+
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                List<Integer> langIndices = new ArrayList<>();
+                int totalLangK = 0;
+                for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                    if (config.isLinguisticSubject(allocs.get(aIdx).getSubject())) {
+                        langIndices.add(aIdx);
+                        totalLangK += allocs.get(aIdx).getPeriodCount();
+                    }
+                }
+                if (langIndices.isEmpty() || totalLangK < 2) continue;
+
+                for (int d = 0; d < numDays; d++) {
+                    Day day = days.get(d);
+                    int numPeriodsForDay = config.getDailyPeriods(day);
+                    boolean hasRecess = config.isRecessEnabled(day);
+                    int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                    if (avoidConsecLang && numPeriodsForDay >= 2) {
+                        IntVar[] langSlot = new IntVar[numPeriodsForDay];
+                        for (int p = 0; p < numPeriodsForDay; p++) {
+                            langSlot[p] = model.newBoolVar("s8l_c" + c + "_d" + d + "_p" + (p + 1));
+                            LinearExprBuilder lSum = LinearExpr.newBuilder();
+                            for (int aIdx : langIndices) lSum.add(x[c][d][p][aIdx]);
+                            model.addEquality(langSlot[p], lSum.build());
+                        }
+
+                        for (int p = 0; p < numPeriodsForDay - 1; p++) {
+                            if (hasRecess && recessP > 0 && (p + 1) == recessP) {
+                                continue;
+                            }
+                            IntVar langAdj = model.newBoolVar("s8adj_c" + c + "_d" + d + "_p" + (p + 1));
+                            model.addLessOrEqual(langAdj, langSlot[p]);
+                            model.addLessOrEqual(langAdj, langSlot[p + 1]);
+                            model.addGreaterOrEqual(
+                                    LinearExpr.newBuilder().add(langAdj).add(1).build(),
+                                    LinearExpr.newBuilder().add(langSlot[p]).add(langSlot[p + 1]).build()
+                            );
+                            objective.addTerm(langAdj, wS8);
+                        }
+                    }
+
+                    if (totalLangK > maxLangPerDaySoft && numPeriodsForDay > maxLangPerDaySoft) {
+                        LinearExprBuilder dayLangSum = LinearExpr.newBuilder();
+                        for (int p = 0; p < numPeriodsForDay; p++) {
+                            for (int aIdx : langIndices) dayLangSum.add(x[c][d][p][aIdx]);
+                        }
+                        IntVar dayLangLoad = model.newIntVar(0, numPeriodsForDay, "s8load_c" + c + "_d" + d);
+                        model.addEquality(dayLangLoad, dayLangSum.build());
+
+                        IntVar langExcess = model.newIntVar(0, numPeriodsForDay, "s8exc_c" + c + "_d" + d);
+                        model.addMaxEquality(langExcess, new LinearArgument[]{
+                                LinearExpr.constant(0),
+                                LinearExpr.newBuilder().add(dayLangLoad).add(-maxLangPerDaySoft).build()
+                        });
+                        objective.addTerm(langExcess, wS8);
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S9: General Weekly Subject Spread (full-week coverage when K >= numDays)
+        // Penalizes empty days for any non-lab subject whose weekly allocation >= numDays.
+        // -------------------------------------------------------------
+        if (evalS9 && numDays >= 2) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> regularSubjectAllocs = HardConstraintBuilder.groupRegularSubjectAllocs(allocs, config);
+
+                for (Map.Entry<String, List<Integer>> entry : regularSubjectAllocs.entrySet()) {
+                    List<Integer> subjIndices = entry.getValue();
+                    int totalK = 0;
+                    for (int aIdx : subjIndices) totalK += allocs.get(aIdx).getPeriodCount();
+                    if (totalK < numDays) continue;
+
+                    String safeKey = entry.getKey().replaceAll("[^A-Z0-9]", "");
+                    for (int d = 0; d < numDays; d++) {
+                        int numPeriodsForDay = config.getDailyPeriods(days.get(d));
+                        LinearExprBuilder dSum = LinearExpr.newBuilder();
+                        for (int p = 0; p < numPeriodsForDay; p++) {
+                            for (int aIdx : subjIndices) dSum.add(x[c][d][p][aIdx]);
+                        }
+                        IntVar missing = model.newBoolVar("s9miss_c" + c + "_" + safeKey + "_d" + d);
+                        model.addGreaterOrEqual(LinearExpr.newBuilder().add(dSum.build()).add(missing).build(), 1);
+                        objective.addTerm(missing, wS9);
                     }
                 }
             }

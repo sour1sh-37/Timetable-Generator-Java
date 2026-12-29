@@ -1022,7 +1022,7 @@ public class ScheduleEditorService {
             }
         }
         if (ranked.isEmpty()) {
-            contextNotes.add("No valid alternative slot swaps satisfy all active H1–H10 hard constraints for this assignment.");
+            contextNotes.add("No valid alternative slot swaps satisfy all active H1–H11 hard constraints for this assignment.");
         }
 
         return new SuggestionsOutcome(
@@ -1241,12 +1241,11 @@ public class ScheduleEditorService {
         Map<String, ScheduleValidator.ConstraintCheck> afterChecks = indexChecks(eval.candidateValidation());
 
         List<SoftObjectiveImpact> softImpacts = new ArrayList<>();
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 9; i++) {
             String id = "S" + i;
             ScheduleValidator.ConstraintCheck b = beforeChecks.get(id);
             ScheduleValidator.ConstraintCheck a = afterChecks.get(id);
-            boolean supported = "S1".equals(id) || "S2".equals(id) || "S3".equals(id)
-                    || "S4".equals(id) || "S5".equals(id) || "S6".equals(id);
+            boolean supported = id.matches("S[1-9]");
             boolean evaluated = supported
                     && a != null
                     && a.activeInSolver();

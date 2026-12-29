@@ -65,21 +65,21 @@ public class RecoveredSoftConstraintsTest {
         model.setWeeklyRequiredPeriodsPerClass(days.size() * periodsPerDay);
         model.setStandardRange(5, 5);
         model.setDivisionCount(5, 1);
-        for (int h = 1; h <= 10; h++) {
+        for (int h = 1; h <= 11; h++) {
             String hid = "H" + h;
             if (!SchoolConfig.isHardConstraintMandatory(hid)) {
                 model.setHardConstraintEnabled(hid, false);
             }
         }
-        // Disable all S1-S6 by default so individual tests can isolate or combine precisely
-        for (int s = 1; s <= 6; s++) {
+        // Disable all S1-S9 by default so individual tests can isolate or combine precisely
+        for (int s = 1; s <= 9; s++) {
             model.setSoftConstraintEnabled("S" + s, false);
         }
         return model;
     }
 
     private static void enableOnly(ManualTimetableModel model, Map<String, Integer> activeWeights) {
-        for (int s = 1; s <= 6; s++) {
+        for (int s = 1; s <= 9; s++) {
             String sid = "S" + s;
             if (activeWeights.containsKey(sid)) {
                 int w = activeWeights.get(sid);
@@ -580,11 +580,11 @@ public class RecoveredSoftConstraintsTest {
         ScheduleValidator.ScheduleValidationResult val = ScheduleValidator.validate(
                 result.schedule(), recResult, config, ConstraintsCsvParser.parse(config.getConstraintsFile())
         );
-        assertTrue(val.allHardConstraintsPassed(), "H1-H10 must have 0 violations");
+        assertTrue(val.allHardConstraintsPassed(), "H1-H11 must have 0 violations");
 
-        // Verify ALL S1..S6 participate and report OPTIMIZED + IMPLEMENTED_AND_EVALUATED
+        // Verify ALL S1..S9 participate and report OPTIMIZED + IMPLEMENTED_AND_EVALUATED
         int sumChecksPenalty = 0;
-        for (String sid : List.of("S1", "S2", "S3", "S4", "S5", "S6")) {
+        for (String sid : List.of("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")) {
             ScheduleValidator.ConstraintCheck chk = val.checks().stream()
                     .filter(c -> sid.equals(c.constraintId()))
                     .findFirst().orElseThrow();
@@ -594,7 +594,7 @@ public class RecoveredSoftConstraintsTest {
             sumChecksPenalty += chk.penaltyScore();
         }
         assertEquals(val.totalSoftPenalty(), sumChecksPenalty,
-                "Sum of S1-S6 ConstraintCheck penalties must equal totalSoftPenalty");
+                "Sum of S1-S9 ConstraintCheck penalties must equal totalSoftPenalty");
         assertEquals(val.totalSoftPenalty(), Math.round(result.objectiveValue()),
                 "26-class CP-SAT objectiveValue must match independent ScheduleValidator totalSoftPenalty 1:1 across all S1-S6");
 

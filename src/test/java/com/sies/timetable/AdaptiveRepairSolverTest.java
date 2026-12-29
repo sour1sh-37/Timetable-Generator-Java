@@ -67,6 +67,8 @@ public class AdaptiveRepairSolverTest {
             model.setDailyRecessEnabled(d, d != Day.SATURDAY);
         }
         model.setWeeklyRequiredPeriodsPerClass(45);
+        // Pre-v1.4.3 repair fixture swaps repeated subjects into same half-session
+        model.setHardConstraintEnabled("H11", false);
 
         Subject math = new Subject("MATHEMATICS", SubjectCategory.CORE_ACADEMIC, false);
         Subject hindi = new Subject("HINDI", SubjectCategory.CORE_ACADEMIC, false);
@@ -246,6 +248,8 @@ public class AdaptiveRepairSolverTest {
             model.setDailyRecessEnabled(d, d != Day.SATURDAY);
         }
         model.setWeeklyRequiredPeriodsPerClass(45);
+        // Pre-v1.4.3 repair fixture swaps repeated subjects into same half-session
+        model.setHardConstraintEnabled("H11", false);
 
         Subject math = new Subject("MATHEMATICS", SubjectCategory.CORE_ACADEMIC, false);
         Subject hindi = new Subject("HINDI", SubjectCategory.CORE_ACADEMIC, false);
@@ -293,6 +297,7 @@ public class AdaptiveRepairSolverTest {
         addProf(model, "Comp D", "TCD", cD, comp, 2); // VD Computer at Tue P2 & Thu P2 (maxLab=1 -> clashes if B moves Comp to Tue P2!)
 
         SchoolConfig cfg = model.getStructureConfig();
+        cfg.setHardConstraintEnabled("H11", false);
         cfg.setH5MaxConcurrentLabClasses(1);
         cfg.setOutputDir(tempDir.toAbsolutePath().toString());
         AllocationReconciler.ReconciliationResult rec = model.toReconciliationResult(cfg);
@@ -397,9 +402,9 @@ public class AdaptiveRepairSolverTest {
         assertEquals(1, forcedRes.metrics().protectedAssignmentsMovedCount(),
                 "When no FLEXIBLE route exists, PROTECTED slot must be allowed to move");
 
-        // Verify documented hierarchy & all six S1–S6 evaluated soft objectives
+        // Verify documented hierarchy & all nine S1–S9 evaluated soft objectives
         assertFalse(forcedRes.metrics().objectiveHierarchy().isEmpty());
-        assertEquals(6, forcedRes.metrics().softObjectiveImpacts().size());
+        assertEquals(9, forcedRes.metrics().softObjectiveImpacts().size());
         for (AdaptiveRepairSolver.SoftImpactSummary s : forcedRes.metrics().softObjectiveImpacts()) {
             assertTrue(s.evaluated(), s.constraintId() + " must be evaluated when active");
         }
