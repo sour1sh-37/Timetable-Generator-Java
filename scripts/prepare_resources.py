@@ -49,10 +49,21 @@ def main():
     print("   [OK] Private JRE generated successfully.")
     
     print("2. Staging backend JAR and libraries...")
-    jar_src = os.path.join(root, "target", "timetable-generator-1.0.0.jar")
+    preferred_jar = os.path.join(root, "target", "timetable-generator-1.4.5.jar")
+    if os.path.isfile(preferred_jar):
+        jar_src = preferred_jar
+    else:
+        candidates = sorted(
+            p for p in glob.glob(os.path.join(root, "target", "timetable-generator-*.jar"))
+            if not os.path.basename(p).startswith("original-")
+        )
+        if not candidates:
+            raise FileNotFoundError("Could not locate built backend JAR in target/timetable-generator-*.jar")
+        jar_src = candidates[-1]
     lib_src = os.path.join(root, "target", "lib")
-    
+
     shutil.copy2(jar_src, backend_dir)
+    print(f"   Staged backend JAR: {os.path.basename(jar_src)}")
     shutil.copytree(lib_src, os.path.join(backend_dir, "lib"))
     
     # Prune non-windows platform jars to minimize bundle size

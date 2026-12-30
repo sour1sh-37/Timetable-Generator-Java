@@ -312,3 +312,147 @@
   font-weight: 700;
   color: var(--color-text-primary);
 }
+
+/* Phase 2.1: Solver Diagnostics & Progressive Telemetry */
+.solver-diagnostics-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--color-terracotta-border, #fca5a5);
+  border-left: 5px solid var(--color-terracotta);
+  border-radius: var(--radius-lg);
+  padding: 1.5rem 1.75rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.solver-diagnostics-card.is-cancelled {
+  border-color: var(--color-gold-border, #fcd34d);
+  border-left-color: var(--color-gold);
+}
+
+.solver-diagnostics-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.solver-diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.solver-diagnostic-item {
+  background: var(--bg-canvas);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.solver-diagnostic-item.is-warning {
+  border-left: 3px solid var(--color-gold);
+}
+
+.solver-diagnostic-item.is-error {
+  border-left: 3px solid var(--color-terracotta);
+}
+
+.solver-diagnostic-item__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.solver-diagnostic-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.74rem;
+  color: var(--color-text-secondary);
+}
+
+.solver-diagnostic-chip {
+  background: var(--bg-surface);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-xs);
+  padding: 0.15rem 0.45rem;
+}
+
+.solver-diagnostic-action {
+  font-size: 0.78rem;
+  color: var(--color-brand);
+  font-weight: 600;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-top: 0.35rem;
+  border-top: 1px dashed var(--surface-border);
+}
+
+.solver-telemetry-details {
+  background: var(--bg-canvas);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 1rem;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+.solver-telemetry-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  user-select: none;
+}
+
+.solver-telemetry-grid {
+  margin-top: 0.75rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.6rem;
+}
+
+.solver-telemetry-metric {
+  background: var(--bg-surface);
+  border: 1px solid var(--surface-border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.solver-telemetry-metric span {
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+  text-transform: uppercase;
+}
+
+.solver-telemetry-metric strong {
+  font-size: 0.85rem;
+  color: var(--color-text-primary);
+}
+
+@media (max-width: 1200px) {
+  .generate-steps-tracker {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .generate-step-divider {
+    display: none;
+  }
+  .results-banner-success {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

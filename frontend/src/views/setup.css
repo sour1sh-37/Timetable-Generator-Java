@@ -553,7 +553,7 @@
   margin-bottom: 1.5rem;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
   .structure-two-column-grid {
     grid-template-columns: 1fr;
   }

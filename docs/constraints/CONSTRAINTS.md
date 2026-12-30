@@ -113,18 +113,18 @@ $$\min \sum_{i=1}^{6} W_i \cdot \text{ViolationScore}(S_i)$$
 - **Weight**: 80 (Default)
 - **Formulation**: For subjects requiring exactly 2 periods per week in class $c$, add a penalty if scheduled on adjacent days $(d, d+1)$ (target spacing $\ge 2$ days).
 
-### S3: Spacing / Gap Between Repeated Subject Lectures
+### S3: Spacing Between Repeated Subject Lectures
 - **Weight**: 50 (Default)
-- **Formulation**: Penalize tight multi-day clustering of repeated subject sessions across the week.
+- **Formulation**: For repeated multi-period allocations with $K \ge 3$ periods/week (distinct from S2's $K=2$ check so zero double-counting occurs), let balanced pigeonhole consecutive-day bound be $L^*(K, |D|) = \lceil K / (|D| - K + 1) \rceil$ for $3 \le K < |D|$ (or applied to double-lecture excess days when $K > |D|$ with $2 \le K \bmod |D| < |D|$). Penalize every consecutive-day window of length $L^* + 1$ across the week.
 
 ### S4: Teacher Daily Workload Balance
 - **Weight**: 40 (Default)
-- **Formulation**: Minimize daily teaching load variance for each teacher around their weekly mean $L_t / 6$.
+- **Formulation**: Minimize daily teaching load deviation $|d\text{Load}_{t,d} - \text{round}(L_t / |D|)|$ for each teacher with $L_t > |D|$.
 
 ### S5: Teacher Idle Gap Minimization (Compact Schedules)
 - **Weight**: 30 (Default)
-- **Formulation**: Minimize unassigned gap periods occurring between a teacher's first teaching period and last teaching period on each day.
+- **Formulation**: For each teacher with $L_t \ge 2$ on day $d$ with $P_d \ge 3$, minimize unassigned internal idle gap periods occurring strictly between the teacher's first active period and last active period of the day ($\sum_{p=2}^{P_d-1} \text{hasBefore}_{p-1} \land \text{hasAfter}_{p+1} \land \neg u_p$).
 
 ### S6: Class Academic Variety & Sequencing
 - **Weight**: 20 (Default)
-- **Formulation**: Penalize heavy academic clustering of $>3$ consecutive rigorous academic periods without a co-curricular or linguistic break.
+- **Formulation**: Heavy academic subjects (`CORE_ACADEMIC` / `LAB` excluding configured `subjects.linguistic` language breaks such as `ENGLISH`, `MARATHI`, `HINDI`, `SANSKRIT`, and excluding `ACTIVITY` / `SPECIAL_CURRICULAR`) must not cluster into $> 3$ consecutive periods; penalize every 4-period sliding window $[p \dots p+3]$ filled exclusively with heavy academic periods.

@@ -6,7 +6,10 @@
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
-  max-width: 1400px;
+  width: 100%;
+  max-width: min(1400px, 100%);
+  min-width: 0;
+  box-sizing: border-box;
   margin: 0 auto;
   padding-bottom: 2rem;
 }
@@ -53,6 +56,7 @@
 /* Navigation Tabs */
 .rules-nav-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   border-bottom: 2px solid var(--surface-border-subtle);
   padding-bottom: 0.25rem;
@@ -105,7 +109,8 @@
 /* Summary Banner */
 .rules-summary-bar {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  min-width: 0;
   gap: 1rem;
 }
 
@@ -149,6 +154,9 @@
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .rules-card__header {
@@ -180,7 +188,7 @@
 /* Constraints Grid */
 .rules-constraints-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
   gap: 1.25rem;
 }
 
@@ -352,6 +360,9 @@
   border: 1px solid var(--surface-border);
   border-radius: var(--radius-md);
   overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .timeline-slot {
@@ -423,4 +434,713 @@
 
 .rules-footer-bar__status strong {
   color: var(--color-text-primary);
+}
+
+@media (max-width: 1200px) {
+  .rules-header-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .rules-nav-tabs {
+    flex-wrap: wrap;
+  }
+  .rules-footer-bar {
+    padding: 0.75rem 1rem;
+  }
+}
+
+/* ==========================================================================
+   Phase 1 (v1.4.1): School Timings & Bell Schedule Overhaul
+   ========================================================================== */
+
+.timings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.timings-control-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 1.1rem;
+  align-items: start;
+}
+
+.timings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.timings-field__label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.timings-field__hint {
+  font-size: 0.72rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.4;
+}
+
+.timings-field__error {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-crimson);
+  line-height: 1.35;
+}
+
+.timings-input,
+.timings-select {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border-strong);
+  background: var(--bg-surface);
+  color: var(--color-text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.timings-input:focus,
+.timings-select:focus {
+  outline: none;
+  border-color: var(--color-brand);
+  box-shadow: 0 0 0 2px var(--color-brand-subtle);
+}
+
+.timings-input:disabled,
+.timings-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background: var(--bg-subtle);
+}
+
+.timings-input.is-invalid,
+.timings-select.is-invalid {
+  border-color: var(--color-crimson);
+  box-shadow: 0 0 0 1px var(--color-crimson-subtle);
+}
+
+.timings-input--time {
+  width: 140px;
+  max-width: 100%;
+}
+
+.timings-input--num {
+  width: 78px;
+  text-align: center;
+}
+
+.timings-select--period {
+  width: 124px;
+  max-width: 100%;
+}
+
+.timings-inline-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.timings-unit {
+  font-size: 0.76rem;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+/* Group Containers: Weekdays (Mon–Fri) & Independent Saturday */
+.timings-group {
+  background: var(--bg-canvas);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 1.15rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.timings-group--saturday {
+  background: var(--bg-canvas);
+  border-color: var(--surface-border);
+}
+
+.timings-group--saturday.is-inactive {
+  background: var(--bg-subtle);
+  border-style: dashed;
+}
+
+.timings-group__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.timings-group__title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.timings-group__sub {
+  margin: 0.2rem 0 0;
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.4;
+}
+
+/* 5-Column Weekday Grid */
+.weekday-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+@media (max-width: 1180px) {
+  .weekday-cards-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .weekday-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .weekday-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.day-schedule-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+  box-sizing: border-box;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.day-schedule-card:hover {
+  border-color: var(--surface-border-strong);
+}
+
+.day-schedule-card.is-inactive {
+  background: var(--bg-subtle);
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.day-schedule-card.has-error {
+  border-color: var(--color-crimson);
+}
+
+.day-schedule-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.day-schedule-card__name {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.day-toggle-pill {
+  height: 24px;
+  padding: 0 0.6rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--surface-border-strong);
+  background: var(--bg-canvas);
+  color: var(--color-text-tertiary);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  transition: all var(--transition-fast);
+}
+
+.day-toggle-pill:hover {
+  border-color: var(--color-brand);
+  color: var(--color-text-primary);
+}
+
+.day-toggle-pill.is-active {
+  background: var(--color-jade-subtle);
+  border-color: var(--color-jade-border);
+  color: var(--color-jade);
+}
+
+.day-schedule-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.day-schedule-card__label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-text-tertiary);
+}
+
+.day-schedule-card__meta {
+  font-size: 0.7rem;
+  color: var(--color-text-tertiary);
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--surface-border-subtle);
+}
+
+/* Shared Weekday & Independent Saturday Recess Bar */
+.recess-policy-bar {
+  background: var(--bg-surface);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.05rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.recess-policy-bar.has-error {
+  border-color: var(--color-crimson);
+}
+
+.recess-policy-bar__info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 200px;
+  flex: 1 1 240px;
+}
+
+.recess-policy-bar__title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.recess-policy-bar__desc {
+  font-size: 0.73rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.35;
+}
+
+.recess-policy-bar__controls {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.recess-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  height: 36px;
+}
+
+.recess-switch-label.is-disabled {
+  color: var(--color-text-tertiary);
+  cursor: not-allowed;
+}
+
+.recess-switch-label input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--color-brand);
+  cursor: inherit;
+}
+
+.recess-control-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.recess-control-pair > label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.sat-schedule-layout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+  background: var(--bg-surface);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 0.95rem 1.05rem;
+}
+
+.sat-schedule-layout.has-error {
+  border-color: var(--color-crimson);
+}
+
+.sat-schedule-layout__controls {
+  display: flex;
+  align-items: center;
+  gap: 1.1rem;
+  flex-wrap: wrap;
+}
+
+.sat-schedule-layout__summary {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.timings-preview-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--surface-border-subtle);
+  min-width: 0;
+}
+
+.timings-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.timings-preview-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+
+/* ==========================================================================
+   v1.4.2: Configurable Day Schedule Synchronization Controls & Modal
+   ========================================================================== */
+
+.sync-policy-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.05rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.sync-policy-panel__head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-secondary);
+}
+
+.sync-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+@media (max-width: 820px) {
+  .sync-policy-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sync-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--surface-border-subtle);
+  background: var(--bg-canvas);
+  min-width: 0;
+}
+
+.sync-toggle-row__info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.sync-toggle-row__title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.sync-toggle-row__desc {
+  font-size: 0.72rem;
+  color: var(--color-text-tertiary);
+  line-height: 1.35;
+}
+
+.sync-change-src-btn {
+  align-self: flex-start;
+  margin-top: 0.2rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-brand);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sync-switch-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 30px;
+  padding: 0 0.7rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--surface-border-strong);
+  background: var(--bg-surface);
+  color: var(--color-text-tertiary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.sync-switch-btn:hover {
+  border-color: var(--color-brand);
+  color: var(--color-text-primary);
+}
+
+.sync-switch-btn__thumb {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+  transition: background-color var(--transition-fast);
+}
+
+.sync-switch-btn.is-on {
+  border-color: var(--color-brand);
+  background: var(--color-brand-subtle);
+  color: var(--color-brand);
+}
+
+.sync-switch-btn.is-on .sync-switch-btn__thumb {
+  background: var(--color-brand);
+}
+
+.weekday-cards-grid.is-independent-recess {
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+}
+
+.day-recess-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--surface-border-subtle);
+}
+
+.day-recess-controls__row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.recess-switch-label--compact {
+  height: 24px;
+  font-size: 0.74rem;
+}
+
+.timings-select--compact {
+  height: 32px;
+  font-size: 0.78rem;
+  padding: 0 0.45rem;
+  flex: 1 1 88px;
+  min-width: 84px;
+}
+
+.timings-input--num-sm {
+  height: 32px;
+  width: 56px;
+  text-align: center;
+  padding: 0 0.35rem;
+  font-size: 0.78rem;
+}
+
+.sync-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.sync-modal-impact {
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.sync-modal-impact__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.85rem;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--surface-border-subtle);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+
+.sync-modal-impact__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sync-modal-impact__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.85rem;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--surface-border-subtle);
+}
+
+.sync-modal-impact__row:last-child {
+  border-bottom: none;
+}
+
+.sync-modal-impact__row.will-change {
+  background: var(--color-gold-subtle);
+  color: var(--color-text-primary);
+}
+
+/* Synchronized Activities (v1.4.2 native rules.css tokens) */
+.sync-activities-empty {
+  padding: 1.25rem;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--surface-border-strong);
+  background: var(--bg-canvas);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.sync-activity-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.sync-activity-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.sync-activity-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--surface-border-subtle);
+}
+
+.sync-picker-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 2fr);
+  gap: 1rem;
+  align-items: end;
+}
+
+@media (max-width: 820px) {
+  .sync-picker-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sync-check-group {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.sync-param-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 1rem;
+}
+
+.sync-reconcile-rows {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+.sync-form-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--surface-border-subtle);
 }

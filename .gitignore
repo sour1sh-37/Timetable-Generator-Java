@@ -65,6 +65,10 @@ output/*
 *.pdf
 !sample-data/**
 
+# Temporary screenshot dumps & visual documentation
+/screenshots/
+!docs/screenshots/**
+
 # ==============================================================================
 # Exclude Raw Institutional / Sensitive Files
 # ==============================================================================

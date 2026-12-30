@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   SlidersHorizontal,
   Save,
@@ -32,6 +32,34 @@ import type {
   ProfessorSetupItem,
   ConstraintsSetupDto,
 } from '../api/types';
+import { computeDayBellTimeline } from '../utils/studioUtils';
+import { DEFAULT_CONSTRAINTS } from '../utils/constraintDefaults';
+import { getHardRuleCopy, getSoftRuleCopy } from '../utils/plainLanguage';
+import {
+  WEEKDAYS,
+  getDayRecessDuration,
+  getDayRecessPosition,
+  getSyncFlags,
+  isDayRecessEnabled,
+  isWeekdayName,
+  resolveSaturdayLectureSource,
+  resolveSaturdayRecessSource,
+  updateDailyPeriodsWithSync,
+  updateRecessDurationWithSync,
+  updateRecessEnabledWithSync,
+  updateRecessPositionWithSync,
+  validateBellScheduleSync,
+} from '../utils/scheduleSync';
+import {
+  applySoftWeightUpdate,
+  countActiveSoftObjectives,
+  isImplementedSoftObjective,
+  mergeServerConstraints,
+  resetConstraintsToDefaults,
+  resolveSoftObjectiveState,
+  sumActiveSoftWeights,
+  toggleSoftConstraintUpdate,
+} from '../utils/softObjectiveState';
 import './setup.css';
 
 export interface SchoolSetupViewProps {
@@ -44,135 +72,6 @@ export interface SchoolSetupViewProps {
 }
 
 export type SetupTab = 'structure' | 'subjects' | 'faculty' | 'allocations' | 'bell' | 'constraints' | 'review';
-
-export const DEFAULT_CONSTRAINTS: ConstraintsSetupDto = {
-  hardConstraints: {
-    H1: {
-      id: 'H1',
-      name: 'Daily Teacher Workload Limit',
-      description: 'Caps faculty to at most 7 teaching periods in any single working day to prevent teacher burnout.',
-      mandatory: false,
-      enabled: true,
-    },
-    H2: {
-      id: 'H2',
-      name: 'Maximum Consecutive Lectures',
-      description: 'Limits continuous back-to-back lectures without a break (default 2 for standard workload; heavy workloads allow up to 3).',
-      mandatory: false,
-      enabled: true,
-      maxContinuousLectures: 2,
-    },
-    H3: {
-      id: 'H3',
-      name: 'Class Slot Capacity & Structural Integrity',
-      description: 'Ensures exactly one instructional activity per class in every active timetable slot. Mandatory structural invariant.',
-      mandatory: true,
-      enabled: true,
-    },
-    H4: {
-      id: 'H4',
-      name: 'No Teacher Double-Booking / Room Conflicts',
-      description: 'Prevents any faculty member or specialized room from being scheduled in two classes simultaneously. Mandatory operational invariant.',
-      mandatory: true,
-      enabled: true,
-    },
-    H5: {
-      id: 'H5',
-      name: 'Computer Lab Facility Exclusivity',
-      description: 'Restricts simultaneous computer lab sessions across the entire school to prevent hardware room conflicts.',
-      mandatory: false,
-      enabled: true,
-      maxConcurrentLabClasses: 1,
-    },
-    H6: {
-      id: 'H6',
-      name: 'Physical Education Prohibited Period',
-      description: 'Prohibits Physical Education / Sports during specified early assembly or study periods (Period 1 by default).',
-      mandatory: false,
-      enabled: true,
-      prohibitedPeriod: 1,
-    },
-    H7: {
-      id: 'H7',
-      name: 'Class Teacher Morning Lecture Placement',
-      description: 'Prefers scheduling the designated class teacher during the opening period (Period 1) or morning block of each day.',
-      mandatory: false,
-      enabled: true,
-    },
-    H8: {
-      id: 'H8',
-      name: 'Maximum Activity / Co-Curricular Periods',
-      description: 'Caps total non-academic activity periods (Drawing, Craft, PE, Library) to at most 2 per class per day.',
-      mandatory: false,
-      enabled: true,
-      maxActivityPeriodsPerDay: 2,
-    },
-    H9: {
-      id: 'H9',
-      name: 'Exact Curriculum Allotment Fulfillment',
-      description: 'Guarantees that every subject receives exactly its weekly required lecture quota across all divisions. Mandatory syllabus invariant.',
-      mandatory: true,
-      enabled: true,
-    },
-    H10: {
-      id: 'H10',
-      name: 'Saturday Half-Day Schedule Integrity',
-      description: 'Enforces Saturday half-day instructional caps and recess omissions matching the configured bell schedule.',
-      mandatory: false,
-      enabled: true,
-    },
-  },
-  softConstraints: {
-    S1: {
-      id: 'S1',
-      name: 'Workload Uniformity Across Week',
-      description: 'Evenly balances weekly teaching periods across days so faculty do not face extreme peaks and valleys.',
-      enabled: true,
-      weight: 100,
-      defaultWeight: 100,
-    },
-    S2: {
-      id: 'S2',
-      name: 'Minimize Faculty Idle Gaps',
-      description: 'Minimizes unpaid or unproductive idle waiting gaps between morning and afternoon lectures for faculty.',
-      enabled: true,
-      weight: 80,
-      defaultWeight: 80,
-    },
-    S3: {
-      id: 'S3',
-      name: 'Teacher Period Preference Alignment',
-      description: 'Encourages assigning faculty members to their preferred instructional periods when specified.',
-      enabled: true,
-      weight: 50,
-      defaultWeight: 50,
-    },
-    S4: {
-      id: 'S4',
-      name: 'Optimal Lab Session Placement',
-      description: 'Avoids scheduling lab practicals during the final period of the day or immediately prior to dismissal.',
-      enabled: true,
-      weight: 40,
-      defaultWeight: 40,
-    },
-    S5: {
-      id: 'S5',
-      name: 'Balanced Distribution of Core Subjects',
-      description: 'Evenly distributes heavy subjects (Mathematics, Science) throughout the week rather than clustered consecutively.',
-      enabled: true,
-      weight: 30,
-      defaultWeight: 30,
-    },
-    S6: {
-      id: 'S6',
-      name: 'Minimize Single-Period Work Days',
-      description: 'Penalizes scheduling faculty to report to school for only one isolated period on any given day.',
-      enabled: true,
-      weight: 20,
-      defaultWeight: 20,
-    },
-  },
-};
 
 export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   client,
@@ -203,6 +102,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   const [newSubjName, setNewSubjName] = useState('');
   const [newSubjCategory, setNewSubjCategory] = useState<'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR'>('CORE_ACADEMIC');
   const [newSubjIsLab, setNewSubjIsLab] = useState(false);
+  const [newSubjIsLinguistic, setNewSubjIsLinguistic] = useState(false);
 
   const [newProfCode, setNewProfCode] = useState('');
   const [newProfName, setNewProfName] = useState('');
@@ -221,6 +121,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     name: string;
     category: 'CORE_ACADEMIC' | 'ACTIVITY' | 'SPECIAL_CURRICULAR';
     isLab: boolean;
+    isLinguistic: boolean;
   } | null>(null);
   const [editSubjectError, setEditSubjectError] = useState<string | null>(null);
 
@@ -251,31 +152,62 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   const [overrideEndTime, setOverrideEndTime] = useState<string>('');
   const [overrideDuration, setOverrideDuration] = useState<number>(35);
 
-  // Load Model from Server
+  const pendingSyncRef = useRef<Promise<void>>(Promise.resolve());
+  const nextSnapshotRef = useRef<ConstraintsSetupDto | null>(null);
+  const isSyncingRef = useRef<boolean>(false);
+
+  const queueConstraintSync = (updatedConstraints: ConstraintsSetupDto) => {
+    nextSnapshotRef.current = updatedConstraints;
+    if (isSyncingRef.current) return;
+
+    const runSync = async () => {
+      isSyncingRef.current = true;
+      while (nextSnapshotRef.current) {
+        const toSend = nextSnapshotRef.current;
+        nextSnapshotRef.current = null;
+        try {
+          await client.updateConstraints(toSend);
+          setFeedbackMsg((prev) => (prev?.type === 'error' ? null : prev));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn('Auto-sync of constraints failed:', err);
+          setIsDirty(true);
+          setFeedbackMsg({
+            text: `Could not sync rule change to the scheduling service (${msg}). Click Save & Validate Configuration to retry.`,
+            type: 'error',
+          });
+        }
+      }
+      isSyncingRef.current = false;
+    };
+
+    pendingSyncRef.current = pendingSyncRef.current
+      .catch(() => undefined)
+      .then(runSync);
+  };
+
+  const flushConstraintSync = async () => {
+    await pendingSyncRef.current;
+    while (nextSnapshotRef.current || isSyncingRef.current) {
+      await pendingSyncRef.current;
+    }
+  };
+
+  // Load Model from Server (intentionally excludes allocClassFilter so changing the filter dropdown never resets unsaved edits)
   const loadSetupModel = useCallback(async () => {
     setIsLoading(true);
     setFeedbackMsg(null);
     try {
       const res = await client.getSetupModel();
-      const serverConstraints = res.model.constraints;
-      const mergedConstraints: ConstraintsSetupDto = {
-        hardConstraints: {
-          ...DEFAULT_CONSTRAINTS.hardConstraints,
-          ...(serverConstraints?.hardConstraints || {}),
-        },
-        softConstraints: {
-          ...DEFAULT_CONSTRAINTS.softConstraints,
-          ...(serverConstraints?.softConstraints || {}),
-        },
-      };
+      const mergedConstraints = mergeServerConstraints(res.model.constraints);
       setModel({
         ...res.model,
         constraints: mergedConstraints,
       });
       setValidation(res.validation);
       setIsDirty(false);
-      if (res.model.classes.length > 0 && !allocClassFilter) {
-        setAllocClassFilter(res.model.classes[0]);
+      if (res.model.classes.length > 0) {
+        setAllocClassFilter((prev) => prev || res.model.classes[0]);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -283,7 +215,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [client, allocClassFilter]);
+  }, [client]);
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
@@ -332,63 +264,73 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       return;
     }
 
-    for (const d of activeDays) {
-      const isEnabled = model.bellSchedule.dailyRecessEnabled
-        ? model.bellSchedule.dailyRecessEnabled[d] !== false
-        : (d !== 'SATURDAY');
-      if (isEnabled) {
-        const dPeriods = model.bellSchedule.dailyPeriods[d] || 0;
-        const rawRec = model.bellSchedule.dailyRecessAfterPeriod?.[d];
-        const dRec = (rawRec && rawRec > 0) ? rawRec : (model.bellSchedule.recessAfterPeriod ?? 4);
-        if (dPeriods <= 1) {
-          setFeedbackMsg({
-            text: `Invalid Recess Placement for ${d}: Day has only ${dPeriods} period, so recess cannot be scheduled. Please disable recess for ${d}.`,
-            type: 'error',
-          });
-          return;
-        }
-        if (dRec < 1 || dRec >= dPeriods) {
-          setFeedbackMsg({
-            text: `Invalid Recess Placement for ${d} (after Period ${dRec}): Recess on ${d} must be placed between Period 1 and ${dPeriods - 1}. Alternatively, disable recess for ${d}.`,
-            type: 'error',
-          });
-          return;
-        }
-      }
+    const bell = model.bellSchedule;
+    const flags = getSyncFlags(bell);
+    const syncErr = validateBellScheduleSync(bell);
+    if (syncErr) {
+      setFeedbackMsg({
+        text: syncErr,
+        type: 'error',
+      });
+      return;
     }
+
+    const activeWeekdays = activeDays.filter((d) => isWeekdayName(d));
+    const wdRefDay = activeWeekdays[0] ?? 'MONDAY';
+    const wdEnabled = activeWeekdays.length > 0 ? isDayRecessEnabled(bell, wdRefDay) : false;
+    const wdRefPos = getDayRecessPosition(bell, wdRefDay);
+    const wdRefDur = getDayRecessDuration(bell, wdRefDay);
 
     setIsSaving(true);
     setFeedbackMsg(null);
     try {
-      const maxDaily = Math.max(...activeDays.map((d) => model.bellSchedule.dailyPeriods[d] || 8));
-      const cleanDailyRecessAfterPeriod: Record<string, number> = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-      for (const d of activeDays) {
-        const cur = cleanDailyRecessAfterPeriod[d];
-        const dPeriods = model.bellSchedule.dailyPeriods[d] || 8;
-        if (!cur || cur < 1) {
-          cleanDailyRecessAfterPeriod[d] = Math.max(1, Math.min(model.bellSchedule.recessAfterPeriod || 4, dPeriods > 1 ? dPeriods - 1 : 1));
+      await flushConstraintSync();
+      const maxDaily = Math.max(...activeDays.map((d) => bell.dailyPeriods[d] ?? 8));
+      const cleanDailyRecessAfterPeriod: Record<string, number> = { ...(bell.dailyRecessAfterPeriod || {}) };
+      const cleanDailyRecessEnabled: Record<string, boolean> = { ...(bell.dailyRecessEnabled || {}) };
+      const cleanDailyRecessDurations: Record<string, number> = { ...(bell.dailyRecessDurations || {}) };
+      const minWdPeriods = activeWeekdays.length > 0
+        ? Math.min(...activeWeekdays.map((d) => bell.dailyPeriods[d] ?? 8))
+        : maxDaily;
+      const cleanGlobalRecess = flags.syncWeekdayRecess && activeWeekdays.length > 0 && wdEnabled
+        ? Math.max(1, Math.min(wdRefPos, Math.max(1, minWdPeriods - 1)))
+        : Math.max(1, Math.min(bell.recessAfterPeriod || wdRefPos || 4, 11));
+      if (flags.syncWeekdayRecess && activeWeekdays.length > 0) {
+        for (const wd of WEEKDAYS) {
+          cleanDailyRecessEnabled[wd] = wdEnabled;
+          cleanDailyRecessAfterPeriod[wd] = cleanGlobalRecess;
+          cleanDailyRecessDurations[wd] = wdRefDur;
+        }
+      }
+      if (activeDays.includes('SATURDAY')) {
+        const satPeriods = bell.dailyPeriods.SATURDAY ?? 0;
+        const satEnabled = satPeriods > 1 && isDayRecessEnabled(bell, 'SATURDAY');
+        cleanDailyRecessEnabled.SATURDAY = satEnabled;
+        cleanDailyRecessDurations.SATURDAY = getDayRecessDuration(bell, 'SATURDAY');
+        const curSat = cleanDailyRecessAfterPeriod.SATURDAY;
+        if (!flags.syncSaturdayRecess && !satEnabled && satPeriods > 1 && (!curSat || curSat < 1 || curSat >= satPeriods)) {
+          cleanDailyRecessAfterPeriod.SATURDAY = Math.max(1, satPeriods - 1);
         }
       }
       const modelToSave: SetupModelDto = {
         ...model,
         bellSchedule: {
-          ...model.bellSchedule,
+          ...bell,
+          recessAfterPeriod: cleanGlobalRecess,
+          dailyRecessEnabled: cleanDailyRecessEnabled,
           dailyRecessAfterPeriod: cleanDailyRecessAfterPeriod,
+          dailyRecessDurations: cleanDailyRecessDurations,
           periodsPerDay: maxDaily,
+          syncWeekdayLectures: flags.syncWeekdayLectures,
+          syncWeekdayRecess: flags.syncWeekdayRecess,
+          syncSaturdayLectures: flags.syncSaturdayLectures,
+          syncSaturdayRecess: flags.syncSaturdayRecess,
+          saturdayLecturesSourceDay: flags.syncSaturdayLectures ? resolveSaturdayLectureSource(bell) : null,
+          saturdayRecessSourceDay: flags.syncSaturdayRecess ? resolveSaturdayRecessSource(bell) : null,
         },
       };
       const res = await client.updateSetupModel(modelToSave);
-      const serverConstraints = res.model.constraints;
-      const mergedConstraints: ConstraintsSetupDto = {
-        hardConstraints: {
-          ...DEFAULT_CONSTRAINTS.hardConstraints,
-          ...(serverConstraints?.hardConstraints || {}),
-        },
-        softConstraints: {
-          ...DEFAULT_CONSTRAINTS.softConstraints,
-          ...(serverConstraints?.softConstraints || {}),
-        },
-      };
+      const mergedConstraints = mergeServerConstraints(res.model.constraints);
       setModel({
         ...res.model,
         constraints: mergedConstraints,
@@ -396,11 +338,24 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       setValidation(res.validation);
       setIsDirty(false);
       setFeedbackMsg({ text: 'Timetable structure & capacity configuration successfully saved and persisted!', type: 'success' });
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setFeedbackMsg({ text: 'Error saving configuration: ' + msg, type: 'error' });
+      return false;
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleProceedToGenerate = async () => {
+    await flushConstraintSync();
+    if (isDirty) {
+      const saved = await handleSaveModel();
+      if (!saved) return;
+    }
+    if (onNavigateToGenerate) {
+      onNavigateToGenerate();
     }
   };
 
@@ -413,17 +368,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setFeedbackMsg(null);
     try {
       const res = await client.resetSetupModel();
-      const serverConstraints = res.model.constraints;
-      const mergedConstraints: ConstraintsSetupDto = {
-        hardConstraints: {
-          ...DEFAULT_CONSTRAINTS.hardConstraints,
-          ...(serverConstraints?.hardConstraints || {}),
-        },
-        softConstraints: {
-          ...DEFAULT_CONSTRAINTS.softConstraints,
-          ...(serverConstraints?.softConstraints || {}),
-        },
-      };
+      const mergedConstraints = mergeServerConstraints(res.model.constraints);
       setModel({
         ...res.model,
         constraints: mergedConstraints,
@@ -447,20 +392,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   // -----------------------------------------------------------------------
   const currentConstraints = useMemo<ConstraintsSetupDto>(() => {
     if (!model || !model.constraints) return DEFAULT_CONSTRAINTS;
-    return {
-      hardConstraints: {
-        ...DEFAULT_CONSTRAINTS.hardConstraints,
-        ...model.constraints.hardConstraints,
-      },
-      softConstraints: {
-        ...DEFAULT_CONSTRAINTS.softConstraints,
-        ...model.constraints.softConstraints,
-      },
-    };
+    return mergeServerConstraints(model.constraints);
   }, [model]);
 
   const handleToggleHardConstraint = (id: string) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.hardConstraints[id];
     if (!target || target.mandatory) return; // Immutable / Locked invariant
     const updatedConstraints: ConstraintsSetupDto = {
@@ -478,10 +414,11 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleHardParamChange = (id: string, paramKey: string, val: number) => {
-    if (!model) return;
+    if (isSaving || !model) return;
     const target = currentConstraints.hardConstraints[id];
     if (!target) return;
     const updatedConstraints: ConstraintsSetupDto = {
@@ -499,42 +436,54 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleToggleSoftConstraint = (id: string) => {
-    if (!model) return;
-    const target = currentConstraints.softConstraints[id];
-    if (!target) return;
-    const updatedConstraints: ConstraintsSetupDto = {
-      ...currentConstraints,
-      softConstraints: {
-        ...currentConstraints.softConstraints,
-        [id]: {
-          ...target,
-          enabled: !target.enabled,
-        },
-      },
-    };
+    if (isSaving || !model) return;
+    const updatedConstraints = toggleSoftConstraintUpdate(currentConstraints, id);
+    if (!updatedConstraints) return;
     setModel({
       ...model,
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleSoftWeightChange = (id: string, weight: number) => {
-    if (!model) return;
+    if (isSaving || !model) return;
+    const updatedConstraints = applySoftWeightUpdate(currentConstraints, id, weight);
+    if (!updatedConstraints) return;
+    setModel({
+      ...model,
+      constraints: updatedConstraints,
+    });
+    setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
+  };
+
+  const handleSoftExtraChange = (
+    id: string,
+    patch: { mode?: 'OFF' | 'SOFT' | 'HARD'; avoidConsecutiveLanguages?: boolean; maxLanguagesPerDaySoft?: number }
+  ) => {
+    if (isSaving || !model) return;
     const target = currentConstraints.softConstraints[id];
     if (!target) return;
-    const clampedWeight = Math.max(0, Math.min(500, Math.round(weight)));
+    const nextMode = patch.mode ?? target.mode;
+    const nextEnabled = id === 'S7' && nextMode ? nextMode !== 'OFF' : target.enabled;
+    const nextWeight = id === 'S7' && nextMode === 'SOFT' && target.weight <= 0 ? (target.defaultWeight || 70) : target.weight;
+    const active = id === 'S7' && nextMode === 'HARD' ? true : nextEnabled && nextWeight > 0;
     const updatedConstraints: ConstraintsSetupDto = {
       ...currentConstraints,
       softConstraints: {
         ...currentConstraints.softConstraints,
         [id]: {
           ...target,
-          weight: clampedWeight,
-          enabled: clampedWeight > 0 ? target.enabled : false,
+          ...patch,
+          ...(id === 'S7' && nextMode ? { mode: nextMode, enabled: nextEnabled, weight: nextWeight } : {}),
+          implementationStatus: active ? 'IMPLEMENTED_AND_EVALUATED' : 'DISABLED',
+          activeInSolver: active,
         },
       },
     };
@@ -543,6 +492,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       constraints: updatedConstraints,
     });
     setIsDirty(true);
+    queueConstraintSync(updatedConstraints);
   };
 
   const handleResetConstraints = () => {
@@ -550,13 +500,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     if (!window.confirm('Reset all hard and soft constraints to official SIES APJ School default settings?')) {
       return;
     }
+    const resetConstraints = resetConstraintsToDefaults();
     setModel({
       ...model,
-      constraints: JSON.parse(JSON.stringify(DEFAULT_CONSTRAINTS)),
+      constraints: resetConstraints,
     });
-    setIsDirty(true);
+    setIsDirty(false);
+    queueConstraintSync(resetConstraints);
     setFeedbackMsg({
-      text: 'Constraints reset to official SIES APJ School defaults. Click "Save Configuration" to persist.',
+      text: 'Constraints reset to official SIES APJ School defaults and synced with the timetable engine.',
       type: 'success',
     });
   };
@@ -643,14 +595,21 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       name: newSubjName.trim(),
       category: newSubjCategory,
       isLab: newSubjIsLab,
+      isLinguistic: newSubjCategory === 'CORE_ACADEMIC' && newSubjIsLinguistic,
       weeklyPeriods: 4,
     };
+    const nextLing = newSubj.isLinguistic
+      ? Array.from(new Set([...(model.linguisticSubjects ?? []), code]))
+      : (model.linguisticSubjects ?? []).filter((c) => c !== code);
     setModel({
       ...model,
       subjects: [...model.subjects, newSubj],
+      linguisticSubjects: nextLing,
     });
     setNewSubjCode('');
     setNewSubjName('');
+    setNewSubjIsLab(false);
+    setNewSubjIsLinguistic(false);
     setIsDirty(true);
   };
 
@@ -677,6 +636,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       name: subj.name,
       category: subj.category as any,
       isLab: subj.isLab,
+      isLinguistic: Boolean(subj.isLinguistic),
     });
     setEditSubjectError(null);
   };
@@ -698,6 +658,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
       return;
     }
 
+    const effectiveLing = editingSubject.category === 'CORE_ACADEMIC' && editingSubject.isLinguistic;
     const updatedSubjects = model.subjects.map((s) =>
       s.code === editingSubject.originalCode
         ? {
@@ -706,9 +667,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             name: newName,
             category: editingSubject.category,
             isLab: editingSubject.isLab,
+            isLinguistic: effectiveLing,
           }
         : s
     );
+
+    const updatedLinguistic = updatedSubjects.filter((s) => Boolean(s.isLinguistic)).map((s) => s.code);
 
     // Cascade to professor allocations if code or name changed
     const updatedProfessors = model.professors.map((p) => ({
@@ -727,6 +691,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setModel({
       ...model,
       subjects: updatedSubjects,
+      linguisticSubjects: updatedLinguistic,
       professors: updatedProfessors,
     });
     setIsDirty(true);
@@ -1123,45 +1088,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
 
   const handleDailyPeriodChange = (day: string, count: number) => {
     if (!model) return;
-    const clampedCount = Math.max(0, Math.min(12, count));
-    const nextDaily = {
-      ...model.bellSchedule.dailyPeriods,
-      [day]: clampedCount,
-    };
-    const activeDays = model.bellSchedule.days;
-    const positivePeriods = activeDays
-      .map((d) => (d === day ? clampedCount : (nextDaily[d] ?? 8)))
-      .filter((p) => p > 0);
+    const nextBell = updateDailyPeriodsWithSync(model.bellSchedule, day, count);
+    const activeDays = nextBell.days;
+    const positivePeriods = activeDays.map((d) => nextBell.dailyPeriods[d] ?? 8).filter((p) => p > 0);
     const maxPeriod = positivePeriods.length > 0 ? Math.max(...positivePeriods) : 8;
-    const minPeriod = positivePeriods.length > 0 ? Math.min(...positivePeriods) : 8;
-
-    let currentRec = model.bellSchedule.recessAfterPeriod;
-    if (currentRec >= minPeriod && minPeriod > 1) {
-      currentRec = minPeriod - 1;
-    }
-
-    const nextRecessAfter = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-    const curDayRec = nextRecessAfter[day] || currentRec;
-    if (clampedCount > 1 && curDayRec >= clampedCount) {
-      nextRecessAfter[day] = clampedCount - 1;
-    } else if (clampedCount <= 1) {
-      nextRecessAfter[day] = 1;
-    }
-
-    const nextRecessEnabled = { ...(model.bellSchedule.dailyRecessEnabled || {}) };
-    if (clampedCount <= 1) {
-      nextRecessEnabled[day] = false;
-    }
-
     setModel({
       ...model,
       bellSchedule: {
-        ...model.bellSchedule,
-        dailyPeriods: nextDaily,
-        dailyRecessAfterPeriod: nextRecessAfter,
-        dailyRecessEnabled: nextRecessEnabled,
+        ...nextBell,
         periodsPerDay: maxPeriod,
-        recessAfterPeriod: currentRec,
       },
     });
     setIsDirty(true);
@@ -1232,114 +1167,17 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
     setIsDirty(true);
   };
 
-  const formatMinutesToTime = (totalMinutes: number): string => {
-    const h = Math.floor(totalMinutes / 60) % 24;
-    const m = totalMinutes % 60;
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  };
-
-  const parseTimeToMinutes = (timeStr: string): number => {
-    try {
-      const parts = (timeStr || '').trim().split(':');
-      if (parts.length >= 2) {
-        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
-      }
-    } catch {}
-    return 7 * 60 + 10;
-  };
-
   const getTimelineSlotsForDay = useCallback((day: string) => {
     if (!model) return [];
-    const bell = model.bellSchedule;
-    const isSat = (day === 'SATURDAY');
-    const startStr = (isSat && bell.saturdayStartTime) ? bell.saturdayStartTime : (bell.schoolStartTime || '07:10');
-    let currentMin = parseTimeToMinutes(startStr);
-    const periodsCount = bell.dailyPeriods[day] ?? (isSat ? 4 : 8);
-    const recessOn = bell.dailyRecessEnabled
-      ? (bell.dailyRecessEnabled[day] !== false)
-      : (day !== 'SATURDAY');
-    const recPeriod = bell.dailyRecessAfterPeriod?.[day] ?? bell.recessAfterPeriod ?? 4;
-    const recDur = bell.dailyRecessDurations?.[day] ?? bell.recessDuration ?? 20;
-    const defaultDur = bell.defaultPeriodDuration || 35;
-    const passTime = bell.passingTime || 0;
-    const shortBreakOn = Boolean(bell.shortBreakEnabled);
-    const shortBreakPeriod = bell.shortBreakAfterPeriod || 2;
-    const shortBreakDur = bell.shortBreakDuration || 10;
-
-    const slots: Array<{
-      type: 'period' | 'short_break' | 'recess';
-      periodNumber?: number;
-      label: string;
-      startTime: string;
-      endTime: string;
-      durationMinutes: number;
-      isOverridden: boolean;
-    }> = [];
-
-    for (let p = 1; p <= periodsCount; p++) {
-      const pKey = String(p);
-      const overrideTime = bell.periodTimeOverrides?.[pKey];
-      let pStart = '';
-      let pEnd = '';
-      const pDur = bell.periodDurationOverrides?.[pKey] ?? (p === 1 && defaultDur === 35 ? 40 : defaultDur);
-      let isOverridden = false;
-
-      if (overrideTime && overrideTime.includes('-')) {
-        const parts = overrideTime.split('-');
-        pStart = parts[0].trim();
-        pEnd = parts[1].trim();
-        currentMin = parseTimeToMinutes(pEnd);
-        isOverridden = true;
-      } else {
-        pStart = formatMinutesToTime(currentMin);
-        currentMin += pDur;
-        pEnd = formatMinutesToTime(currentMin);
-      }
-
-      slots.push({
-        type: 'period',
-        periodNumber: p,
-        label: `Period ${p}`,
-        startTime: pStart,
-        endTime: pEnd,
-        durationMinutes: pDur,
-        isOverridden,
-      });
-
-      // Short break
-      if (shortBreakOn && p === shortBreakPeriod && p < periodsCount) {
-        const sbStart = formatMinutesToTime(currentMin);
-        currentMin += shortBreakDur;
-        const sbEnd = formatMinutesToTime(currentMin);
-        slots.push({
-          type: 'short_break',
-          label: 'Short Break / Mid-Morning Pause',
-          startTime: sbStart,
-          endTime: sbEnd,
-          durationMinutes: shortBreakDur,
-          isOverridden: false,
-        });
-      }
-
-      // Recess
-      if (recessOn && p === recPeriod && p < periodsCount) {
-        const rStart = formatMinutesToTime(currentMin);
-        currentMin += recDur;
-        const rEnd = formatMinutesToTime(currentMin);
-        slots.push({
-          type: 'recess',
-          label: 'Recess Break',
-          startTime: rStart,
-          endTime: rEnd,
-          durationMinutes: recDur,
-          isOverridden: false,
-        });
-      } else if (passTime > 0 && p < periodsCount) {
-        currentMin += passTime;
-      }
-    }
-
-    return slots;
+    return computeDayBellTimeline(model.bellSchedule, day).map((slot) => ({
+      ...slot,
+      label:
+        slot.type === 'short_break'
+          ? 'Short Break / Mid-Morning Pause'
+          : slot.type === 'recess'
+          ? 'Recess Break'
+          : slot.label,
+    }));
   }, [model]);
 
   const handleOpenOverride = (p: number, currentStart: string, currentEnd: string, currentDur: number) => {
@@ -1393,11 +1231,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
   };
 
   const hardList = useMemo(() => Object.values(currentConstraints.hardConstraints), [currentConstraints]);
-  const softList = useMemo(() => Object.values(currentConstraints.softConstraints), [currentConstraints]);
   const activeHardCount = useMemo(() => hardList.filter((c) => c.enabled).length, [hardList]);
   const mandatoryCount = useMemo(() => hardList.filter((c) => c.mandatory).length, [hardList]);
-  const activeSoftCount = useMemo(() => softList.filter((c) => c.enabled && c.weight > 0).length, [softList]);
-  const totalSoftWeight = useMemo(() => softList.reduce((acc, c) => acc + (c.enabled ? c.weight : 0), 0), [softList]);
+  const activeSoftCount = useMemo(
+    () => countActiveSoftObjectives(currentConstraints),
+    [currentConstraints]
+  );
+  const totalSoftWeight = useMemo(
+    () => sumActiveSoftWeights(currentConstraints),
+    [currentConstraints]
+  );
 
   if (isLoading || !model) {
     return (
@@ -1531,7 +1374,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               variant="secondary"
               size="sm"
               leftIcon={<CheckCircle2 size={13} />}
-              onClick={onNavigateToGenerate}
+              onClick={handleProceedToGenerate}
             >
               Generate Timetable
             </Button>
@@ -1706,7 +1549,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 </select>
               </div>
 
-              <div className="setup-field" style={{ justifyContent: 'center' }}>
+              <div className="setup-field" style={{ justifyContent: 'center', gap: '0.45rem' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
@@ -1715,6 +1558,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   />
                   <span>Requires Lab Facility</span>
                 </label>
+                {newSubjCategory === 'CORE_ACADEMIC' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={newSubjIsLinguistic}
+                      onChange={(e) => setNewSubjIsLinguistic(e.target.checked)}
+                    />
+                    <span>Language Subject (S6/S8)</span>
+                  </label>
+                )}
               </div>
 
               <Button variant="primary" size="sm" type="submit">
@@ -1758,6 +1611,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       <td>
                         {subj.isLab ? (
                           <span style={{ color: 'var(--color-gold)' }}>Exclusive Lab Resource</span>
+                        ) : subj.isLinguistic ? (
+                          <span style={{ color: 'var(--color-jade)' }}>Language Subject (S6/S8)</span>
                         ) : (
                           <span style={{ color: 'var(--color-ivory-subtle)' }}>Standard Classroom</span>
                         )}
@@ -2514,21 +2369,12 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                               <input
                                 type="checkbox"
                                 checked={isRecessOn && dayPeriods > 1}
-                                disabled={dayPeriods <= 1}
+                                disabled={dayPeriods <= 1 || (day === 'SATURDAY' && getSyncFlags(model.bellSchedule).syncSaturdayRecess)}
                                 onChange={(e) => {
-                                  const nextEnabled = { ...(model.bellSchedule.dailyRecessEnabled || {}) };
-                                  nextEnabled[day] = e.target.checked;
-                                  const nextRecAfter = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-                                  if (!nextRecAfter[day] || nextRecAfter[day] < 1 || (dayPeriods > 1 && nextRecAfter[day] >= dayPeriods)) {
-                                    nextRecAfter[day] = Math.max(1, Math.min(model.bellSchedule.recessAfterPeriod || 4, dayPeriods > 1 ? dayPeriods - 1 : 1));
-                                  }
+                                  const checked = e.target.checked;
                                   setModel({
                                     ...model,
-                                    bellSchedule: {
-                                      ...model.bellSchedule,
-                                      dailyRecessEnabled: nextEnabled,
-                                      dailyRecessAfterPeriod: nextRecAfter,
-                                    },
+                                    bellSchedule: updateRecessEnabledWithSync(model.bellSchedule, day, checked),
                                   });
                                   setIsDirty(true);
                                 }}
@@ -2540,18 +2386,13 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                           </td>
                           <td>
                             <select
-                              disabled={!isRecessOn || dayPeriods <= 1}
+                              disabled={!isRecessOn || dayPeriods <= 1 || (day === 'SATURDAY' && getSyncFlags(model.bellSchedule).syncSaturdayRecess)}
                               value={recPos}
                               onChange={(e) => {
                                 const pos = parseInt(e.target.value, 10);
-                                const nextMap = { ...(model.bellSchedule.dailyRecessAfterPeriod || {}) };
-                                nextMap[day] = pos;
                                 setModel({
                                   ...model,
-                                  bellSchedule: {
-                                    ...model.bellSchedule,
-                                    dailyRecessAfterPeriod: nextMap,
-                                  },
+                                  bellSchedule: updateRecessPositionWithSync(model.bellSchedule, day, pos),
                                 });
                                 setIsDirty(true);
                               }}
@@ -2569,20 +2410,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                               <input
                                 type="number"
-                                min={10}
-                                max={60}
-                                disabled={!isRecessOn}
+                                min={5}
+                                max={90}
+                                disabled={!isRecessOn || (day === 'SATURDAY' && getSyncFlags(model.bellSchedule).syncSaturdayRecess)}
                                 value={recDur}
                                 onChange={(e) => {
                                   const d = parseInt(e.target.value, 10) || 20;
-                                  const nextMap = { ...(model.bellSchedule.dailyRecessDurations || {}) };
-                                  nextMap[day] = d;
                                   setModel({
                                     ...model,
-                                    bellSchedule: {
-                                      ...model.bellSchedule,
-                                      dailyRecessDurations: nextMap,
-                                    },
+                                    bellSchedule: updateRecessDurationWithSync(model.bellSchedule, day, d),
                                   });
                                   setIsDirty(true);
                                 }}
@@ -2842,9 +2678,9 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               </div>
             </div>
 
-            {/* Axioms */}
+            {/* School Rules Summary */}
             <h3 style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', margin: '1rem 0 0.5rem' }}>
-              Hard Constraint Axioms Enforced (H1–H10)
+              Mandatory School Scheduling Rules Enforced (H1–H10)
             </h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
               <div style={{ padding: '0.75rem 1rem', backgroundColor: 'var(--bg-canvas)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border)' }}>
@@ -2982,29 +2818,33 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
           {/* Summary Banner */}
           <div className="constraints-summary-banner">
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">Hard Rules</span>
+              <span className="constraint-stat-box__label">Mandatory Rules</span>
               <div className="constraint-stat-box__val">
-                {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 10 Active</span>
+                {activeHardCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 13 Active</span>
               </div>
               <span className="constraint-stat-box__sub">
-                {activeHardCount === 10 ? 'All operational rules enabled' : `${10 - activeHardCount} optional rule(s) bypassed`}
+                {activeHardCount === 13 ? 'All operational rules enabled' : `${13 - activeHardCount} optional rule(s) turned off`}
               </span>
             </div>
 
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">Mandatory Invariants</span>
+              <span className="constraint-stat-box__label">Locked Integrity Rules</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-jade)' }}>
                 {mandatoryCount} <span style={{ fontSize: 'var(--text-sm)' }}>Locked</span>
               </div>
-              <span className="constraint-stat-box__sub">H3, H4, H9 strictly enforced</span>
+              <span className="constraint-stat-box__sub">
+                No teacher clashes or missing classes (H3, H4, H9)
+              </span>
             </div>
 
             <div className="constraint-stat-box">
-              <span className="constraint-stat-box__label">Soft Objectives</span>
+              <span className="constraint-stat-box__label">Scheduling Preferences</span>
               <div className="constraint-stat-box__val" style={{ color: 'var(--color-brand)' }}>
-                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 6 Active</span>
+                {activeSoftCount} <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>/ 9 Active</span>
               </div>
-              <span className="constraint-stat-box__sub">Total Priority Weight: {totalSoftWeight}</span>
+              <span className="constraint-stat-box__sub">
+                Total weight: {totalSoftWeight} across S1–S9
+              </span>
             </div>
 
             <div className="constraint-stat-box">
@@ -3016,7 +2856,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                   onClick={() => handleSelectTab('review')}
                   rightIcon={<ArrowRight size={14} />}
                 >
-                  Pre-flight Audit
+                  Review &amp; Finish Setup
                 </Button>
               </div>
             </div>
@@ -3027,25 +2867,27 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraints-section__header">
               <div className="constraints-section__title-group">
                 <h3>
-                  <Shield size={18} className="text-jade" /> Hard Constraints (Operational Rules)
+                  <Shield size={18} className="text-jade" />{' '}
+                  Mandatory School Rules (H1–H13)
                 </h3>
                 <p>
-                  Rules that must be satisfied for a mathematically valid, conflict-free timetable. Mandatory rules (H3, H4, H9) cannot be disabled.
+                  Rules the timetable must satisfy so every class and teacher schedule works cleanly without clashes. Core rules (H3, H4, H9) cannot be disabled.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Badge variant={activeHardCount === 10 ? 'jade' : 'gold'} size="sm">
-                  {activeHardCount} / 10 Active
+                <Badge variant={activeHardCount === 13 ? 'jade' : 'gold'} size="sm">
+                  {activeHardCount} / 13 Active
                 </Badge>
               </div>
             </div>
 
             <div className="constraints-grid">
-              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10'].map((id) => {
+              {['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'H8', 'H9', 'H10', 'H11', 'H12', 'H13'].map((id) => {
                 const c = currentConstraints.hardConstraints[id];
                 if (!c) return null;
                 const isMandatory = Boolean(c.mandatory);
                 const isEnabled = isMandatory ? true : Boolean(c.enabled);
+                const copy = getHardRuleCopy(id, c.name, c.description);
 
                 return (
                   <div
@@ -3056,14 +2898,14 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       <div className="constraint-card__header">
                         <div className="constraint-card__title-row">
                           <span className="constraint-id-badge">{c.id}</span>
-                          <h4 className="constraint-card__name">{c.name}</h4>
+                          <h4 className="constraint-card__name">{copy.title}</h4>
                         </div>
                         {isMandatory ? (
-                          <div className="constraint-locked-pill" title="Mandatory constraint required for timetable integrity">
+                          <div className="constraint-locked-pill" title="Required rule that cannot be disabled">
                             <Lock size={11} /> Locked
                           </div>
                         ) : (
-                          <label className="sies-toggle-label" title={isEnabled ? 'Click to disable constraint' : 'Click to enable constraint'}>
+                          <label className="sies-toggle-label" title={isEnabled ? 'Click to turn off' : 'Click to turn on'}>
                             <input
                               type="checkbox"
                               checked={isEnabled}
@@ -3074,7 +2916,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                         )}
                       </div>
 
-                      <p className="constraint-card__desc">{c.description}</p>
+                      <p className="constraint-card__desc">{copy.description}</p>
                     </div>
 
                     {/* Configurable Numerical Parameters */}
@@ -3175,24 +3017,28 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
             <div className="constraints-section__header">
               <div className="constraints-section__title-group">
                 <h3>
-                  <SlidersHorizontal size={18} className="text-brand" /> Soft Constraints (Optimization Objectives)
+                  <SlidersHorizontal size={18} className="text-brand" />{' '}
+                  Scheduling Preferences (S1–S9)
                 </h3>
                 <p>
-                  Preferences that the CP-SAT solver attempts to maximize or minimize. Higher weights assign higher priority to satisfying the objective.
+                  Goals the timetable engine optimizes to improve weekly balance. Higher priority puts stronger emphasis on that preference. Active preferences (S1–S9) directly guide scheduling.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <Badge variant={activeSoftCount > 0 ? 'gold' : 'neutral'} size="sm">
-                  {activeSoftCount} / 6 Active
+                <Badge variant={activeSoftCount > 0 ? 'jade' : 'neutral'} size="sm">
+                  {activeSoftCount} of 9 Active
                 </Badge>
               </div>
             </div>
 
             <div className="constraints-grid">
-              {['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].map((id) => {
+              {['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9'].map((id) => {
                 const c = currentConstraints.softConstraints[id];
                 if (!c) return null;
-                const isEnabled = Boolean(c.enabled && c.weight > 0);
+                const implemented = isImplementedSoftObjective(c);
+                const objState = resolveSoftObjectiveState(c);
+                const isEnabled = objState === 'ACTIVE';
+                const softCopy = getSoftRuleCopy(id, c.name, c.description);
 
                 return (
                   <div
@@ -3203,38 +3049,79 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       <div className="constraint-card__header">
                         <div className="constraint-card__title-row">
                           <span className="constraint-id-badge is-soft">{c.id}</span>
-                          <h4 className="constraint-card__name">{c.name}</h4>
+                          <h4 className="constraint-card__name">{softCopy.title}</h4>
+                          <Badge
+                            variant={
+                              objState === 'ACTIVE'
+                                ? 'jade'
+                                : objState === 'INACTIVE'
+                                ? 'neutral'
+                                : 'gold'
+                            }
+                            size="sm"
+                          >
+                            {objState === 'ACTIVE'
+                              ? 'Active'
+                              : objState === 'INACTIVE'
+                              ? 'Inactive'
+                              : 'Not Evaluated'}
+                          </Badge>
                         </div>
-                        <label className="sies-toggle-label" title={isEnabled ? 'Disable objective' : 'Enable objective'}>
+                        <label
+                          className="sies-toggle-label"
+                          title={
+                            !implemented
+                              ? 'Not Evaluated: unavailable due to unresolved specification conflict'
+                              : isEnabled
+                              ? 'Turn preference off (Inactive)'
+                              : 'Turn preference on (Active)'
+                          }
+                        >
                           <input
                             type="checkbox"
                             checked={isEnabled}
-                            onChange={() => handleToggleSoftConstraint(id)}
+                            disabled={!implemented}
+                            onChange={() => implemented && handleToggleSoftConstraint(id)}
                           />
                           <span className="sies-toggle-track" />
                         </label>
                       </div>
 
-                      <p className="constraint-card__desc">{c.description}</p>
+                      <p className="constraint-card__desc">{softCopy.description}</p>
+                      {!implemented && (
+                        <p style={{ margin: '0.35rem 0 0', fontSize: '0.73rem', color: 'var(--color-gold)', lineHeight: 1.4 }}>
+                          <strong>Not Evaluated (0 Influence):</strong>{' '}
+                          {c.specConflictNote ?? softCopy.inactiveNote ?? 'Not implemented in CP-SAT or scored by validator.'}
+                        </p>
+                      )}
                     </div>
 
                     <div className="constraint-card__params">
                       <div className="constraint-param-row">
-                        <label>Optimization Weight:</label>
+                        <label>Priority Weight:</label>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                           <input
                             type="number"
                             min={0}
                             max={500}
                             step={5}
-                            value={c.weight}
+                            value={implemented ? c.weight : 0}
+                            disabled={!implemented}
                             onChange={(e) =>
-                              handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
+                              implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
                             }
                             className="constraint-param-input"
                           />
                           <span className="constraint-weight-val">
-                            {c.weight === 0 ? 'Off' : c.weight >= 100 ? 'High' : c.weight >= 50 ? 'Med' : 'Low'}
+                            {!implemented
+                              ? 'N/A'
+                              : !isEnabled
+                              ? 'Off'
+                              : c.weight >= 100
+                              ? 'High'
+                              : c.weight >= 50
+                              ? 'Med'
+                              : 'Low'}
                           </span>
                         </div>
                       </div>
@@ -3245,17 +3132,74 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                           min={0}
                           max={300}
                           step={5}
-                          value={c.weight}
+                          value={implemented ? c.weight : 0}
+                          disabled={!implemented}
                           onChange={(e) =>
-                            handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
+                            implemented && handleSoftWeightChange(id, parseInt(e.target.value, 10) || 0)
                           }
                         />
                       </div>
 
                       <span style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', display: 'flex', justifyContent: 'space-between' }}>
-                        <span>SIES Default: {c.defaultWeight}</span>
-                        <span>{isEnabled ? 'Active in Solver' : 'Ignored by Solver'}</span>
+                        <span>{implemented ? `School Default: ${c.defaultWeight}` : 'Priority Controls Locked'}</span>
+                        <span>
+                          {!implemented
+                            ? 'Not Evaluated (No Effect)'
+                            : id === 'S7' && c.mode === 'HARD'
+                            ? 'Strict Hard Rule'
+                            : isEnabled
+                            ? 'Active'
+                            : 'Inactive'}
+                        </span>
                       </span>
+
+                      {id === 'S7' && (
+                        <div className="constraint-param-row" style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid var(--surface-border-subtle)' }}>
+                          <label>Enforcement Mode</label>
+                          <select
+                            value={c.mode ?? (isEnabled ? 'SOFT' : 'OFF')}
+                            onChange={(e) =>
+                              handleSoftExtraChange('S7', { mode: e.target.value as 'OFF' | 'SOFT' | 'HARD' })
+                            }
+                            className="setup-select"
+                            style={{ width: '155px', padding: '0.3rem 0.5rem', fontSize: 'var(--text-xs)' }}
+                          >
+                            <option value="OFF">Off (Allow)</option>
+                            <option value="SOFT">Preferred (Soft)</option>
+                            <option value="HARD">Strict (Hard Rule)</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {id === 'S8' && isEnabled && (
+                        <div style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid var(--surface-border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                          <label className="sync-check-chip" style={{ alignSelf: 'flex-start' }}>
+                            <input
+                              type="checkbox"
+                              checked={c.avoidConsecutiveLanguages !== false}
+                              onChange={(e) =>
+                                handleSoftExtraChange('S8', { avoidConsecutiveLanguages: e.target.checked })
+                              }
+                            />
+                            <span>Avoid consecutive languages</span>
+                          </label>
+                          <div className="constraint-param-row">
+                            <label>Languages/day soft limit</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={6}
+                              value={c.maxLanguagesPerDaySoft ?? 2}
+                              onChange={(e) =>
+                                handleSoftExtraChange('S8', {
+                                  maxLanguagesPerDaySoft: Math.max(1, Math.min(6, parseInt(e.target.value, 10) || 2)),
+                                })
+                              }
+                              className="constraint-param-input"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -3322,7 +3266,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>HARD CONSTRAINTS</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-jade)', marginTop: '0.15rem' }}>
-                  {activeHardCount} of 10 Enabled
+                  {activeHardCount} of 13 Enabled
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
                   Mandatory: H3, H4, H9 Locked
@@ -3332,10 +3276,10 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               <div style={{ padding: '0.5rem 0.75rem', background: 'var(--bg-surface)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--surface-border-subtle)' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>SOFT OBJECTIVES</div>
                 <div style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--color-brand)', marginTop: '0.15rem' }}>
-                  {activeSoftCount} Active (Weight: {totalSoftWeight})
+                  {activeSoftCount} / 9 Evaluated Active (Weight: {totalSoftWeight})
                 </div>
                 <div style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)' }}>
-                  S1–S6 Tradeoffs Weighted
+                  All S1–S9 Weighted &amp; Evaluated in Solver
                 </div>
               </div>
 
@@ -3508,7 +3452,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
               </select>
             </div>
 
-            <div className="setup-field" style={{ marginBottom: '1.5rem' }}>
+            <div className="setup-field" style={{ marginBottom: '1.5rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -3517,6 +3461,16 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                 />
                 <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>Requires Dedicated Lab Facility (Single Computer Lab Exclusive)</span>
               </label>
+              {editingSubject.category === 'CORE_ACADEMIC' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={editingSubject.isLinguistic}
+                    onChange={(e) => setEditingSubject({ ...editingSubject, isLinguistic: e.target.checked })}
+                  />
+                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>Language Subject (drives S6 variety break &amp; S8 language distribution)</span>
+                </label>
+              )}
             </div>
 
             <div className="modal-actions-bar">

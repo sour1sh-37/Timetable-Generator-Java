@@ -1,5 +1,6 @@
 package com.sies.timetable.solver;
 
+import com.google.ortools.sat.BoolVar;
 import com.google.ortools.sat.CpModel;
 import com.google.ortools.sat.IntVar;
 import com.google.ortools.sat.LinearExpr;
@@ -11,11 +12,54 @@ import com.sies.timetable.reconciliation.AllocationReconciler;
 import java.util.*;
 
 /**
- * Builds and enforces Hard Constraints (H1 through H10) on the CP-SAT model.
+ * Builds and enforces Hard Constraints (H1 through H13, plus S7 when configured as HARD) on the CP-SAT model.
  */
 public class HardConstraintBuilder {
 
+    /**
+     * Tracks CP-SAT Boolean decision variables for standard-wide synchronized activities (H13).
+     * Each entry maps (dayIdx, startPeriod1Based) -> shared BoolVar across all participating divisions.
+     */
+    public record SyncActivityVarEntry(
+            SynchronizedActivity activity,
+            List<SchoolClass> participatingClasses,
+            int dayIdx,
+            int startPeriod1Based,
+            BoolVar var
+    ) {}
+
+    public record HardConstraintBuildResult(
+            IntVar[][][] isTeaching,
+            List<SyncActivityVarEntry> syncActivityVars
+    ) {}
+
     public static void applyHardConstraints(
+            CpModel model,
+            IntVar[][][][] x, // [classIdx][dayIdx][periodIdx][allocIdx]
+            AllocationReconciler.ReconciliationResult recResult,
+            SchoolConfig config
+    ) {
+        applyHardConstraintsWithTeacherVarsAndSync(model, x, recResult, config);
+    }
+
+    /**
+     * Applies H1–H13 and returns the built {@code isTeaching[teacherIdx][dayIdx][periodIdx]} Boolean array
+     * so downstream soft objectives (S4, S5) can reuse H4 teacher-slot variables without duplicating expressions.
+     */
+    public static IntVar[][][] applyHardConstraintsWithTeacherVars(
+            CpModel model,
+            IntVar[][][][] x, // [classIdx][dayIdx][periodIdx][allocIdx]
+            AllocationReconciler.ReconciliationResult recResult,
+            SchoolConfig config
+    ) {
+        return applyHardConstraintsWithTeacherVarsAndSync(model, x, recResult, config).isTeaching();
+    }
+
+    /**
+     * Applies H1–H13 (including standard-wide synchronized activity decision variables) and returns both
+     * teacher-slot Boolean variables and synchronized-activity placement variables.
+     */
+    public static HardConstraintBuildResult applyHardConstraintsWithTeacherVarsAndSync(
             CpModel model,
             IntVar[][][][] x, // [classIdx][dayIdx][periodIdx][allocIdx]
             AllocationReconciler.ReconciliationResult recResult,
@@ -32,19 +76,129 @@ public class HardConstraintBuilder {
         }
 
         // -------------------------------------------------------------
-        // H3: Class Slot Capacity & Spare Period Handling
+        // H13 Decision Variables: Reusable Standard-Wide Synchronized Activities
+        // Single shared BoolVar per (activity, day, startPeriod) across all participating divisions!
+        // -------------------------------------------------------------
+        List<SyncActivityVarEntry> syncEntries = new ArrayList<>();
+        // Lookup: [c][d][p] -> list of SyncActivityVarEntry covering class c at slot (d, p)
+        Map<String, List<SyncActivityVarEntry>> classSlotSyncMap = new HashMap<>();
+        // Lookup: [d][p] + normalized facility -> list of SyncActivityVarEntry using that facility at (d, p)
+        Map<String, List<SyncActivityVarEntry>> facilitySlotSyncMap = new HashMap<>();
+        // Lookup: teacherCode + d + p -> list of DISTINCT SyncActivityVarEntry involving teacher at (d, p)
+        Map<String, List<SyncActivityVarEntry>> teacherSlotSyncMap = new HashMap<>();
+        Map<Integer, Integer> unlinkedSyncPeriodsByClass = new HashMap<>();
+        // Linked H13 allocations (cIdx_aIdx) are scheduled solely by their shared y[act][d][startP] variable
+        Set<String> linkedAllocKeys = new HashSet<>();
+
+        List<SynchronizedActivity> mandatorySyncActs = config.getActiveMandatoryActivities();
+        for (int actIdx = 0; actIdx < mandatorySyncActs.size(); actIdx++) {
+            SynchronizedActivity act = mandatorySyncActs.get(actIdx);
+            List<SchoolClass> parts = act.resolveParticipatingClasses(recResult.classes());
+            if (parts.isEmpty()) {
+                continue;
+            }
+            Set<Integer> partClassIndices = new LinkedHashSet<>();
+            Set<String> refTeacherCodes = new LinkedHashSet<>();
+            for (SchoolClass sc : parts) {
+                int cIdx = recResult.classes().indexOf(sc);
+                if (cIdx >= 0) {
+                    partClassIndices.add(cIdx);
+                    if (act.isLinkedToAllocation()) {
+                        List<TeachingAllocation> cAllocs = classAllocMap.getOrDefault(cIdx, Collections.emptyList());
+                        for (int aIdx = 0; aIdx < cAllocs.size(); aIdx++) {
+                            TeachingAllocation ta = cAllocs.get(aIdx);
+                            if (act.matchesAllocation(ta)) {
+                                linkedAllocKeys.add(cIdx + "_" + aIdx);
+                                if (ta.getTeacher() != null) {
+                                    refTeacherCodes.add(ta.getTeacher().getCode().toUpperCase());
+                                }
+                            }
+                        }
+                        String overrideCode = act.resolveInstructorCodeForClass(sc);
+                        if (overrideCode != null && !overrideCode.isBlank()) {
+                            refTeacherCodes.add(overrideCode.toUpperCase());
+                        }
+                    } else {
+                        unlinkedSyncPeriodsByClass.merge(cIdx, act.getTotalPeriodsPerDivision(), Integer::sum);
+                    }
+                }
+            }
+            if (!act.isLinkedToAllocation()) {
+                refTeacherCodes.addAll(act.getAllReferencedInstructorCodes(parts));
+            }
+            String normFacility = act.getNormalizedFacility();
+            int dur = act.getSessionDurationPeriods();
+
+            List<int[]> validStarts = act.getValidStartSlots(config);
+            LinearExprBuilder freqSum = LinearExpr.newBuilder();
+            for (int[] ds : validStarts) {
+                int d = ds[0];
+                int startP1 = ds[1];
+                BoolVar y = model.newBoolVar(String.format("sync_a%d_d%d_p%d", actIdx, d, startP1));
+                SyncActivityVarEntry entry = new SyncActivityVarEntry(act, parts, d, startP1, y);
+                syncEntries.add(entry);
+                freqSum.add(y);
+
+                for (int offset = 0; offset < dur; offset++) {
+                    int pIdx = (startP1 - 1) + offset;
+                    for (int cIdx : partClassIndices) {
+                        classSlotSyncMap.computeIfAbsent(cIdx + "_" + d + "_" + pIdx, k -> new ArrayList<>()).add(entry);
+                    }
+                    if (normFacility != null) {
+                        facilitySlotSyncMap.computeIfAbsent(normFacility + "|" + d + "|" + pIdx, k -> new ArrayList<>()).add(entry);
+                    }
+                    for (String tCode : refTeacherCodes) {
+                        teacherSlotSyncMap.computeIfAbsent(tCode + "|" + d + "|" + pIdx, k -> new ArrayList<>()).add(entry);
+                    }
+                }
+            }
+            // Enforce exact weekly session frequency for this mandatory activity
+            model.addEquality(freqSum.build(), act.getWeeklyFrequency());
+        }
+
+        // Prevent regular x variables from double-scheduling any allocation linked to an H13 synchronized activity
+        for (String key : linkedAllocKeys) {
+            String[] cp = key.split("_");
+            int c = Integer.parseInt(cp[0]);
+            int aIdx = Integer.parseInt(cp[1]);
+            for (int d = 0; d < numDays; d++) {
+                int pDay = config.getDailyPeriods(config.getDays().get(d));
+                for (int p = 0; p < pDay; p++) {
+                    model.addEquality(x[c][d][p][aIdx], 0);
+                }
+            }
+        }
+
+        // H13 Facility exclusivity (distinct activities sharing same facility cannot overlap)
+        for (List<SyncActivityVarEntry> facList : facilitySlotSyncMap.values()) {
+            if (facList.size() > 1) {
+                LinearExprBuilder facSum = LinearExpr.newBuilder();
+                for (SyncActivityVarEntry e : facList) facSum.add(e.var());
+                model.addLessOrEqual(facSum.build(), 1);
+            }
+        }
+
+        // -------------------------------------------------------------
+        // H3: Class Slot Capacity & Spare Period Handling (includes H13 synchronized activities)
         // -------------------------------------------------------------
         for (int c = 0; c < numClasses; c++) {
             List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
-            int totalRequiredForClass = allocs.stream().mapToInt(TeachingAllocation::getPeriodCount).sum();
+            int totalRequiredForClass = allocs.stream().mapToInt(TeachingAllocation::getPeriodCount).sum()
+                    + unlinkedSyncPeriodsByClass.getOrDefault(c, 0);
             int totalAvailableForClass = config.getTotalWeeklyPeriods();
 
             for (int d = 0; d < numDays; d++) {
                 int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
                 for (int p = 0; p < numPeriodsForDay; p++) {
+                    List<SyncActivityVarEntry> sEntries = classSlotSyncMap.get(c + "_" + d + "_" + p);
                     LinearExprBuilder slotSum = LinearExpr.newBuilder();
                     for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
                         slotSum.add(x[c][d][p][aIdx]);
+                    }
+                    if (sEntries != null && !sEntries.isEmpty()) {
+                        for (SyncActivityVarEntry se : sEntries) {
+                            slotSum.add(se.var());
+                        }
                     }
                     if (totalRequiredForClass >= totalAvailableForClass) {
                         model.addEquality(slotSum.build(), 1);
@@ -61,6 +215,10 @@ public class HardConstraintBuilder {
         for (int c = 0; c < numClasses; c++) {
             List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
             for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                if (linkedAllocKeys.contains(c + "_" + aIdx)) {
+                    // Fulfilled directly by the shared H13 synchronized activity decision variable y
+                    continue;
+                }
                 TeachingAllocation a = allocs.get(aIdx);
                 LinearExprBuilder allocSum = LinearExpr.newBuilder();
                 for (int d = 0; d < numDays; d++) {
@@ -95,7 +253,14 @@ public class HardConstraintBuilder {
                             }
                         }
                     }
-                    // Enforce H4: teacher is in at most 1 class, and link to boolean isTeaching variable
+                    // Include each distinct synchronized activity ONCE per teacher even if shared across multiple divisions
+                    List<SyncActivityVarEntry> tSync = teacherSlotSyncMap.get(teacher.getCode().toUpperCase() + "|" + d + "|" + p);
+                    if (tSync != null) {
+                        for (SyncActivityVarEntry se : tSync) {
+                            teacherSum.add(se.var());
+                        }
+                    }
+                    // Enforce H4: teacher is in at most 1 class/combined activity, and link to boolean isTeaching variable
                     model.addEquality(isTeaching[tIdx][d][p], teacherSum.build());
                 }
             }
@@ -312,6 +477,148 @@ public class HardConstraintBuilder {
                 }
             }
         }
+
+        // -------------------------------------------------------------
+        // H11: Separate Repeated Daily Regular Subject Lectures Using Recess
+        // Practical/lab subjects are exempted so double practical blocks remain allowed.
+        // -------------------------------------------------------------
+        if (config.isHardConstraintEnabled("H11")) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> regularSubjectAllocs = groupRegularSubjectAllocs(allocs, config);
+
+                for (List<Integer> subjIndices : regularSubjectAllocs.values()) {
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = config.getDays().get(d);
+                        int numPeriodsForDay = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                        if (hasRecess && recessP > 0 && recessP < numPeriodsForDay) {
+                            LinearExprBuilder preSum = LinearExpr.newBuilder();
+                            LinearExprBuilder postSum = LinearExpr.newBuilder();
+                            for (int p = 0; p < recessP; p++) {
+                                for (int aIdx : subjIndices) preSum.add(x[c][d][p][aIdx]);
+                            }
+                            for (int p = recessP; p < numPeriodsForDay; p++) {
+                                for (int aIdx : subjIndices) postSum.add(x[c][d][p][aIdx]);
+                            }
+                            model.addLessOrEqual(preSum.build(), 1);
+                            model.addLessOrEqual(postSum.build(), 1);
+                        } else {
+                            // No recess on this day: cannot separate repeated lectures across recess
+                            LinearExprBuilder daySum = LinearExpr.newBuilder();
+                            for (int p = 0; p < numPeriodsForDay; p++) {
+                                for (int aIdx : subjIndices) daySum.add(x[c][d][p][aIdx]);
+                            }
+                            model.addLessOrEqual(daySum.build(), 1);
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // S7 (HARD mode): Block Consecutive Regular Lectures of the Same Subject
+        // Practical/lab blocks are exempt. Recess separates sessions.
+        // -------------------------------------------------------------
+        if (config.isSameSubjectConsecutiveHard()) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> regularSubjectAllocs = groupRegularSubjectAllocs(allocs, config);
+
+                for (List<Integer> subjIndices : regularSubjectAllocs.values()) {
+                    for (int d = 0; d < numDays; d++) {
+                        Day day = config.getDays().get(d);
+                        int numPeriodsForDay = config.getDailyPeriods(day);
+                        boolean hasRecess = config.isRecessEnabled(day);
+                        int recessP = hasRecess ? config.getRecessAfterPeriod(day) : 0;
+
+                        for (int p = 0; p < numPeriodsForDay - 1; p++) {
+                            // Do not treat periods across recess as consecutive
+                            if (hasRecess && recessP > 0 && (p + 1) == recessP) {
+                                continue;
+                            }
+                            LinearExprBuilder pairSum = LinearExpr.newBuilder();
+                            for (int aIdx : subjIndices) {
+                                pairSum.add(x[c][d][p][aIdx]);
+                                pairSum.add(x[c][d][p + 1][aIdx]);
+                            }
+                            model.addLessOrEqual(pairSum.build(), 1);
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------
+        // H12: Exact Daily Theory Subject Distribution
+        // Per division & regular theory subject (practical/lab subjects exempt):
+        //   1-5 weekly theory sessions -> max 1 per day
+        //   6+  weekly theory sessions -> max 2 per day
+        // Multiple allocations of the same subject in one division are aggregated.
+        // -------------------------------------------------------------
+        if (config.isHardConstraintEnabled("H12")) {
+            for (int c = 0; c < numClasses; c++) {
+                List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
+                Map<String, List<Integer>> theorySubjectAllocs = groupRegularTheorySubjectAllocs(allocs, config);
+
+                for (List<Integer> subjIndices : theorySubjectAllocs.values()) {
+                    int weeklyK = 0;
+                    for (int aIdx : subjIndices) {
+                        weeklyK += allocs.get(aIdx).getPeriodCount();
+                    }
+                    if (weeklyK <= 0) continue;
+                    int maxPerDay = (weeklyK <= 5) ? 1 : 2;
+                    for (int d = 0; d < numDays; d++) {
+                        int numPeriodsForDay = config.getDailyPeriods(config.getDays().get(d));
+                        LinearExprBuilder daySum = LinearExpr.newBuilder();
+                        for (int p = 0; p < numPeriodsForDay; p++) {
+                            for (int aIdx : subjIndices) {
+                                daySum.add(x[c][d][p][aIdx]);
+                            }
+                        }
+                        model.addLessOrEqual(daySum.build(), maxPerDay);
+                    }
+                }
+            }
+        }
+
+        return new HardConstraintBuildResult(isTeaching, syncEntries);
+    }
+
+    static Map<String, List<Integer>> groupRegularTheorySubjectAllocs(List<TeachingAllocation> allocs, SchoolConfig config) {
+        Map<String, List<Integer>> grouped = new LinkedHashMap<>();
+        for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+            TeachingAllocation alloc = allocs.get(aIdx);
+            if (config.isAllocationLinkedToSyncActivity(alloc)) {
+                continue;
+            }
+            Subject s = alloc.getSubject();
+            if (!config.isRegularTheorySubject(s)) {
+                continue;
+            }
+            String key = s.getNormalizedName().toUpperCase().trim();
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(aIdx);
+        }
+        return grouped;
+    }
+
+    static Map<String, List<Integer>> groupRegularSubjectAllocs(List<TeachingAllocation> allocs, SchoolConfig config) {
+        Map<String, List<Integer>> grouped = new LinkedHashMap<>();
+        for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+            TeachingAllocation alloc = allocs.get(aIdx);
+            if (config.isAllocationLinkedToSyncActivity(alloc)) {
+                continue;
+            }
+            Subject s = alloc.getSubject();
+            if (config.isPracticalOrLab(s)) {
+                continue;
+            }
+            String key = s.getNormalizedName().toUpperCase().trim();
+            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(aIdx);
+        }
+        return grouped;
     }
 
     private static void applyConsecutiveLimits(CpModel model, IntVar[] dayTeaching, int startIdx, int endIdx, int maxCont) {

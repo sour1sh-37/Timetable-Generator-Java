@@ -25,16 +25,18 @@ schedule:
     short_break_duration: 10
     period_duration_overrides: {}
     period_time_overrides: {}
+  sync: {weekday_lectures: true, weekday_recess: true, saturday_lectures: false, saturday_recess: false}
 subjects:
   core_academic: [ENGLISH, MARATHI, HINDI, SANSKRIT, MATHS, ALGEBRA, GEOMETRY, SCIENCE,
     SCIENCE I, SCIENCE II, EVS I, EVS II, HISTORY, GEOGRAPHY]
   activity: [P.E, P.E., COMPUTER, ART, CRAFT, MUSIC, LIBRARY, SCOUT & GUIDE, SELF
       DEFENCE, CCA]
   special_curricular: [VALUE EDUCATION, WATER SECURITY]
+  linguistic: [ENGLISH, HINDI, MARATHI, SANSKRIT]
   lab_resources: {COMPUTER: COMPUTER_LAB}
 solver: {time_limit_seconds: 60, num_search_workers: 8, random_seed: 42, log_search_progress: false}
 constraints:
-  weights: {S1: 120, S2: 90, S3: 50, S4: 40, S5: 30, S6: 20}
+  weights: {S1: 120, S2: 90, S3: 50, S4: 40, S5: 30, S6: 20, S7: 70, S8: 45, S9: 35}
   hard_constraints:
     H1: {enabled: true}
     H2: {enabled: true, max_continuous_lectures: 3}
@@ -46,6 +48,9 @@ constraints:
     H8: {enabled: true, max_activity_periods_per_day: 3}
     H9: {enabled: true}
     H10: {enabled: true}
+    H11: {enabled: true}
+    H12: {enabled: true}
+    H13: {enabled: true}
   soft_constraints:
     S1: {enabled: true, weight: 120}
     S2: {enabled: true, weight: 90}
@@ -53,6 +58,10 @@ constraints:
     S4: {enabled: true, weight: 40}
     S5: {enabled: true, weight: 30}
     S6: {enabled: true, weight: 20}
+    S7: {enabled: true, weight: 70, mode: SOFT}
+    S8: {enabled: true, weight: 45, avoid_consecutive_languages: true, max_languages_per_day_soft: 2}
+    S9: {enabled: true, weight: 35}
+synchronized_activities: []
 paths: {standardwise_file: sample-data/sample-standardwise-allotment.xlsx, teacherwise_file: sample-data/sample-teacherwise-allotment.xlsx,
   class_teachers_file: sample-data/sample-classteacher-list.xlsx, constraints_file: sample-data/sample-constraints.csv,
   output_dir: output}

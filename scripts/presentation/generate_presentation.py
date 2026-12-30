@@ -90,7 +90,7 @@ def build_slide_1(prs):
     
     add_card(slide, Inches(1.0), Inches(0.8), Inches(11.333), Inches(5.9), border_color=ACCENT_GOLD, bg_color=CARD_BG)
     
-    logo_path = "logo.png"
+    logo_path = "frontend/src/assets/sies-logo.png"
     if os.path.isfile(logo_path):
         slide.shapes.add_picture(logo_path, Inches(1.6), Inches(1.3), height=Inches(1.5))
     
@@ -1303,7 +1303,7 @@ def main():
     print("Building Slide 14: Limitations, Roadmap & Conclusion...")
     build_slide_14(prs)
     
-    out_dir = os.path.join(os.getcwd(), "presentation")
+    out_dir = os.path.join(os.getcwd(), "docs", "presentation")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, "SIES_Timetable_Generator_Presentation.pptx")
     prs.save(out_path)

@@ -1,4 +1,5 @@
 import type { HealthResponse, BackendLifecycleState } from '../../api/types';
+import pkg from '../../../package.json';
 import './layout.css';
 
 export interface FooterBarProps {
@@ -13,19 +14,19 @@ export const FooterBar: React.FC<FooterBarProps> = ({ health, lifecycleState, la
   const isStopping = lifecycleState === 'SHUTTING_DOWN';
 
   const statusLabel = isStarting
-    ? 'Starting Engine...'
+    ? 'Starting...'
     : isStopping
-    ? 'Stopping Engine...'
+    ? 'Stopping...'
     : isOnline
-    ? 'Scheduling Engine Ready'
-    : 'Engine Offline';
+    ? 'Timetable System Ready'
+    : 'Service Paused';
 
   const dotClass = isStarting || isStopping ? 'is-yellow' : isOnline ? 'is-green' : 'is-red';
 
   return (
     <footer className="app-footer" aria-label="Application status footer">
       <div className="app-footer__brand">
-        <span>SIES High School & Junior College • Academic Timetable Management</span>
+        <span>SIES High School &amp; Junior College • Academic Timetable Management • v{pkg.version}</span>
       </div>
 
       <div className="app-footer__telemetry">

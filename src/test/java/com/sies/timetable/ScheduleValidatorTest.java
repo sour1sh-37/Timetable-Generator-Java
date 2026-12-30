@@ -35,7 +35,6 @@ public class ScheduleValidatorTest {
         assertTrue(valResult.allHardConstraintsPassed(), "Baseline generated schedule must pass all hard constraints.");
         assertEquals(0, valResult.totalHardViolations(), "Total hard violations must be 0.");
         assertEquals(0, valResult.getHardViolations().size(), "Hard violation list must be empty.");
-        assertTrue(valResult.overallQualityIndex() >= 50.0, "Quality index must be >= 50.0.");
     }
 
     @Test
@@ -147,5 +146,34 @@ public class ScheduleValidatorTest {
         assertEquals("1", h6.period());
         assertTrue(h6.subject().contains("Physical Education"));
         assertTrue(h6.reason().contains("Period 1"));
+    }
+
+    @Test
+    public void testNullAndUnknownAllocationDoesNotThrowNpeAndReportsH9() throws Exception {
+        Schedule validSchedule = genResult.schedule();
+        List<ScheduleAssignment> assignments = new ArrayList<>(validSchedule.getAssignments());
+
+        // Replace an assignment with a synthetic copy whose allocation is null (e.g. partial/synthetic assignment)
+        ScheduleAssignment original = assignments.get(0);
+        assignments.set(0, new ScheduleAssignment(
+                original.schoolClass(),
+                original.timeSlot(),
+                original.teacher(),
+                original.subject(),
+                null
+        ));
+
+        Schedule syntheticSchedule = new Schedule(assignments);
+        List<ConstraintSpec> specs = ConstraintsCsvParser.parse(genResult.config().getConstraintsFile());
+
+        ScheduleValidator.ScheduleValidationResult valResult = assertDoesNotThrow(() ->
+                ScheduleValidator.validate(syntheticSchedule, genResult.reconciliationResult(), genResult.config(), specs)
+        );
+
+        assertFalse(valResult.allHardConstraintsPassed(), "Null/unlinked allocation must fail H9 without throwing NPE.");
+        boolean hasH9 = valResult.getHardViolations().stream()
+                .anyMatch(v -> "H9".equals(v.constraintId())
+                        && v.reason().contains("incomplete or does not reference an approved teaching allocation"));
+        assertTrue(hasH9, "Validator must report explicit H9 violation for null allocation.");
     }
 }

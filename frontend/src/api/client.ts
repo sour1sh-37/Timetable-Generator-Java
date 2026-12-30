@@ -5,6 +5,7 @@ import type {
   ModelPresetResponse,
   ModelValidateResponse,
   SolverJobStatus,
+  SolveDiagnosticsResponse,
   ScheduleSummaryResponse,
   ClassGridResponse,
   TeacherGridResponse,
@@ -14,11 +15,41 @@ import type {
   ScheduleEditRequest,
   ScheduleEditValidateResponse,
   ScheduleEditApplyResponse,
+  DestinationsRequest,
+  DestinationsResponse,
+  SuggestionsRequest,
+  SuggestionsResponse,
+  ExportStatusResponse,
   BackendStatusDto,
   BackendLifecycleState,
   ConstraintsResponse,
   ConstraintsSetupDto,
+  AnalyticsSummaryResponse,
+  AnalyticsClassesResponse,
+  AnalyticsTeachersResponse,
+  AnalyticsSubjectsResponse,
+  AnalyticsWorkloadResponse,
+  ProtectionsResponse,
+  SetProtectionRequest,
+  RepairPreviewRequest,
+  RepairPreviewResponse,
+  RepairApplyResponse,
+  RepairRejectResponse,
+  RepairCancelResponse,
+  HistoryActionResponse,
 } from './types';
+
+export class ApiError extends Error {
+  readonly statusCode: number;
+  readonly payload?: unknown;
+
+  constructor(message: string, statusCode: number, payload?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.statusCode = statusCode;
+    this.payload = payload;
+  }
+}
 
 export type { BackendLifecycleState, BackendStatusDto };
 
@@ -55,10 +86,10 @@ export class TimetableApiClient {
     return isTauriEnvironment();
   }
 
-  private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  private async request<T>(endpoint: string, options?: RequestInit, timeoutMs = 10000): Promise<T> {
     const url = `${this.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
@@ -73,21 +104,23 @@ export class TimetableApiClient {
 
       if (!response.ok) {
         let errMessage = `HTTP ${response.status} ${response.statusText}`;
+        let errPayload: unknown;
         try {
           const errData = await response.json();
+          errPayload = errData;
           if (errData?.error) errMessage = errData.error;
           else if (errData?.message) errMessage = errData.message;
         } catch {
           // ignore json parse error on non-json error responses
         }
-        throw new Error(errMessage);
+        throw new ApiError(errMessage, response.status, errPayload);
       }
 
       return (await response.json()) as T;
     } catch (err: unknown) {
       if (err instanceof Error) {
         if (err.name === 'AbortError') {
-          throw new Error(`Request to ${url} timed out after 10 seconds.`);
+          throw new Error(`Request to ${url} timed out after ${Math.round(timeoutMs / 1000)} seconds.`);
         }
         throw err;
       }
@@ -205,6 +238,10 @@ export class TimetableApiClient {
     return this.request<SolverJobStatus>('/api/solve/status', { method: 'GET' });
   }
 
+  async getSolveDiagnostics(): Promise<SolveDiagnosticsResponse> {
+    return this.request<SolveDiagnosticsResponse>('/api/solve/diagnostics', { method: 'GET' });
+  }
+
   async cancelSolve(): Promise<{ status: string; message: string }> {
     return this.request<{ status: string; message: string }>('/api/solve/cancel', {
       method: 'POST',
@@ -234,8 +271,64 @@ export class TimetableApiClient {
     return `${this.baseUrl}/api/export/download?type=${type}${classParam}`;
   }
 
-  async openOutputFolder(): Promise<{ status: string; opened: boolean; path: string }> {
-    return this.request<{ status: string; opened: boolean; path: string }>('/api/export/open-folder', {
+  async downloadExportFile(
+    type: 'excel' | 'student_csv' | 'teacher_csv' | 'pdf',
+    classId?: string
+  ): Promise<{ filename: string; size: number }> {
+    const url = this.getExportDownloadUrl(type, classId);
+    const response = await fetch(url);
+    if (!response.ok) {
+      let message = `Export download failed with status ${response.status} (${response.statusText})`;
+      try {
+        const json = await response.json();
+        if (json.error) message = json.error;
+        else if (json.message) message = json.message;
+      } catch {
+        const text = await response.text();
+        if (text && text.trim().length > 0 && text.length < 300) {
+          message = text.trim();
+        }
+      }
+      throw new Error(message);
+    }
+
+    let filename = '';
+    const disposition = response.headers.get('Content-Disposition') || response.headers.get('content-disposition');
+    if (disposition) {
+      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      if (utf8Match && utf8Match[1]) {
+        filename = decodeURIComponent(utf8Match[1]);
+      } else {
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        if (match && match[1]) {
+          filename = match[1].trim();
+        }
+      }
+    }
+
+    if (!filename) {
+      if (type === 'excel') filename = 'SIES_Master_Timetable.xlsx';
+      else if (type === 'student_csv') filename = 'student_timetable.csv';
+      else if (type === 'teacher_csv') filename = 'teacher_timetable.csv';
+      else if (type === 'pdf') filename = `Class_${classId || 'Timetable'}.pdf`;
+      else filename = 'download';
+    }
+
+    const blob = await response.blob();
+    const blobUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+
+    return { filename, size: blob.size };
+  }
+
+  async openOutputFolder(): Promise<{ status: string; opened: boolean; path: string; error?: string }> {
+    return this.request<{ status: string; opened: boolean; path: string; error?: string }>('/api/export/open-folder', {
       method: 'POST',
     });
   }
@@ -285,6 +378,154 @@ export class TimetableApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+  }
+
+  async evaluateEditDestinations(
+    payload: DestinationsRequest,
+    signal?: AbortSignal
+  ): Promise<DestinationsResponse> {
+    return this.request<DestinationsResponse>(
+      '/api/schedule/edit/destinations',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      15000
+    );
+  }
+
+  async getEditSuggestions(
+    payload: SuggestionsRequest,
+    signal?: AbortSignal
+  ): Promise<SuggestionsResponse> {
+    return this.request<SuggestionsResponse>(
+      '/api/schedule/edit/suggestions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      15000
+    );
+  }
+
+  async getExportStatus(): Promise<ExportStatusResponse> {
+    return this.request<ExportStatusResponse>('/api/export/status', { method: 'GET' });
+  }
+
+  async syncExports(): Promise<ExportStatusResponse> {
+    return this.request<ExportStatusResponse>(
+      '/api/export/sync',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+      60000
+    );
+  }
+
+  async getAnalyticsSummary(): Promise<AnalyticsSummaryResponse> {
+    return this.request<AnalyticsSummaryResponse>('/api/analytics/summary', { method: 'GET' });
+  }
+
+  async getAnalyticsClasses(classId?: string): Promise<AnalyticsClassesResponse> {
+    const url = classId
+      ? `/api/analytics/classes?id=${encodeURIComponent(classId)}`
+      : '/api/analytics/classes';
+    return this.request<AnalyticsClassesResponse>(url, { method: 'GET' });
+  }
+
+  async getAnalyticsTeachers(teacherCode?: string): Promise<AnalyticsTeachersResponse> {
+    const url = teacherCode
+      ? `/api/analytics/teachers?code=${encodeURIComponent(teacherCode)}`
+      : '/api/analytics/teachers';
+    return this.request<AnalyticsTeachersResponse>(url, { method: 'GET' });
+  }
+
+  async getAnalyticsSubjects(): Promise<AnalyticsSubjectsResponse> {
+    return this.request<AnalyticsSubjectsResponse>('/api/analytics/subjects', { method: 'GET' });
+  }
+
+  async getAnalyticsWorkload(): Promise<AnalyticsWorkloadResponse> {
+    return this.request<AnalyticsWorkloadResponse>('/api/analytics/workload', { method: 'GET' });
+  }
+
+  async getProtections(classId?: string): Promise<ProtectionsResponse> {
+    const url = classId
+      ? `/api/schedule/protections?classId=${encodeURIComponent(classId)}`
+      : '/api/schedule/protections';
+    return this.request<ProtectionsResponse>(url, { method: 'GET' });
+  }
+
+  async setSlotProtection(payload: SetProtectionRequest): Promise<ProtectionsResponse> {
+    return this.request<ProtectionsResponse>('/api/schedule/protections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async previewRepair(
+    payload: RepairPreviewRequest,
+    signal?: AbortSignal
+  ): Promise<RepairPreviewResponse> {
+    return this.request<RepairPreviewResponse>(
+      '/api/schedule/repair/preview',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      35000
+    );
+  }
+
+  async cancelRepair(): Promise<RepairCancelResponse> {
+    return this.request<RepairCancelResponse>('/api/schedule/repair/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  }
+
+  async applyRepair(payload: {
+    proposalId: string;
+    expectedRevision?: number;
+  }): Promise<RepairApplyResponse> {
+    return this.request<RepairApplyResponse>('/api/schedule/repair/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async rejectRepair(proposalId?: string | null): Promise<RepairRejectResponse> {
+    return this.request<RepairRejectResponse>('/api/schedule/repair/reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(proposalId ? { proposalId } : {}),
+    });
+  }
+
+  async undoScheduleEdit(expectedRevision?: number): Promise<HistoryActionResponse> {
+    return this.request<HistoryActionResponse>('/api/schedule/edit/undo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
+    });
+  }
+
+  async redoScheduleEdit(expectedRevision?: number): Promise<HistoryActionResponse> {
+    return this.request<HistoryActionResponse>('/api/schedule/edit/redo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
     });
   }
 }

@@ -6,6 +6,11 @@ import com.sies.timetable.reconciliation.AllocationReconciler;
 import com.sies.timetable.reconciliation.ReconciliationReport;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 /**
@@ -30,6 +35,12 @@ public class ManualTimetableModel {
     private final Map<Day, Integer> dailyRecessOverrides = new HashMap<>();
     private final Map<Day, Boolean> dailyRecessEnabled = new HashMap<>();
     private final Map<Day, Integer> dailyRecessDurations = new HashMap<>();
+    private boolean syncWeekdayLectures = true;
+    private boolean syncWeekdayRecess = true;
+    private boolean syncSaturdayLectures = false;
+    private boolean syncSaturdayRecess = false;
+    private Day saturdayLecturesSourceDay = null;
+    private Day saturdayRecessSourceDay = null;
     private String schoolStartTime = "07:10";
     private String saturdayStartTime = "07:30";
     private int defaultPeriodDuration = 35;
@@ -43,6 +54,7 @@ public class ManualTimetableModel {
 
     // 3. Subjects
     private final List<Subject> subjects = new ArrayList<>();
+    private final Set<String> linguisticSubjects = new LinkedHashSet<>(SchoolConfig.DEFAULT_LINGUISTIC_SUBJECTS);
 
     // 4. Professors & Allocations
     private final List<ProfessorEntry> professors = new ArrayList<>();
@@ -55,6 +67,10 @@ public class ManualTimetableModel {
     private int h5MaxConcurrentLabClasses = 1;
     private int h6ProhibitedPeriod = 1;
     private int h8MaxActivityPeriodsPerDay = 2;
+    private String s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
+    private boolean s8AvoidConsecutiveLanguages = true;
+    private int s8MaxLanguagesPerDaySoft = 2;
+    private final List<SynchronizedActivity> synchronizedActivities = new ArrayList<>();
 
     public ManualTimetableModel() {
         initDefaultStructure();
@@ -94,11 +110,17 @@ public class ManualTimetableModel {
         }
         weeklyRequiredPeriodsPerClass = 48;
         recessAfterPeriod = 4;
+        syncWeekdayLectures = true;
+        syncWeekdayRecess = true;
+        syncSaturdayLectures = false;
+        syncSaturdayRecess = false;
+        saturdayLecturesSourceDay = null;
+        saturdayRecessSourceDay = null;
 
         hardConstraintsEnabled.clear();
-        for (int i = 1; i <= 10; i++) hardConstraintsEnabled.put("H" + i, true);
+        for (int i = 1; i <= 13; i++) hardConstraintsEnabled.put("H" + i, true);
         softConstraintsEnabled.clear();
-        for (int i = 1; i <= 6; i++) softConstraintsEnabled.put("S" + i, true);
+        for (int i = 1; i <= 9; i++) softConstraintsEnabled.put("S" + i, true);
         softConstraintWeights.clear();
         softConstraintWeights.put("S1", 100);
         softConstraintWeights.put("S2", 80);
@@ -106,10 +128,16 @@ public class ManualTimetableModel {
         softConstraintWeights.put("S4", 40);
         softConstraintWeights.put("S5", 30);
         softConstraintWeights.put("S6", 20);
+        softConstraintWeights.put("S7", 70);
+        softConstraintWeights.put("S8", 45);
+        softConstraintWeights.put("S9", 35);
         h2MaxContinuousLectures = 2;
         h5MaxConcurrentLabClasses = 1;
         h6ProhibitedPeriod = 1;
         h8MaxActivityPeriodsPerDay = 2;
+        s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
+        s8AvoidConsecutiveLanguages = true;
+        s8MaxLanguagesPerDaySoft = 2;
     }
 
     // =========================================================================
@@ -224,11 +252,19 @@ public class ManualTimetableModel {
         return dailyPeriods.getOrDefault(day, periodsPerDay > 0 ? periodsPerDay : 8);
     }
 
+    public static boolean isWeekday(Day day) {
+        return day == Day.MONDAY
+                || day == Day.TUESDAY
+                || day == Day.WEDNESDAY
+                || day == Day.THURSDAY
+                || day == Day.FRIDAY;
+    }
+
     public void setDailyPeriod(Day day, int periods) {
         int safePeriods = Math.max(0, periods);
         dailyPeriods.put(day, safePeriods);
         this.periodsPerDay = dailyPeriods.values().stream().mapToInt(Integer::intValue).max().orElse(8);
-        if (this.recessAfterPeriod >= safePeriods && safePeriods > 1) {
+        if (syncWeekdayRecess && isWeekday(day) && this.recessAfterPeriod >= safePeriods && safePeriods > 1) {
             this.recessAfterPeriod = safePeriods - 1;
         }
         int curOverride = dailyRecessOverrides.getOrDefault(day, recessAfterPeriod);
@@ -350,6 +386,38 @@ public class ManualTimetableModel {
         if (map != null) this.dailyRecessDurations.putAll(map);
     }
 
+    public boolean isSyncWeekdayLectures() { return syncWeekdayLectures; }
+    public void setSyncWeekdayLectures(boolean syncWeekdayLectures) { this.syncWeekdayLectures = syncWeekdayLectures; }
+
+    public boolean isSyncWeekdayRecess() { return syncWeekdayRecess; }
+    public void setSyncWeekdayRecess(boolean syncWeekdayRecess) { this.syncWeekdayRecess = syncWeekdayRecess; }
+
+    public boolean isSyncSaturdayLectures() { return syncSaturdayLectures; }
+    public void setSyncSaturdayLectures(boolean syncSaturdayLectures) { this.syncSaturdayLectures = syncSaturdayLectures; }
+
+    public boolean isSyncSaturdayRecess() { return syncSaturdayRecess; }
+    public void setSyncSaturdayRecess(boolean syncSaturdayRecess) { this.syncSaturdayRecess = syncSaturdayRecess; }
+
+    public Day getSaturdayLecturesSourceDay() { return saturdayLecturesSourceDay; }
+    public void setSaturdayLecturesSourceDay(Day day) {
+        if (day != null && !isWeekday(day)) {
+            throw new IllegalArgumentException("Saturday lectures source day must be a weekday (MONDAY–FRIDAY).");
+        }
+        this.saturdayLecturesSourceDay = day;
+    }
+
+    public Day getSaturdayRecessSourceDay() { return saturdayRecessSourceDay; }
+    public void setSaturdayRecessSourceDay(Day day) {
+        if (day != null && !isWeekday(day)) {
+            throw new IllegalArgumentException("Saturday recess source day must be a weekday (MONDAY–FRIDAY).");
+        }
+        this.saturdayRecessSourceDay = day;
+    }
+
+    public void setRecessDurationOnly(int recessDuration) {
+        this.recessDuration = Math.max(1, recessDuration);
+    }
+
     public String getSchoolStartTime() { return schoolStartTime != null ? schoolStartTime : "07:10"; }
     public void setSchoolStartTime(String schoolStartTime) { this.schoolStartTime = schoolStartTime; }
 
@@ -420,12 +488,40 @@ public class ManualTimetableModel {
     public void addSubject(Subject s) {
         if (s != null && !subjects.contains(s)) {
             subjects.add(s);
+            if (s.isLinguistic()) {
+                linguisticSubjects.add(s.getNormalizedName().toUpperCase().trim());
+            }
         }
+    }
+
+    public Set<String> getLinguisticSubjects() {
+        return Collections.unmodifiableSet(linguisticSubjects);
+    }
+
+    public void setLinguisticSubjects(Collection<String> names) {
+        linguisticSubjects.clear();
+        if (names != null) {
+            for (String n : names) {
+                if (n != null && !n.trim().isEmpty()) {
+                    linguisticSubjects.add(n.toUpperCase().trim());
+                }
+            }
+        }
+    }
+
+    public boolean isLinguisticSubject(Subject s) {
+        if (s == null) return false;
+        return s.isLinguistic() || linguisticSubjects.contains(s.getNormalizedName().toUpperCase().trim());
     }
 
     public void updateSubject(int index, Subject s) {
         if (index >= 0 && index < subjects.size()) {
             subjects.set(index, s);
+            if (s != null) {
+                String key = s.getNormalizedName().toUpperCase().trim();
+                if (s.isLinguistic()) linguisticSubjects.add(key);
+                else linguisticSubjects.remove(key);
+            }
         }
     }
 
@@ -459,6 +555,15 @@ public class ManualTimetableModel {
             int idx = subjects.indexOf(s);
             if (idx >= 0) {
                 subjects.set(idx, newSubject);
+                if (newSubject != null) {
+                    String oldKey = s.getNormalizedName().toUpperCase().trim();
+                    String newKey = newSubject.getNormalizedName().toUpperCase().trim();
+                    if (!oldKey.equals(newKey)) {
+                        linguisticSubjects.remove(oldKey);
+                    }
+                    if (newSubject.isLinguistic()) linguisticSubjects.add(newKey);
+                    else linguisticSubjects.remove(newKey);
+                }
                 for (ProfessorEntry p : professors) {
                     for (AllocationEntry a : p.getAllocations()) {
                         if (a.getSubject().equals(s)) {
@@ -558,21 +663,131 @@ public class ManualTimetableModel {
             errors.add("No classes defined. Please configure at least one standard and division.");
         }
 
-        // 1b. Bell Schedule and Recess Integrity
+        // 1b. Bell Schedule, Synchronization and Recess Integrity
+        List<Day> activeWeekdays = days.stream().filter(ManualTimetableModel::isWeekday).toList();
+        Integer refWeekdayPeriods = null;
+        Day refWeekdayPeriodsDay = null;
+        Boolean refWeekdayRecessEnabled = null;
+        Day refWeekdayEnabledDay = null;
+        Integer refWeekdayRecessPos = null;
+        Day refWeekdayPosDay = null;
+        Integer refWeekdayRecessDur = null;
+        Day refWeekdayDurDay = null;
         for (Day d : days) {
             int dp = dailyPeriods.getOrDefault(d, 0);
             if (dp < 1 || dp > 12) {
                 errors.add(String.format("Invalid teaching periods count for %s: %d periods (must be between 1 and 12).",
                         d.getDisplayName(), dp));
             }
-            if (isRecessEnabled(d)) {
-                int rec = dailyRecessOverrides.getOrDefault(d, recessAfterPeriod);
+            boolean recEnabled = isRecessEnabled(d);
+            int rec = dailyRecessOverrides.getOrDefault(d, recessAfterPeriod);
+            int dur = getDailyRecessDuration(d);
+            if (isWeekday(d)) {
+                if (syncWeekdayLectures) {
+                    if (refWeekdayPeriods == null) {
+                        refWeekdayPeriods = dp;
+                        refWeekdayPeriodsDay = d;
+                    } else if (refWeekdayPeriods != dp) {
+                        errors.add(String.format(
+                                "Inconsistent weekday lecture count: Monday through Friday must share the same number of periods when weekday lecture synchronization is enabled (%d on %s vs %d on %s).",
+                                refWeekdayPeriods, refWeekdayPeriodsDay.getDisplayName(),
+                                dp, d.getDisplayName()));
+                    }
+                }
+                if (syncWeekdayRecess) {
+                    if (refWeekdayRecessEnabled == null) {
+                        refWeekdayRecessEnabled = recEnabled;
+                        refWeekdayEnabledDay = d;
+                    } else if (refWeekdayRecessEnabled != recEnabled) {
+                        errors.add(String.format(
+                                "Inconsistent weekday recess configuration: Monday through Friday must share the same recess enabled setting (%s has recess %s, %s has recess %s).",
+                                refWeekdayEnabledDay.getDisplayName(), refWeekdayRecessEnabled ? "enabled" : "disabled",
+                                d.getDisplayName(), recEnabled ? "enabled" : "disabled"));
+                    }
+                    if (recEnabled) {
+                        if (refWeekdayRecessPos == null) {
+                            refWeekdayRecessPos = rec;
+                            refWeekdayPosDay = d;
+                            refWeekdayRecessDur = dur;
+                            refWeekdayDurDay = d;
+                        } else {
+                            if (refWeekdayRecessPos != rec) {
+                                errors.add(String.format(
+                                        "Inconsistent weekday recess placement: Monday through Friday must share identical recess placement (Period %d on %s vs Period %d on %s).",
+                                        refWeekdayRecessPos, refWeekdayPosDay.getDisplayName(),
+                                        rec, d.getDisplayName()));
+                            }
+                            if (refWeekdayRecessDur != dur) {
+                                errors.add(String.format(
+                                        "Inconsistent weekday recess duration: Monday through Friday must share identical recess duration (%d min on %s vs %d min on %s).",
+                                        refWeekdayRecessDur, refWeekdayDurDay.getDisplayName(),
+                                        dur, d.getDisplayName()));
+                            }
+                        }
+                    }
+                }
+            }
+            if (recEnabled) {
                 if (dp <= 1) {
                     errors.add(String.format("Invalid recess placement for %s: Day only has %d period, so recess cannot be scheduled. Please disable recess for %s.",
                             d.getDisplayName(), dp, d.getDisplayName()));
                 } else if (rec < 1 || rec >= dp) {
                     errors.add(String.format("Invalid recess placement for %s: After period %d (daily periods: %d; recess must be between 1 and %d).",
                             d.getDisplayName(), rec, dp, dp - 1));
+                }
+                if (dur < 5 || dur > 90) {
+                    errors.add(String.format("Invalid recess duration for %s: %d minutes (must be between 5 and 90).",
+                            d.getDisplayName(), dur));
+                }
+            }
+        }
+
+        if (days.contains(Day.SATURDAY)) {
+            if (syncSaturdayLectures) {
+                Day src = syncWeekdayLectures
+                        ? (saturdayLecturesSourceDay != null && activeWeekdays.contains(saturdayLecturesSourceDay)
+                                ? saturdayLecturesSourceDay
+                                : (activeWeekdays.isEmpty() ? null : activeWeekdays.get(0)))
+                        : saturdayLecturesSourceDay;
+                if (src == null || !isWeekday(src) || !activeWeekdays.contains(src)) {
+                    errors.add("Saturday lecture synchronization requires an explicit active weekday reference day (MONDAY–FRIDAY).");
+                } else if (getDailyPeriod(Day.SATURDAY) != getDailyPeriod(src)) {
+                    errors.add(String.format(
+                            "Inconsistent Saturday lecture count: Saturday (%d) must match reference day %s (%d) when Saturday lecture synchronization is enabled.",
+                            getDailyPeriod(Day.SATURDAY), src.getDisplayName(), getDailyPeriod(src)));
+                }
+            }
+            if (syncSaturdayRecess) {
+                Day src = syncWeekdayRecess
+                        ? (saturdayRecessSourceDay != null && activeWeekdays.contains(saturdayRecessSourceDay)
+                                ? saturdayRecessSourceDay
+                                : (activeWeekdays.isEmpty() ? null : activeWeekdays.get(0)))
+                        : saturdayRecessSourceDay;
+                if (src == null || !isWeekday(src) || !activeWeekdays.contains(src)) {
+                    errors.add("Saturday recess synchronization requires an explicit active weekday reference day (MONDAY–FRIDAY).");
+                } else {
+                    boolean satEn = isRecessEnabled(Day.SATURDAY);
+                    boolean srcEn = isRecessEnabled(src);
+                    if (satEn != srcEn) {
+                        errors.add(String.format(
+                                "Inconsistent Saturday recess configuration: Saturday recess (%s) must match reference day %s (%s).",
+                                satEn ? "enabled" : "disabled", src.getDisplayName(), srcEn ? "enabled" : "disabled"));
+                    } else if (satEn) {
+                        int satPos = dailyRecessOverrides.getOrDefault(Day.SATURDAY, recessAfterPeriod);
+                        int srcPos = dailyRecessOverrides.getOrDefault(src, recessAfterPeriod);
+                        int satDur = getDailyRecessDuration(Day.SATURDAY);
+                        int srcDur = getDailyRecessDuration(src);
+                        if (satPos != srcPos) {
+                            errors.add(String.format(
+                                    "Inconsistent Saturday recess placement: Saturday (Period %d) must match reference day %s (Period %d).",
+                                    satPos, src.getDisplayName(), srcPos));
+                        }
+                        if (satDur != srcDur) {
+                            errors.add(String.format(
+                                    "Inconsistent Saturday recess duration: Saturday (%d min) must match reference day %s (%d min).",
+                                    satDur, src.getDisplayName(), srcDur));
+                        }
+                    }
                 }
             }
         }
@@ -606,12 +821,73 @@ public class ManualTimetableModel {
         }
 
         int classesWithPeriodMismatch = 0;
+        boolean h13On = isHardConstraintEnabled("H13");
         for (SchoolClass sc : generatedClasses) {
-            int assigned = classAssignedPeriods.getOrDefault(sc, 0);
+            int syncPeriods = 0;
+            if (h13On) {
+                for (SynchronizedActivity a : synchronizedActivities) {
+                    // Only unlinked standalone activities add periods on top of Faculty Allocation
+                    if (a.isMandatory() && !a.isLinkedToAllocation() && a.involvesClass(sc)) {
+                        syncPeriods += a.getTotalPeriodsPerDivision();
+                    }
+                }
+            }
+            int assigned = classAssignedPeriods.getOrDefault(sc, 0) + syncPeriods;
             if (assigned != weeklyRequired) {
                 classesWithPeriodMismatch++;
-                errors.add(String.format("Class %s: Total subject periods assigned (%d) does not equal required (%d).",
+                errors.add(String.format("Class %s: Total subject + synchronized activity periods assigned (%d) does not equal required (%d).",
                         sc.getStandardDivisionName(), assigned, weeklyRequired));
+            }
+        }
+
+        // 3b. Synchronized Activities configuration validation
+        Set<String> seenActIds = new HashSet<>();
+        for (SynchronizedActivity act : synchronizedActivities) {
+            if (!seenActIds.add(act.getId().toLowerCase())) {
+                errors.add("Duplicate synchronized activity ID: " + act.getId());
+            }
+            List<SchoolClass> parts = act.resolveParticipatingClasses(generatedClasses);
+            if (parts.isEmpty()) {
+                errors.add(String.format("Synchronized activity '%s' (Standard %d) has zero participating divisions configured.",
+                        act.getName(), act.getStandard()));
+            }
+            if (h13On && act.isMandatory()) {
+                SchoolConfig tmpCfg = buildSchoolConfig();
+                int validStartCount = act.getValidStartSlots(tmpCfg).size();
+                if (validStartCount < act.getWeeklyFrequency()) {
+                    errors.add(String.format("Synchronized activity '%s' requires %d session(s)/week of %d period(s), but only %d valid start slot(s) exist under the current bell schedule/eligibility window.",
+                            act.getName(), act.getWeeklyFrequency(), act.getSessionDurationPeriods(), validStartCount));
+                }
+            }
+            if (act.isLinkedToAllocation()) {
+                int expectedPeriods = act.getTotalPeriodsPerDivision();
+                for (SchoolClass sc : parts) {
+                    int matchedSum = 0;
+                    int matchedEntries = 0;
+                    for (ProfessorEntry p : professors) {
+                        for (AllocationEntry a : p.getAllocations()) {
+                            if (a.getTargetClasses().contains(sc) && a.getSubject() != null && act.matchesSubject(a.getSubject())) {
+                                matchedSum += a.getWeeklyLectures();
+                                matchedEntries++;
+                            }
+                        }
+                    }
+                    if (matchedEntries == 0) {
+                        errors.add(String.format("Synchronized activity '%s' (linked to %s) has no matching Faculty Allocation for division %s.",
+                                act.getName(), act.getLinkedSubjectCode(), sc.getStandardDivisionName()));
+                    } else if (matchedSum != expectedPeriods) {
+                        errors.add(String.format("Synchronized activity '%s' expects %d weekly period(s) (%d×%d), but division %s has %d period(s) of %s in Faculty Allocation.",
+                                act.getName(), expectedPeriods, act.getWeeklyFrequency(), act.getSessionDurationPeriods(),
+                                sc.getStandardDivisionName(), matchedSum, act.getLinkedSubjectCode()));
+                    }
+                }
+            } else {
+                for (String code : act.getAllReferencedInstructorCodes(parts)) {
+                    if (findProfessorByCode(code) == null) {
+                        errors.add(String.format("Synchronized activity '%s' references unknown instructor code '%s'.",
+                                act.getName(), code));
+                    }
+                }
             }
         }
 
@@ -748,7 +1024,14 @@ public class ManualTimetableModel {
         cfg.setPeriodsPerDay(getPeriodsPerDay());
         cfg.setDailyPeriods(new HashMap<>(dailyPeriods));
         cfg.setWeeklyRequiredPeriodsPerClass(weeklyRequiredPeriodsPerClass);
+        cfg.setRecessDurationMinutes(recessDuration);
         cfg.setRecessAfterPeriod(recessAfterPeriod);
+        cfg.setSyncWeekdayLectures(syncWeekdayLectures);
+        cfg.setSyncWeekdayRecess(syncWeekdayRecess);
+        cfg.setSyncSaturdayLectures(syncSaturdayLectures);
+        cfg.setSyncSaturdayRecess(syncSaturdayRecess);
+        cfg.setSaturdayLecturesSourceDay(saturdayLecturesSourceDay);
+        cfg.setSaturdayRecessSourceDay(saturdayRecessSourceDay);
         for (Day d : days) {
             cfg.setDailyRecessAfterPeriod(d, getDailyRecessPosition(d));
             cfg.setDailyRecessEnabled(d, isRecessEnabled(d));
@@ -758,7 +1041,6 @@ public class ManualTimetableModel {
         cfg.setSaturdayStartTime(saturdayStartTime);
         cfg.setDefaultPeriodDurationMinutes(defaultPeriodDuration);
         cfg.setPassingTimeMinutes(passingTime);
-        cfg.setRecessDurationMinutes(recessDuration);
         cfg.setShortBreakEnabled(shortBreakEnabled);
         cfg.setShortBreakAfterPeriod(shortBreakAfterPeriod);
         cfg.setShortBreakDurationMinutes(shortBreakDuration);
@@ -782,17 +1064,29 @@ public class ManualTimetableModel {
         cfg.setH5MaxConcurrentLabClasses(h5MaxConcurrentLabClasses);
         cfg.setH6ProhibitedPeriod(h6ProhibitedPeriod);
         cfg.setH8MaxActivityPeriodsPerDay(h8MaxActivityPeriodsPerDay);
+        cfg.setS7ConsecutiveMode(s7ConsecutiveMode);
+        cfg.setS8AvoidConsecutiveLanguages(s8AvoidConsecutiveLanguages);
+        cfg.setS8MaxLanguagesPerDaySoft(s8MaxLanguagesPerDaySoft);
+        cfg.setSynchronizedActivities(synchronizedActivities);
 
         for (Subject s : subjects) {
             if (s.isRequiresLab()) {
                 cfg.getLabResources().put(s.getNormalizedName(), "COMPUTER_LAB");
             }
         }
+        Set<String> effectiveLinguistic = new LinkedHashSet<>(linguisticSubjects);
+        for (Subject s : subjects) {
+            if (s.isLinguistic()) {
+                effectiveLinguistic.add(s.getNormalizedName().toUpperCase().trim());
+            }
+        }
+        cfg.setLinguisticSubjects(effectiveLinguistic);
+        cfg.recomputePeriodsFromConfig();
         return cfg;
     }
 
     @SuppressWarnings("unchecked")
-    public boolean persistScheduleToConfigFile(File cfgFile) {
+    public synchronized boolean persistScheduleToConfigFile(File cfgFile) {
         if (cfgFile == null) return false;
         try {
             org.yaml.snakeyaml.Yaml yaml = new org.yaml.snakeyaml.Yaml();
@@ -836,6 +1130,19 @@ public class ManualTimetableModel {
             }
             scheduleMap.put("daily_recess_durations", drdMap);
 
+            Map<String, Object> syncMap = new LinkedHashMap<>();
+            syncMap.put("weekday_lectures", syncWeekdayLectures);
+            syncMap.put("weekday_recess", syncWeekdayRecess);
+            syncMap.put("saturday_lectures", syncSaturdayLectures);
+            syncMap.put("saturday_recess", syncSaturdayRecess);
+            if (saturdayLecturesSourceDay != null) {
+                syncMap.put("saturday_lectures_source_day", saturdayLecturesSourceDay.name());
+            }
+            if (saturdayRecessSourceDay != null) {
+                syncMap.put("saturday_recess_source_day", saturdayRecessSourceDay.name());
+            }
+            scheduleMap.put("sync", syncMap);
+
             Map<String, Object> tcMap = new LinkedHashMap<>();
             tcMap.put("start_time", schoolStartTime);
             tcMap.put("saturday_start_time", saturdayStartTime);
@@ -861,16 +1168,35 @@ public class ManualTimetableModel {
             }
             scheduleMap.put("period_timings", periodTimings);
 
-            // Persist structured constraints
+            // Persist subjects linguistic classification for S6 while preserving YAML taxonomy
+            Map<String, Object> subjectsMap = (Map<String, Object>) data.computeIfAbsent("subjects", k -> new LinkedHashMap<>());
+            List<String> sortedLing = new ArrayList<>(tmpCfg.getLinguisticSubjects());
+            Collections.sort(sortedLing);
+            subjectsMap.put("linguistic", sortedLing);
+
+            // Persist structured constraints & synchronized activities
             data.put("constraints", tmpCfg.toConstraintsMap());
+            data.put("synchronized_activities", tmpCfg.toSynchronizedActivitiesList());
 
             File parent = cfgFile.getParentFile();
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
             }
 
-            try (java.io.Writer writer = new java.io.FileWriter(cfgFile)) {
-                yaml.dump(data, writer);
+            Path targetPath = cfgFile.toPath();
+            Path parentPath = targetPath.getParent() != null ? targetPath.getParent() : Path.of(".");
+            Path tmpPath = Files.createTempFile(parentPath, cfgFile.getName() + ".", ".tmp");
+            try {
+                try (java.io.BufferedWriter writer = Files.newBufferedWriter(tmpPath, StandardCharsets.UTF_8)) {
+                    yaml.dump(data, writer);
+                }
+                try {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(tmpPath);
             }
             return true;
         } catch (Exception e) {
@@ -941,6 +1267,12 @@ public class ManualTimetableModel {
             }
             this.schoolStartTime = config.getSchoolStartTime();
             this.saturdayStartTime = config.getSaturdayStartTime();
+            this.syncWeekdayLectures = config.isSyncWeekdayLectures();
+            this.syncWeekdayRecess = config.isSyncWeekdayRecess();
+            this.syncSaturdayLectures = config.isSyncSaturdayLectures();
+            this.syncSaturdayRecess = config.isSyncSaturdayRecess();
+            this.saturdayLecturesSourceDay = config.getSaturdayLecturesSourceDay();
+            this.saturdayRecessSourceDay = config.getSaturdayRecessSourceDay();
             this.defaultPeriodDuration = config.getDefaultPeriodDurationMinutes();
             this.passingTime = config.getPassingTimeMinutes();
             this.recessDuration = config.getRecessDurationMinutes();
@@ -966,8 +1298,15 @@ public class ManualTimetableModel {
             this.h5MaxConcurrentLabClasses = config.getH5MaxConcurrentLabClasses();
             this.h6ProhibitedPeriod = config.getH6ProhibitedPeriod();
             this.h8MaxActivityPeriodsPerDay = config.getH8MaxActivityPeriodsPerDay();
+            this.s7ConsecutiveMode = config.getS7ConsecutiveMode();
+            this.s8AvoidConsecutiveLanguages = config.isS8AvoidConsecutiveLanguages();
+            this.s8MaxLanguagesPerDaySoft = config.getS8MaxLanguagesPerDaySoft();
+            this.synchronizedActivities.clear();
+            this.synchronizedActivities.addAll(config.getSynchronizedActivities());
 
-            // 3. Subjects
+            // 3. Subjects & linguistic break classification (S6)
+            this.linguisticSubjects.clear();
+            this.linguisticSubjects.addAll(config.getLinguisticSubjects());
             this.subjects.clear();
             this.subjects.addAll(rec.subjects());
 
@@ -1005,7 +1344,7 @@ public class ManualTimetableModel {
                     int pCount = Integer.parseInt(parts[1]);
                     Subject subj = findSubject(sName);
                     if (subj == null) {
-                        subj = new Subject(sName, sName, config.categorizeSubject(sName), config.isLabRequired(sName));
+                        subj = new Subject(sName, sName, config.categorizeSubject(sName), config.isLabRequired(sName), config.isLinguisticSubject(sName));
                         this.subjects.add(subj);
                     }
                     prof.addAllocation(new AllocationEntry(subj, entry.getValue(), pCount));
@@ -1027,7 +1366,7 @@ public class ManualTimetableModel {
 
     public Map<String, Boolean> getHardConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 10; i++) {
+        for (int i = 1; i <= 13; i++) {
             String id = "H" + i;
             res.put(id, isHardConstraintEnabled(id));
         }
@@ -1049,7 +1388,7 @@ public class ManualTimetableModel {
 
     public Map<String, Boolean> getSoftConstraintsEnabled() {
         Map<String, Boolean> res = new LinkedHashMap<>();
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 9; i++) {
             String id = "S" + i;
             res.put(id, isSoftConstraintEnabled(id));
         }
@@ -1061,7 +1400,15 @@ public class ManualTimetableModel {
     }
 
     public void setSoftConstraintEnabled(String id, boolean enabled) {
-        softConstraintsEnabled.put(id.toUpperCase().trim(), enabled);
+        String u = id.toUpperCase().trim();
+        softConstraintsEnabled.put(u, enabled);
+        if ("S7".equals(u)) {
+            if (!enabled) {
+                this.s7ConsecutiveMode = SchoolConfig.S7_MODE_OFF;
+            } else if (SchoolConfig.S7_MODE_OFF.equals(this.s7ConsecutiveMode)) {
+                this.s7ConsecutiveMode = SchoolConfig.S7_MODE_SOFT;
+            }
+        }
     }
 
     public Map<String, Integer> getSoftConstraintWeights() {
@@ -1123,10 +1470,70 @@ public class ManualTimetableModel {
         this.h8MaxActivityPeriodsPerDay = val;
     }
 
+    public String getS7ConsecutiveMode() {
+        return s7ConsecutiveMode != null ? s7ConsecutiveMode : SchoolConfig.S7_MODE_SOFT;
+    }
+
+    public void setS7ConsecutiveMode(String mode) {
+        String normalized = SchoolConfig.normalizeS7Mode(mode);
+        this.s7ConsecutiveMode = normalized;
+        softConstraintsEnabled.put("S7", !SchoolConfig.S7_MODE_OFF.equals(normalized));
+    }
+
+    public boolean isS8AvoidConsecutiveLanguages() {
+        return s8AvoidConsecutiveLanguages;
+    }
+
+    public void setS8AvoidConsecutiveLanguages(boolean avoid) {
+        this.s8AvoidConsecutiveLanguages = avoid;
+    }
+
+    public int getS8MaxLanguagesPerDaySoft() {
+        return s8MaxLanguagesPerDaySoft > 0 ? s8MaxLanguagesPerDaySoft : 2;
+    }
+
+    public void setS8MaxLanguagesPerDaySoft(int maxPerDay) {
+        if (maxPerDay < 1 || maxPerDay > 6) {
+            throw new IllegalArgumentException("S8 max languages per day (soft) must be between 1 and 6.");
+        }
+        this.s8MaxLanguagesPerDaySoft = maxPerDay;
+    }
+
+    public List<SynchronizedActivity> getSynchronizedActivities() {
+        return Collections.unmodifiableList(synchronizedActivities);
+    }
+
+    public void setSynchronizedActivities(Collection<SynchronizedActivity> activities) {
+        this.synchronizedActivities.clear();
+        if (activities != null) {
+            for (SynchronizedActivity a : activities) {
+                if (a != null) this.synchronizedActivities.add(a);
+            }
+        }
+    }
+
+    public void addSynchronizedActivity(SynchronizedActivity activity) {
+        if (activity != null) {
+            this.synchronizedActivities.removeIf(a -> a.getId().equalsIgnoreCase(activity.getId()));
+            this.synchronizedActivities.add(activity);
+        }
+    }
+
+    public void removeSynchronizedActivity(String id) {
+        if (id != null) {
+            this.synchronizedActivities.removeIf(a -> a.getId().equalsIgnoreCase(id));
+        }
+    }
+
+    public void clearSynchronizedActivities() {
+        this.synchronizedActivities.clear();
+    }
+
     public void clearAll() {
         initDefaultStructure();
         subjects.clear();
         professors.clear();
+        synchronizedActivities.clear();
     }
 
     // =========================================================================

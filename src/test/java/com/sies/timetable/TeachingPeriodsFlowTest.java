@@ -753,4 +753,179 @@ public class TeachingPeriodsFlowTest {
         assertFalse(rep.errors().stream().anyMatch(e -> e.contains("Invalid recess placement for Saturday")),
                 "Reloaded model with enabled recess must not have Saturday recess placement errors");
     }
+
+    @Test
+    public void testWeekdayRecessConsistencyValidationInModel() {
+        ManualTimetableModel model = new ManualTimetableModel();
+        model.loadDefaultSchoolPreset();
+        model.setRecessAfterPeriod(4);
+        for (Day d : List.of(Day.MONDAY, Day.TUESDAY, Day.WEDNESDAY, Day.THURSDAY, Day.FRIDAY)) {
+            model.setDailyRecessEnabled(d, true);
+            model.setDailyRecessOverride(d, 4);
+        }
+        assertTrue(model.validate().errors().stream().noneMatch(e -> e.contains("Inconsistent weekday recess")));
+
+        // Differing placement across weekdays must fail validation
+        model.setDailyRecessOverride(Day.WEDNESDAY, 3);
+        ManualTimetableModel.ValidationReport repPos = model.validate();
+        assertFalse(repPos.isValid());
+        assertTrue(repPos.errors().stream().anyMatch(e -> e.contains("Inconsistent weekday recess placement")),
+                "Expected inconsistent weekday placement error, got: " + repPos.errors());
+
+        // Differing enabled flag across weekdays must fail validation
+        model.setDailyRecessOverride(Day.WEDNESDAY, 4);
+        model.setDailyRecessEnabled(Day.FRIDAY, false);
+        ManualTimetableModel.ValidationReport repEn = model.validate();
+        assertFalse(repEn.isValid());
+        assertTrue(repEn.errors().stream().anyMatch(e -> e.contains("Inconsistent weekday recess configuration")),
+                "Expected inconsistent weekday enabled error, got: " + repEn.errors());
+    }
+
+    @Test
+    public void testSaturdayThreePeriodsDoesNotClobberWeekdayRecess() {
+        ManualTimetableModel model = new ManualTimetableModel();
+        model.loadDefaultSchoolPreset();
+        model.setRecessAfterPeriod(4);
+        for (Day d : List.of(Day.MONDAY, Day.TUESDAY, Day.WEDNESDAY, Day.THURSDAY, Day.FRIDAY)) {
+            model.setDailyPeriod(d, 8);
+            model.setDailyRecessEnabled(d, true);
+            model.setDailyRecessOverride(d, 4);
+        }
+        model.setDailyPeriod(Day.SATURDAY, 3);
+        model.setDailyRecessEnabled(Day.SATURDAY, false);
+
+        assertEquals(4, model.getRecessAfterPeriod(), "Setting Saturday to 3 periods must not overwrite weekday recessAfterPeriod");
+        for (Day d : List.of(Day.MONDAY, Day.TUESDAY, Day.WEDNESDAY, Day.THURSDAY, Day.FRIDAY)) {
+            assertEquals(4, model.getRecessAfterPeriod(d), "Weekday " + d + " recess must stay at Period 4");
+        }
+        assertEquals(0, model.getRecessAfterPeriod(Day.SATURDAY));
+    }
+
+    @Test
+    public void testSetupModelApiSaturdayThreePeriodsAndWeekdayConsistency(@TempDir Path tempDir) throws Exception {
+        TimetableHttpServer server = new TimetableHttpServer(0);
+        File tempCfg = tempDir.resolve("test-v141-recess.yaml").toFile();
+        server.setConfigFile(tempCfg);
+        server.start();
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+        try {
+            // 1. Saturday 3 periods, recess disabled, weekdays 8 periods with recessAfterPeriod 4 -> MUST SUCCEED (HTTP 200)
+            String sat3Off = """
+                    {
+                      "bellSchedule": {
+                        "days": ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"],
+                        "dailyPeriods": {"MONDAY":8,"TUESDAY":8,"WEDNESDAY":8,"THURSDAY":8,"FRIDAY":8,"SATURDAY":3},
+                        "dailyRecessEnabled": {"MONDAY":true,"TUESDAY":true,"WEDNESDAY":true,"THURSDAY":true,"FRIDAY":true,"SATURDAY":false},
+                        "dailyRecessAfterPeriod": {"MONDAY":4,"TUESDAY":4,"WEDNESDAY":4,"THURSDAY":4,"FRIDAY":4,"SATURDAY":4},
+                        "recessAfterPeriod": 4,
+                        "weeklyRequiredPeriodsPerClass": 43
+                      }
+                    }
+                    """;
+            HttpResponse<String> r1 = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create(server.getBaseUrl() + "/api/setup/model"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(sat3Off)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r1.statusCode(), "Saturday 3 periods with recess disabled must save: " + r1.body());
+            JsonNode j1 = mapper.readTree(r1.body());
+            assertEquals(4, j1.get("model").get("bellSchedule").get("recessAfterPeriod").asInt());
+            assertEquals(3, j1.get("model").get("bellSchedule").get("dailyPeriods").get("SATURDAY").asInt());
+            assertFalse(j1.get("model").get("bellSchedule").get("dailyRecessEnabled").get("SATURDAY").asBoolean());
+
+            // 2. Reload from YAML and verify preserved weekday=4 and Saturday=3 (disabled)
+            SchoolConfig loaded1 = SchoolConfig.load(tempCfg.getAbsolutePath());
+            assertEquals(4, loaded1.getRecessAfterPeriod());
+            assertEquals(4, loaded1.getRecessAfterPeriod(Day.MONDAY));
+            assertEquals(3, loaded1.getDailyPeriods(Day.SATURDAY));
+            assertFalse(loaded1.isRecessEnabled(Day.SATURDAY));
+
+            // 3. Saturday 3 periods, recess enabled after Period 2 (independent from weekday P4) -> MUST SUCCEED
+            String sat3On = """
+                    {
+                      "bellSchedule": {
+                        "days": ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"],
+                        "dailyPeriods": {"MONDAY":8,"TUESDAY":8,"WEDNESDAY":8,"THURSDAY":8,"FRIDAY":8,"SATURDAY":3},
+                        "dailyRecessEnabled": {"MONDAY":true,"TUESDAY":true,"WEDNESDAY":true,"THURSDAY":true,"FRIDAY":true,"SATURDAY":true},
+                        "dailyRecessAfterPeriod": {"MONDAY":4,"TUESDAY":4,"WEDNESDAY":4,"THURSDAY":4,"FRIDAY":4,"SATURDAY":2},
+                        "recessAfterPeriod": 4,
+                        "weeklyRequiredPeriodsPerClass": 43
+                      }
+                    }
+                    """;
+            HttpResponse<String> r2 = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create(server.getBaseUrl() + "/api/setup/model"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(sat3On)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r2.statusCode(), "Saturday 3 periods with recess after P2 must save: " + r2.body());
+            SchoolConfig loaded2 = SchoolConfig.load(tempCfg.getAbsolutePath());
+            assertTrue(loaded2.isRecessEnabled(Day.SATURDAY));
+            assertEquals(2, loaded2.getRecessAfterPeriod(Day.SATURDAY));
+            assertEquals(4, loaded2.getRecessAfterPeriod(Day.FRIDAY));
+
+            // 4. Saturday 3 periods, recess enabled after Period 3 (invalid) -> MUST REJECT (HTTP 400)
+            String sat3Invalid = """
+                    {
+                      "bellSchedule": {
+                        "days": ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"],
+                        "dailyPeriods": {"MONDAY":8,"TUESDAY":8,"WEDNESDAY":8,"THURSDAY":8,"FRIDAY":8,"SATURDAY":3},
+                        "dailyRecessEnabled": {"MONDAY":true,"TUESDAY":true,"WEDNESDAY":true,"THURSDAY":true,"FRIDAY":true,"SATURDAY":true},
+                        "dailyRecessAfterPeriod": {"MONDAY":4,"TUESDAY":4,"WEDNESDAY":4,"THURSDAY":4,"FRIDAY":4,"SATURDAY":3},
+                        "recessAfterPeriod": 4,
+                        "weeklyRequiredPeriodsPerClass": 43
+                      }
+                    }
+                    """;
+            HttpResponse<String> r3 = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create(server.getBaseUrl() + "/api/setup/model"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(sat3Invalid)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r3.statusCode(), "Saturday 3 periods with recess after P3 must be rejected: " + r3.body());
+            assertTrue(r3.body().contains("Saturday") && r3.body().contains("1 and 2"), r3.body());
+
+            // 5. Inconsistent weekday recess placement -> MUST REJECT (HTTP 400)
+            String inconsistentWeekdays = """
+                    {
+                      "bellSchedule": {
+                        "days": ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"],
+                        "dailyPeriods": {"MONDAY":8,"TUESDAY":8,"WEDNESDAY":8,"THURSDAY":8,"FRIDAY":8,"SATURDAY":4},
+                        "dailyRecessEnabled": {"MONDAY":true,"TUESDAY":true,"WEDNESDAY":true,"THURSDAY":true,"FRIDAY":true,"SATURDAY":false},
+                        "dailyRecessAfterPeriod": {"MONDAY":3,"TUESDAY":4,"WEDNESDAY":4,"THURSDAY":4,"FRIDAY":4,"SATURDAY":2},
+                        "recessAfterPeriod": 4,
+                        "weeklyRequiredPeriodsPerClass": 44
+                      }
+                    }
+                    """;
+            HttpResponse<String> r4 = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create(server.getBaseUrl() + "/api/setup/model"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(inconsistentWeekdays)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r4.statusCode(), "Inconsistent weekday recess placement must be rejected: " + r4.body());
+            assertTrue(r4.body().contains("Monday through Friday"), r4.body());
+
+            // 6. Saturday period count changed 3 -> 4 with recess after P3 -> MUST SUCCEED, weekdays unchanged at P4
+            String sat4On = """
+                    {
+                      "bellSchedule": {
+                        "days": ["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY"],
+                        "dailyPeriods": {"MONDAY":8,"TUESDAY":8,"WEDNESDAY":8,"THURSDAY":8,"FRIDAY":8,"SATURDAY":4},
+                        "dailyRecessEnabled": {"MONDAY":true,"TUESDAY":true,"WEDNESDAY":true,"THURSDAY":true,"FRIDAY":true,"SATURDAY":true},
+                        "dailyRecessAfterPeriod": {"MONDAY":4,"TUESDAY":4,"WEDNESDAY":4,"THURSDAY":4,"FRIDAY":4,"SATURDAY":3},
+                        "recessAfterPeriod": 4,
+                        "weeklyRequiredPeriodsPerClass": 44
+                      }
+                    }
+                    """;
+            HttpResponse<String> r5 = client.send(HttpRequest.newBuilder()
+                    .uri(URI.create(server.getBaseUrl() + "/api/setup/model"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(sat4On)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r5.statusCode(), "Saturday 4 periods with recess after P3 must save: " + r5.body());
+            SchoolConfig loaded5 = SchoolConfig.load(tempCfg.getAbsolutePath());
+            assertEquals(4, loaded5.getDailyPeriods(Day.SATURDAY));
+            assertEquals(3, loaded5.getRecessAfterPeriod(Day.SATURDAY));
+            assertEquals(4, loaded5.getRecessAfterPeriod(Day.MONDAY));
+        } finally {
+            server.stop(0);
+        }
+    }
 }

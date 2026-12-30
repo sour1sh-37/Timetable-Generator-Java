@@ -27,6 +27,7 @@ import {
   type DisplayMode,
 } from '../utils/themeManager';
 import type { HealthResponse, BackendLifecycleState } from '../api/types';
+import pkg from '../../package.json';
 import './views.css';
 
 export interface SettingsModalProps {
@@ -66,12 +67,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [accentSuccessMsg, setAccentSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const timer = setTimeout(() => {
       setAccentColor(getStoredAccentColor());
       setDisplayMode(getStoredDisplayMode());
+      setUrlInput(currentBaseUrl);
       setAccentSuccessMsg(null);
-    }
-  }, [isOpen]);
+      setShutdownConfirmed(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isOpen, currentBaseUrl]);
 
   const isOnline = Boolean(health && health.status === 'UP');
 
@@ -162,19 +167,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           className={`settings-tab-btn ${activeTab === 'appearance' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('appearance')}
         >
-          Appearance & Themes
+          Appearance
         </button>
         <button
           className={`settings-tab-btn ${activeTab === 'service' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('service')}
         >
-          Service & Connection
+          Service &amp; Connection
         </button>
         <button
           className={`settings-tab-btn ${activeTab === 'diagnostics' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('diagnostics')}
         >
-          Engine Status & Diagnostics
+          Technical Diagnostics
         </button>
       </div>
 
@@ -458,7 +463,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Java {health?.jvm?.version ?? '21'} ({health?.jvm?.vendor ?? 'Temurin'})
               </strong>
               <span style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)' }}>
-                Process ID: {health?.jvm?.pid ?? '—'}
+                Runtime PID: {health?.jvm?.pid ?? '—'}
+              </span>
+              <span style={{ fontSize: '0.72rem', color: 'var(--color-text-tertiary)', display: 'block' }}>
+                Release: v{pkg.version} • API: v{health?.apiVersion ?? '1.4.5'}
               </span>
             </div>
           </div>

@@ -57,7 +57,10 @@ public class StudentTimetableCsvExporter {
                             Period period = config.getPeriods().get(p);
                             ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
                             if (sa != null) {
-                                sb.append(String.format("\"%s (%s)\"", sa.subject().getNormalizedName(), sa.teacher().getCode()));
+                                String tag = sa.isSynchronizedActivity()
+                                        ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC/" + sa.teacher().getCode())
+                                        : sa.teacher().getCode();
+                                sb.append(String.format("\"%s (%s)\"", sa.subject().getNormalizedName(), tag));
                             } else {
                                 sb.append("\"---\"");
                             }
@@ -78,7 +81,10 @@ public class StudentTimetableCsvExporter {
                             Period period = config.getPeriods().get(p);
                             ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
                             if (sa != null) {
-                                sb.append(String.format("\"%s (%s)\"", sa.subject().getNormalizedName(), sa.teacher().getCode()));
+                                String tag = sa.isSynchronizedActivity()
+                                        ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC/" + sa.teacher().getCode())
+                                        : sa.teacher().getCode();
+                                sb.append(String.format("\"%s (%s)\"", sa.subject().getNormalizedName(), tag));
                             } else {
                                 sb.append("\"---\"");
                             }

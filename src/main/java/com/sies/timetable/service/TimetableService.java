@@ -9,6 +9,7 @@ import com.sies.timetable.solver.CpSatTimetableSolver;
 import com.sies.timetable.validator.*;
 
 import java.io.File;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -48,7 +49,11 @@ public class TimetableService {
             File studentCsvFile,
             File teacherCsvFile,
             File pdfDir,
-            double solveTimeSeconds
+            double solveTimeSeconds,
+            CpSatTimetableSolver.SolverProfiling profiling,
+            CpSatTimetableSolver.SolverTelemetry telemetry,
+            List<InputValidator.ValidationCheckResult> inputChecks,
+            SolverDiagnosticsService.SolverDiagnosticsReport diagnosticsReport
     ) {
         public GenerationResult(boolean isSuccess, String errorMessage, Schedule schedule,
                                 AllocationReconciler.ReconciliationResult reconciliationResult,
@@ -57,7 +62,19 @@ public class TimetableService {
                                 File studentCsvFile, File teacherCsvFile, double solveTimeSeconds) {
             this(isSuccess, errorMessage, schedule, reconciliationResult, validationResult, config,
                     outputDir, excelFile, studentCsvFile, teacherCsvFile,
-                    outputDir != null ? new File(outputDir, "pdf") : null, solveTimeSeconds);
+                    outputDir != null ? new File(outputDir, "pdf") : null, solveTimeSeconds,
+                    null, null, null, null);
+        }
+
+        public GenerationResult(boolean isSuccess, String errorMessage, Schedule schedule,
+                                AllocationReconciler.ReconciliationResult reconciliationResult,
+                                ScheduleValidator.ScheduleValidationResult validationResult,
+                                SchoolConfig config, File outputDir, File excelFile,
+                                File studentCsvFile, File teacherCsvFile, File pdfDir,
+                                double solveTimeSeconds) {
+            this(isSuccess, errorMessage, schedule, reconciliationResult, validationResult, config,
+                    outputDir, excelFile, studentCsvFile, teacherCsvFile, pdfDir, solveTimeSeconds,
+                    null, null, null, null);
         }
     }
 
@@ -169,14 +186,24 @@ public class TimetableService {
 
     public static GenerationResult generate(FolderDetectionResult detection, SchoolConfig configOverride, ProgressListener listener) {
         if (!detection.isValid()) {
-            return new GenerationResult(false, "Input folder is missing required files: " + String.join(", ", detection.missingFiles()),
-                    null, null, null, null, null, null, null, null, null, 0.0);
+            String errMsg = "Input folder is missing required files: " + String.join(", ", detection.missingFiles());
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    errMsg, "INVALID_INPUT", null, null, configOverride, null, 0.0
+            );
+            return new GenerationResult(false, errMsg,
+                    null, null, null, null, null, null, null, null, null, 0.0,
+                    null, null, null, diag);
         }
+
+        AllocationReconciler.ReconciliationResult recResult = null;
+        SchoolConfig config = null;
+        List<InputValidator.ValidationCheckResult> inputChecks = null;
+        long startMs = System.currentTimeMillis();
 
         try {
             // Step 1: Load Configuration
             if (listener != null) listener.onProgress(1, 7, "Loading configuration and constraint specifications...");
-            SchoolConfig config = configOverride != null ? configOverride : SchoolConfig.load("config/school-config.yaml");
+            config = configOverride != null ? configOverride : SchoolConfig.load("config/school-config.yaml");
             config.setStandardwiseFile(detection.standardwiseFile().getAbsolutePath());
             config.setTeacherwiseFile(detection.teacherwiseFile().getAbsolutePath());
             config.setClassTeachersFile(detection.classTeachersFile().getAbsolutePath());
@@ -192,28 +219,36 @@ public class TimetableService {
 
             // Step 3: Granular Reconciliation
             if (listener != null) listener.onProgress(3, 7, "Reconciling atomic allocations and teacher workloads...");
-            AllocationReconciler.ReconciliationResult recResult = AllocationReconciler.reconcile(stdRecords, teacherBlocks, ctRows, config);
+            recResult = AllocationReconciler.reconcile(stdRecords, teacherBlocks, ctRows, config);
 
             // Step 4: Intermediate Export & Pre-Solve Validation
             if (listener != null) listener.onProgress(4, 7, "Validating scheduling feasibility axioms...");
             Files.createDirectories(Paths.get(config.getOutputDir()));
             IntermediateDataExporter.exportAll(recResult, config.getOutputDir());
-            List<InputValidator.ValidationCheckResult> inputChecks = InputValidator.validate(recResult, config);
+            inputChecks = InputValidator.validate(recResult, config);
             InputValidator.exportReport(inputChecks, config.getOutputDir() + "/input_validation_report.csv");
 
             long failedAxioms = inputChecks.stream().filter(c -> c.status().equals("FAIL")).count();
             if (failedAxioms > 0) {
-                return new GenerationResult(false, "Pre-solve input validation failed. Check input_validation_report.csv.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, 0.0);
+                double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                        SolverDiagnosticsService.buildFromInputValidation(inputChecks, recResult, config, elapsed);
+                return new GenerationResult(false, "Pre-solve input validation failed (" + failedAxioms + " blocking check(s)).",
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, elapsed,
+                        null, null, inputChecks, diag);
             }
 
             // Step 5: Solve CP-SAT Model
-            if (listener != null) listener.onProgress(5, 7, "Solving CP-SAT constraint optimization model (Google OR-Tools)...");
+            if (listener != null) listener.onProgress(5, 7, "Finding conflict-free schedules and optimizing active preferences...");
             CpSatTimetableSolver.SolverResult solverResult = CpSatTimetableSolver.solve(recResult, config);
 
             if (solverResult.schedule() == null) {
+                SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                        "CP-SAT solver returned no schedule.", "UNKNOWN", solverResult.telemetry(), recResult, config, inputChecks, solverResult.solveTimeSeconds()
+                );
                 return new GenerationResult(false, "CP-SAT solver failed to find a valid schedule.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds());
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds(),
+                        solverResult.profiling(), solverResult.telemetry(), inputChecks, diag);
             }
 
             // Step 6: Independent Post-Solve Validation
@@ -235,6 +270,10 @@ public class TimetableService {
             ExcelTimetableExporter.export(solverResult.schedule(), recResult, valResult, config, excelFile.getAbsolutePath());
             PdfTimetableExporter.exportAllClasses(solverResult.schedule(), recResult, config, pdfDir);
 
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildSuccessDiagnostics(
+                    solverResult, recResult, valResult, inputChecks, config
+            );
+
             if (listener != null) listener.onProgress(7, 7, "Timetable generation complete with 0 hard constraint violations!");
 
             return new GenerationResult(
@@ -249,13 +288,35 @@ public class TimetableService {
                     studentCsv,
                     teacherCsv,
                     pdfDir,
-                    solverResult.solveTimeSeconds()
+                    solverResult.solveTimeSeconds(),
+                    solverResult.profiling(),
+                    solverResult.telemetry(),
+                    inputChecks,
+                    diag
             );
 
+        } catch (CpSatTimetableSolver.SolverFailedException sfe) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    sfe.getMessage(), sfe.getOutcomeClassification(), sfe.getTelemetry(),
+                    recResult, config, inputChecks, elapsed
+            );
+            return new GenerationResult(false, diag.summaryTitle() + ": " + diag.summaryExplanation(),
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    sfe.getProfiling(), sfe.getTelemetry(), inputChecks, diag);
         } catch (Exception e) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
             String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    errorMsg, "UNKNOWN", null, recResult, config, inputChecks, elapsed
+            );
             return new GenerationResult(false, "Timetable generation failed: " + errorMsg,
-                    null, null, null, null, null, null, null, null, null, 0.0);
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    null, null, inputChecks, diag);
         }
     }
 
@@ -263,43 +324,64 @@ public class TimetableService {
      * Primary entry point for GUI-driven manual input workflow.
      */
     public static GenerationResult generate(ManualTimetableModel manualModel, ProgressListener listener) {
+        AllocationReconciler.ReconciliationResult recResult = null;
+        SchoolConfig config = null;
+        List<InputValidator.ValidationCheckResult> inputChecks = null;
+        long startMs = System.currentTimeMillis();
+
         try {
-            // Step 1: Pre-solve validation on manual model
-            if (listener != null) listener.onProgress(1, 7, "Validating manual allocations and timetable structure...");
-            List<String> modelErrors = manualModel.validateAll();
-            if (!modelErrors.isEmpty()) {
-                return new GenerationResult(false, "Validation failed:\n • " + String.join("\n • ", modelErrors),
-                        null, null, null, null, null, null, null, null, null, 0.0);
+            // Step 1–3: Atomically validate and snapshot manual model under monitor lock
+            ManualTimetableModel.ValidationReport report;
+            synchronized (manualModel) {
+                if (listener != null) listener.onProgress(1, 7, "Validating manual allocations and timetable structure...");
+                report = manualModel.validate();
+                List<String> modelErrors = report.errors();
+                if (!modelErrors.isEmpty()) {
+                    double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                    SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                            SolverDiagnosticsService.buildFromModelValidation(modelErrors, report, elapsed);
+                    return new GenerationResult(false, "Validation failed:\n • " + String.join("\n • ", modelErrors),
+                            null, null, null, null, null, null, null, null, null, elapsed,
+                            null, null, null, diag);
+                }
+
+                // Step 2: Build SchoolConfig (calls overridable getStructureConfig() inside monitor lock)
+                if (listener != null) listener.onProgress(2, 7, "Configuring dynamic academic parameters and periods...");
+                config = manualModel.getStructureConfig();
+
+                // Step 3: Reconcile / Convert to domain model
+                if (listener != null) listener.onProgress(3, 7, "Reconciling atomic teaching allocations and teacher workloads...");
+                recResult = manualModel.toReconciliationResult(config);
             }
-
-            // Step 2: Build SchoolConfig
-            if (listener != null) listener.onProgress(2, 7, "Configuring dynamic academic parameters and periods...");
-            SchoolConfig config = manualModel.getStructureConfig();
-
-            // Step 3: Reconcile / Convert to domain model
-            if (listener != null) listener.onProgress(3, 7, "Reconciling atomic teaching allocations and teacher workloads...");
-            AllocationReconciler.ReconciliationResult recResult = manualModel.toReconciliationResult();
 
             // Step 4: Pre-solve Axiom Validation
             if (listener != null) listener.onProgress(4, 7, "Checking scheduling feasibility axioms...");
             Files.createDirectories(Paths.get(config.getOutputDir()));
             IntermediateDataExporter.exportAll(recResult, config.getOutputDir());
-            List<InputValidator.ValidationCheckResult> inputChecks = InputValidator.validate(recResult, config);
+            inputChecks = InputValidator.validate(recResult, config);
             InputValidator.exportReport(inputChecks, config.getOutputDir() + "/input_validation_report.csv");
 
             long failedAxioms = inputChecks.stream().filter(c -> c.status().equals("FAIL")).count();
             if (failedAxioms > 0) {
-                return new GenerationResult(false, "Pre-solve feasibility check failed. Check input_validation_report.csv.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, 0.0);
+                double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+                SolverDiagnosticsService.SolverDiagnosticsReport diag =
+                        SolverDiagnosticsService.buildFromInputValidation(inputChecks, recResult, config, elapsed);
+                return new GenerationResult(false, "Pre-solve feasibility check failed (" + failedAxioms + " blocking check(s)).",
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, elapsed,
+                        null, null, inputChecks, diag);
             }
 
             // Step 5: Solve CP-SAT Model
-            if (listener != null) listener.onProgress(5, 7, "Solving CP-SAT constraint optimization model (Google OR-Tools)...");
+            if (listener != null) listener.onProgress(5, 7, "Finding conflict-free schedules and optimizing active preferences...");
             CpSatTimetableSolver.SolverResult solverResult = CpSatTimetableSolver.solve(recResult, config);
 
             if (solverResult.schedule() == null) {
+                SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                        "CP-SAT solver returned no schedule.", "UNKNOWN", solverResult.telemetry(), recResult, config, inputChecks, solverResult.solveTimeSeconds()
+                );
                 return new GenerationResult(false, "CP-SAT solver failed to find a feasible schedule within the time limit.",
-                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds());
+                        null, recResult, null, config, new File(config.getOutputDir()), null, null, null, null, solverResult.solveTimeSeconds(),
+                        solverResult.profiling(), solverResult.telemetry(), inputChecks, diag);
             }
 
             // Step 6: Post-Solve Validation
@@ -321,6 +403,10 @@ public class TimetableService {
             ExcelTimetableExporter.export(solverResult.schedule(), recResult, valResult, config, excelFile.getAbsolutePath());
             PdfTimetableExporter.exportAllClasses(solverResult.schedule(), recResult, config, pdfDir);
 
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildSuccessDiagnostics(
+                    solverResult, recResult, valResult, inputChecks, config
+            );
+
             if (listener != null) listener.onProgress(7, 7, "Timetable generation and PDF export completed successfully!");
 
             return new GenerationResult(
@@ -335,13 +421,35 @@ public class TimetableService {
                     studentCsv,
                     teacherCsv,
                     pdfDir,
-                    solverResult.solveTimeSeconds()
+                    solverResult.solveTimeSeconds(),
+                    solverResult.profiling(),
+                    solverResult.telemetry(),
+                    inputChecks,
+                    diag
             );
 
+        } catch (CpSatTimetableSolver.SolverFailedException sfe) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    sfe.getMessage(), sfe.getOutcomeClassification(), sfe.getTelemetry(),
+                    recResult, config, inputChecks, elapsed
+            );
+            return new GenerationResult(false, diag.summaryTitle() + ": " + diag.summaryExplanation(),
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    sfe.getProfiling(), sfe.getTelemetry(), inputChecks, diag);
         } catch (Exception e) {
+            double elapsed = (System.currentTimeMillis() - startMs) / 1000.0;
             String errorMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            SolverDiagnosticsService.SolverDiagnosticsReport diag = SolverDiagnosticsService.buildFailureDiagnostics(
+                    errorMsg, "UNKNOWN", null, recResult, config, inputChecks, elapsed
+            );
             return new GenerationResult(false, "Timetable generation failed: " + errorMsg,
-                    null, null, null, null, null, null, null, null, null, 0.0);
+                    null, recResult, null, config,
+                    config != null ? new File(config.getOutputDir()) : null,
+                    null, null, null, null, elapsed,
+                    null, null, inputChecks, diag);
         }
     }
 
@@ -353,20 +461,32 @@ public class TimetableService {
         Path studentCsvPath = outputDirPath.resolve("student_timetable.csv");
         Path studentCsvTmp = outputDirPath.resolve("student_timetable.csv.tmp");
         StudentTimetableCsvExporter.export(schedule, recResult, config, studentCsvTmp.toAbsolutePath().toString());
-        Files.move(studentCsvTmp, studentCsvPath, StandardCopyOption.REPLACE_EXISTING);
+        atomicReplaceFile(studentCsvTmp, studentCsvPath);
 
         Path teacherCsvPath = outputDirPath.resolve("teacher_timetable.csv");
         Path teacherCsvTmp = outputDirPath.resolve("teacher_timetable.csv.tmp");
         TeacherTimetableCsvExporter.export(schedule, recResult, config, teacherCsvTmp.toAbsolutePath().toString());
-        Files.move(teacherCsvTmp, teacherCsvPath, StandardCopyOption.REPLACE_EXISTING);
+        atomicReplaceFile(teacherCsvTmp, teacherCsvPath);
 
         Path excelPath = outputDirPath.resolve("timetable.xlsx");
         Path excelTmp = outputDirPath.resolve("timetable.xlsx.tmp");
         ExcelTimetableExporter.export(schedule, recResult, valResult, config, excelTmp.toAbsolutePath().toString());
-        Files.move(excelTmp, excelPath, StandardCopyOption.REPLACE_EXISTING);
+        atomicReplaceFile(excelTmp, excelPath);
 
         File pdfDir = new File(config.getOutputDir() + "/pdf");
         PdfTimetableExporter.exportAllClasses(schedule, recResult, config, pdfDir);
+
+        if (valResult != null) {
+            ScheduleValidator.exportReports(valResult, config.getOutputDir());
+        }
+    }
+
+    private static void atomicReplaceFile(Path tempFile, Path targetFile) throws Exception {
+        try {
+            Files.move(tempFile, targetFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(tempFile, targetFile, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     public static TimetableGrid getClassGrid(Schedule schedule, SchoolClass sc, AllocationReconciler.ReconciliationResult recResult, SchoolConfig config) {
@@ -379,22 +499,26 @@ public class TimetableService {
                 "   |   Total Periods: " + config.getWeeklyRequiredPeriodsPerClass();
 
         int maxPeriods = config.getMaxDailyPeriods();
-        int defaultRecess = config.getRecessAfterPeriod(Day.MONDAY);
-        int totalCols = 1 + maxPeriods + 1;
+        Day recessRefDay = resolveGridRecessReferenceDay(config);
+        boolean anyDayHasRecess = recessRefDay != null;
+        int defaultRecess = anyDayHasRecess ? config.getRecessAfterPeriod(recessRefDay) : 0;
+        int totalCols = 1 + maxPeriods + (anyDayHasRecess ? 1 : 0);
 
+        Map<Integer, String> headerTimings = config.computePeriodTimings(Day.MONDAY);
         String[] headers = new String[totalCols];
         headers[0] = "Day";
-        for (int p = 1; p <= defaultRecess; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p] = "Period " + p + time;
+        int splitPeriod = anyDayHasRecess ? defaultRecess : maxPeriods;
+        for (int p = 1; p <= splitPeriod; p++) {
+            String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+            headers[p] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
         }
-        String recHeaderTime = config.getRecessTiming(Day.MONDAY);
-        headers[defaultRecess + 1] = "RECESS" + (recHeaderTime.isBlank() ? "\n09:30 - 09:50" : "\n" + recHeaderTime);
-        for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p + 1] = "Period " + p + time;
+        if (anyDayHasRecess) {
+            String recHeaderTime = config.getRecessTiming(recessRefDay);
+            headers[defaultRecess + 1] = "RECESS" + (recHeaderTime.isBlank() ? "" : "\n" + recHeaderTime);
+            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+                headers[p + 1] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
+            }
         }
 
         List<Day> days = config.getDays();
@@ -406,15 +530,19 @@ public class TimetableService {
             int dailyPeriods = config.getDailyPeriods(day);
             int col = 0;
 
-            for (int p = 1; p <= defaultRecess; p++) {
+            for (int p = 1; p <= splitPeriod; p++) {
                 if (p <= dailyPeriods) {
                     Period period = config.getPeriods().get(p);
                     ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
                     if (sa != null) {
                         cells[d][col++] = new TimetableCell(
                                 sa.subject().getNormalizedName(),
-                                sa.teacher().getCode(),
-                                sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
+                                sa.isSynchronizedActivity()
+                                        ? (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "SYNC" : "SYNC • " + sa.teacher().getCode())
+                                        : sa.teacher().getCode(),
+                                sa.isSynchronizedActivity()
+                                        ? sa.subject().getNormalizedName() + " [SYNCHRONIZED]" + (SynchronizedActivity.isSyntheticTeacherCode(sa.teacher().getCode()) ? "" : " (" + sa.teacher().getCode() + ")")
+                                        : sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
                                 false, false, sa.subject().getCategory()
                         );
                     } else {
@@ -425,28 +553,30 @@ public class TimetableService {
                 }
             }
 
-            if (config.isRecessEnabled(day)) {
-                cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
-            } else {
-                cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
-            }
+            if (anyDayHasRecess) {
+                if (config.isRecessEnabled(day)) {
+                    cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
+                } else {
+                    cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
+                }
 
-            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-                if (p <= dailyPeriods) {
-                    Period period = config.getPeriods().get(p);
-                    ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
-                    if (sa != null) {
-                        cells[d][col++] = new TimetableCell(
-                                sa.subject().getNormalizedName(),
-                                sa.teacher().getCode(),
-                                sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
-                                false, false, sa.subject().getCategory()
-                        );
+                for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                    if (p <= dailyPeriods) {
+                        Period period = config.getPeriods().get(p);
+                        ScheduleAssignment sa = schedule.getAssignment(sc, day, period);
+                        if (sa != null) {
+                            cells[d][col++] = new TimetableCell(
+                                    sa.subject().getNormalizedName(),
+                                    sa.teacher().getCode(),
+                                    sa.subject().getNormalizedName() + " (" + sa.teacher().getCode() + ")",
+                                    false, false, sa.subject().getCategory()
+                            );
+                        } else {
+                            cells[d][col++] = new TimetableCell("---", "", "---", false, true, SubjectCategory.OTHER);
+                        }
                     } else {
                         cells[d][col++] = new TimetableCell("---", "", "---", false, true, SubjectCategory.OTHER);
                     }
-                } else {
-                    cells[d][col++] = new TimetableCell("---", "", "---", false, true, SubjectCategory.OTHER);
                 }
             }
         }
@@ -459,22 +589,26 @@ public class TimetableService {
         String subtitle = "Total Workload: " + teacher.getTotalWorkload() + " Periods / Week   |   Status: Active Faculty";
 
         int maxPeriods = config.getMaxDailyPeriods();
-        int defaultRecess = config.getRecessAfterPeriod(Day.MONDAY);
-        int totalCols = 1 + maxPeriods + 1;
+        Day recessRefDay = resolveGridRecessReferenceDay(config);
+        boolean anyDayHasRecess = recessRefDay != null;
+        int defaultRecess = anyDayHasRecess ? config.getRecessAfterPeriod(recessRefDay) : 0;
+        int totalCols = 1 + maxPeriods + (anyDayHasRecess ? 1 : 0);
 
+        Map<Integer, String> headerTimings = config.computePeriodTimings(Day.MONDAY);
         String[] headers = new String[totalCols];
         headers[0] = "Day";
-        for (int p = 1; p <= defaultRecess; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p] = "Period " + p + time;
+        int splitPeriod = anyDayHasRecess ? defaultRecess : maxPeriods;
+        for (int p = 1; p <= splitPeriod; p++) {
+            String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+            headers[p] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
         }
-        String recTeacherHeader = config.getRecessTiming(Day.MONDAY);
-        headers[defaultRecess + 1] = "RECESS" + (recTeacherHeader.isBlank() ? "\n09:30 - 09:50" : "\n" + recTeacherHeader);
-        for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-            Period period = config.getPeriods().get(p);
-            String time = period != null ? "\n" + period.getStartTime() + " - " + period.getEndTime() : "";
-            headers[p + 1] = "Period " + p + time;
+        if (anyDayHasRecess) {
+            String recTeacherHeader = config.getRecessTiming(recessRefDay);
+            headers[defaultRecess + 1] = "RECESS" + (recTeacherHeader.isBlank() ? "" : "\n" + recTeacherHeader);
+            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                String timingStr = resolvePeriodHeaderTime(config, headerTimings, p);
+                headers[p + 1] = "Period " + p + (timingStr.isBlank() ? "" : "\n" + timingStr);
+            }
         }
 
         List<Day> days = config.getDays();
@@ -486,16 +620,18 @@ public class TimetableService {
             int dailyPeriods = config.getDailyPeriods(day);
             int col = 0;
 
-            for (int p = 1; p <= defaultRecess; p++) {
+            for (int p = 1; p <= splitPeriod; p++) {
                 if (p <= dailyPeriods) {
                     Period period = config.getPeriods().get(p);
-                    ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                    if (sa != null) {
+                    List<ScheduleAssignment> tList = schedule.getTeacherAssignmentsAtSlot(teacher, new TimeSlot(day, period));
+                    if (!tList.isEmpty()) {
+                        String clsLabel = tList.stream().map(a -> a.schoolClass().getCanonicalName()).distinct().collect(java.util.stream.Collectors.joining(", "));
+                        String subjLabel = tList.get(0).subject().getNormalizedName() + (tList.get(0).isSynchronizedActivity() ? " [SYNC]" : "");
                         cells[d][col++] = new TimetableCell(
-                                sa.schoolClass().getCanonicalName(),
-                                sa.subject().getNormalizedName(),
-                                sa.schoolClass().getCanonicalName() + " (" + sa.subject().getNormalizedName() + ")",
-                                false, false, sa.subject().getCategory()
+                                clsLabel,
+                                subjLabel,
+                                clsLabel + " (" + subjLabel + ")",
+                                false, false, tList.get(0).subject().getCategory()
                         );
                     } else {
                         cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
@@ -505,32 +641,57 @@ public class TimetableService {
                 }
             }
 
-            if (config.isRecessEnabled(day)) {
-                cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
-            } else {
-                cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
-            }
+            if (anyDayHasRecess) {
+                if (config.isRecessEnabled(day)) {
+                    cells[d][col++] = new TimetableCell("RECESS", "BREAK", "RECESS", true, false, SubjectCategory.OTHER);
+                } else {
+                    cells[d][col++] = new TimetableCell("---", "NO BREAK", "NO BREAK", false, true, SubjectCategory.OTHER);
+                }
 
-            for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
-                if (p <= dailyPeriods) {
-                    Period period = config.getPeriods().get(p);
-                    ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
-                    if (sa != null) {
-                        cells[d][col++] = new TimetableCell(
-                                sa.schoolClass().getCanonicalName(),
-                                sa.subject().getNormalizedName(),
-                                sa.schoolClass().getCanonicalName() + " (" + sa.subject().getNormalizedName() + ")",
-                                false, false, sa.subject().getCategory()
-                        );
+                for (int p = defaultRecess + 1; p <= maxPeriods; p++) {
+                    if (p <= dailyPeriods) {
+                        Period period = config.getPeriods().get(p);
+                        ScheduleAssignment sa = schedule.getTeacherAssignment(teacher, new TimeSlot(day, period));
+                        if (sa != null) {
+                            cells[d][col++] = new TimetableCell(
+                                    sa.schoolClass().getCanonicalName(),
+                                    sa.subject().getNormalizedName(),
+                                    sa.schoolClass().getCanonicalName() + " (" + sa.subject().getNormalizedName() + ")",
+                                    false, false, sa.subject().getCategory()
+                            );
+                        } else {
+                            cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
+                        }
                     } else {
                         cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
                     }
-                } else {
-                    cells[d][col++] = new TimetableCell("FREE", "", "FREE", false, true, SubjectCategory.OTHER);
                 }
             }
         }
 
         return new TimetableGrid(title, subtitle, headers, rowLabels, cells);
+    }
+
+    private static Day resolveGridRecessReferenceDay(SchoolConfig config) {
+        if (config.isRecessEnabled(Day.MONDAY) && config.getRecessAfterPeriod(Day.MONDAY) > 0) {
+            return Day.MONDAY;
+        }
+        for (Day d : config.getDays()) {
+            if (config.isRecessEnabled(d) && config.getRecessAfterPeriod(d) > 0) {
+                return d;
+            }
+        }
+        return null;
+    }
+
+    private static String resolvePeriodHeaderTime(SchoolConfig config, Map<Integer, String> headerTimings, int p) {
+        if (headerTimings != null && headerTimings.containsKey(p)) {
+            return headerTimings.get(p);
+        }
+        Period period = config.getPeriods().get(p);
+        if (period != null && !period.getStartTime().isBlank()) {
+            return period.getStartTime() + " - " + period.getEndTime();
+        }
+        return "";
     }
 }

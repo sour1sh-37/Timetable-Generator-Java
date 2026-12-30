@@ -4,20 +4,35 @@ import java.util.Objects;
 
 /**
  * Represents a single scheduled assignment in the timetable grid:
- * (SchoolClass, TimeSlot, Teacher, Subject, TeachingAllocation).
+ * (SchoolClass, TimeSlot, Teacher, Subject, TeachingAllocation, optional synchronizedActivityId).
  */
 public record ScheduleAssignment(
         SchoolClass schoolClass,
         TimeSlot timeSlot,
         Teacher teacher,
         Subject subject,
-        TeachingAllocation allocation
+        TeachingAllocation allocation,
+        String synchronizedActivityId
 ) implements Comparable<ScheduleAssignment> {
+    public ScheduleAssignment(
+            SchoolClass schoolClass,
+            TimeSlot timeSlot,
+            Teacher teacher,
+            Subject subject,
+            TeachingAllocation allocation
+    ) {
+        this(schoolClass, timeSlot, teacher, subject, allocation, null);
+    }
+
     public ScheduleAssignment {
         Objects.requireNonNull(schoolClass, "SchoolClass cannot be null");
         Objects.requireNonNull(timeSlot, "TimeSlot cannot be null");
         Objects.requireNonNull(teacher, "Teacher cannot be null");
         Objects.requireNonNull(subject, "Subject cannot be null");
+    }
+
+    public boolean isSynchronizedActivity() {
+        return synchronizedActivityId != null && !synchronizedActivityId.isBlank();
     }
 
     public Day getDay() {

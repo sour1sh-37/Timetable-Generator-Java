@@ -56,6 +56,11 @@ subjects:
   special_curricular:
     - "VALUE EDUCATION"
     - "WATER SECURITY"
+  linguistic:
+    - "ENGLISH"
+    - "MARATHI"
+    - "HINDI"
+    - "SANSKRIT"
   lab_resources:
     "COMPUTER": "COMPUTER_LAB"
 

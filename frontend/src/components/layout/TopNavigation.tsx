@@ -73,9 +73,9 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
           className={`app-topbar__connection-pill ${
             isOnline ? 'is-online' : isStarting || isStopping ? 'is-starting' : 'is-offline'
           }`}
-          onClick={!isOnline && !isStarting && onStartDaemon ? onStartDaemon : () => onOpenSettings?.('appearance')}
+          onClick={!isOnline && !isStarting && onStartDaemon ? onStartDaemon : () => onOpenSettings?.('service')}
           style={{ cursor: 'pointer' }}
-          title={!isOnline ? 'Click to manage or start the scheduling engine' : 'Scheduling engine active'}
+          title={!isOnline ? 'Click to start the timetable service' : 'Timetable generation service ready'}
         >
           {isStarting || isStopping ? (
             <Loader2 size={13} className="conn-icon spinning" />
@@ -86,12 +86,12 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
           )}
           <span>
             {isStarting
-              ? 'Starting Engine...'
+              ? 'Starting...'
               : isStopping
-              ? 'Stopping Engine...'
+              ? 'Stopping...'
               : isOnline
-              ? `Engine Online`
-              : 'Engine Offline'}
+              ? 'Service Ready'
+              : 'Service Paused'}
           </span>
         </div>
 
@@ -102,9 +102,9 @@ export const TopNavigation: React.FC<TopNavigationProps> = ({
             size="sm"
             leftIcon={<Play size={12} />}
             onClick={onStartDaemon}
-            title="Start Scheduling Engine"
+            title="Start Scheduling Service"
           >
-            Start Engine
+            Start Service
           </Button>
         )}
 

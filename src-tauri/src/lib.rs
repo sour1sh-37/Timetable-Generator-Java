@@ -203,20 +203,34 @@ impl AppState {
     }
 }
 
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn spawn_java_backend(
     java_bin: &Path,
     backend_jar: &Path,
     working_dir: &Path,
     port: u16,
 ) -> Result<Child, String> {
-    let mut cmd = Command::new(java_bin);
+    let java_clean = strip_windows_verbatim(java_bin);
+    let jar_clean = strip_windows_verbatim(backend_jar);
+    let cwd_clean = strip_windows_verbatim(working_dir);
+    let mut cmd = Command::new(&java_clean);
     cmd.arg("--enable-native-access=ALL-UNNAMED")
         .arg("-Djava.awt.headless=true")
         .arg("-jar")
-        .arg(backend_jar)
+        .arg(&jar_clean)
         .arg("--server")
         .arg(port.to_string())
-        .current_dir(working_dir);
+        .current_dir(&cwd_clean);
 
     #[cfg(windows)]
     {
@@ -321,6 +335,33 @@ fn copy_dir_contents(src: &Path, dst: &Path) {
     }
 }
 
+fn resolve_backend_jar(dir: &Path) -> Option<PathBuf> {
+    let preferred = dir.join("timetable-generator-1.4.5.jar");
+    if preferred.exists() {
+        return Some(preferred);
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut matches: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|name| {
+                            name.starts_with("timetable-generator-")
+                                && name.ends_with(".jar")
+                                && !name.starts_with("original-")
+                        })
+                        .unwrap_or(false)
+            })
+            .collect();
+        matches.sort();
+        return matches.pop();
+    }
+    None
+}
+
 fn locate_java_and_backend(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     // 1. Packaged installation resources
     if let Ok(res_dir) = app.path().resource_dir() {
@@ -329,27 +370,25 @@ fn locate_java_and_backend(app: &AppHandle) -> Result<(PathBuf, PathBuf), String
             .join("jre")
             .join("bin")
             .join("java.exe");
-        let bundled_jar = res_dir
-            .join("resources")
-            .join("backend")
-            .join("timetable-generator-1.0.0.jar");
-
-        if bundled_java.exists() && bundled_jar.exists() {
-            return Ok((bundled_java, bundled_jar));
+        let bundled_backend_dir = res_dir.join("resources").join("backend");
+        if bundled_java.exists() {
+            if let Some(bundled_jar) = resolve_backend_jar(&bundled_backend_dir) {
+                return Ok((bundled_java, bundled_jar));
+            }
         }
     }
 
     // 2. src-tauri local resources (staged during build/dev)
     let local_res = PathBuf::from("resources");
     let local_java = local_res.join("jre").join("bin").join("java.exe");
-    let local_jar = local_res.join("backend").join("timetable-generator-1.0.0.jar");
-    if local_java.exists() && local_jar.exists() {
-        return Ok((local_java, local_jar));
+    if local_java.exists() {
+        if let Some(local_jar) = resolve_backend_jar(&local_res.join("backend")) {
+            return Ok((local_java, local_jar));
+        }
     }
 
     // 3. Fallback to maven target jar
-    let target_jar = PathBuf::from("../target/timetable-generator-1.0.0.jar");
-    if target_jar.exists() {
+    if let Some(target_jar) = resolve_backend_jar(Path::new("../target")) {
         return Ok((PathBuf::from("java"), target_jar));
     }
 
@@ -442,12 +481,25 @@ fn wait_for_health(port: u16, max_duration: Duration) -> Result<(), String> {
                 "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
             );
             if stream.write_all(request.as_bytes()).is_ok() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                let mut full_resp = Vec::with_capacity(1024);
                 let mut buf = [0u8; 512];
-                if let Ok(n) = stream.read(&mut buf) {
-                    let resp = String::from_utf8_lossy(&buf[..n]);
-                    if resp.contains("200 OK") && resp.contains("\"status\"") {
+                while let Ok(n) = stream.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    full_resp.extend_from_slice(&buf[..n]);
+                    if full_resp.len() >= 8192 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&full_resp);
+                    if text.contains("200 OK") && text.contains("\"status\"") {
                         return Ok(());
                     }
+                }
+                let resp = String::from_utf8_lossy(&full_resp);
+                if resp.contains("200 OK") && resp.contains("\"status\"") {
+                    return Ok(());
                 }
             }
         }
@@ -530,9 +582,10 @@ pub fn run() {
             // 6. Manage state
             app.manage(app_state);
 
-            // 7. Inject backend URL into main webview window
+            // 7. Inject actual bound backend URL into main webview window (handles fallback port if 8080 was busy)
+            let actual_port = *app.state::<AppState>().bound_port.lock().unwrap();
             if let Some(main_window) = app.get_webview_window("main") {
-                let init_js = format!("window.__SIES_BACKEND_URL__ = 'http://127.0.0.1:{port}';");
+                let init_js = format!("window.__SIES_BACKEND_URL__ = 'http://127.0.0.1:{actual_port}';");
                 let _ = main_window.eval(&init_js);
             }
 

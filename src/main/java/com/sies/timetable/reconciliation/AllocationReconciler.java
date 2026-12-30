@@ -55,7 +55,8 @@ public class AllocationReconciler {
                     sr.rawSubject(),
                     sNorm,
                     config.categorizeSubject(sNorm),
-                    config.isLabRequired(sNorm)
+                    config.isLabRequired(sNorm),
+                    config.isLinguisticSubject(sNorm)
             ));
         }
 

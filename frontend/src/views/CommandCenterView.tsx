@@ -74,12 +74,35 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const [solverStatus, setSolverStatus] = useState<SolverJobStatus | null>(null);
   const [scheduleSummary, setScheduleSummary] = useState<ScheduleSummaryResponse | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [exportingType, setExportingType] = useState<string | null>(null);
+
+  const handleExportDownload = async (type: 'excel' | 'pdf') => {
+    if (!client) return;
+    setExportingType(type);
+    try {
+      const res = await client.downloadExportFile(type);
+      setActionNotice({
+        type: 'success',
+        message: `✓ Downloaded ${res.filename} (${(res.size / 1024).toFixed(1)} KB)`,
+      });
+      setTimeout(() => setActionNotice(null), 5000);
+    } catch (e) {
+      setActionNotice({
+        type: 'error',
+        message: `Export failed: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setExportingType(null);
+    }
+  };
 
   // Load Setup Model & Solver State from Authoritative Backend
-  const loadBackendData = useCallback(async () => {
+  const loadBackendData = useCallback(async (showSpinner = true) => {
     if (!client) return;
     try {
-      setIsLoadingSetup(true);
+      if (showSpinner) {
+        setIsLoadingSetup(true);
+      }
       const [setupRes, statusRes, summaryRes] = await Promise.allSettled([
         client.getSetupModel(),
         client.getSolveStatus(),
@@ -103,27 +126,34 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   }, [client]);
 
   useEffect(() => {
-    loadBackendData();
+    const timer = setTimeout(() => {
+      void loadBackendData(false);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadBackendData]);
 
-  // Solver status polling when running
+  // Solver status polling only while generation is actively running
   useEffect(() => {
     if (!client) return;
+    const isRunningNow = solverStatus?.status === 'RUNNING';
+    if (!isRunningNow && solverStatus !== null) {
+      return;
+    }
     const interval = setInterval(async () => {
       try {
         const status = await client.getSolveStatus();
         setSolverStatus(status);
-        if (status.status === 'COMPLETED' || status.status === 'FAILED' || status.status === 'CANCELLED') {
+        if (status.status !== 'RUNNING') {
           const sum = await client.getScheduleSummary();
           setScheduleSummary(sum);
         }
       } catch (err) {
         console.warn('Polling solver status failed:', err);
       }
-    }, solverStatus?.status === 'RUNNING' ? 1000 : 8000);
+    }, isRunningNow ? 1000 : 8000);
 
     return () => clearInterval(interval);
-  }, [client, solverStatus?.status]);
+  }, [client, solverStatus]);
 
   // Dynamic Statistics
   const totalClasses =
@@ -165,6 +195,10 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
   const isSolving = solverStatus?.status === 'RUNNING';
   const hasTimetable = scheduleSummary?.available === true;
   const isStale = Boolean(scheduleSummary?.isStale);
+  const infringementCount =
+    typeof scheduleSummary?.totalHardViolations === 'number'
+      ? scheduleSummary.totalHardViolations
+      : null;
 
   return (
     <div className="command-center-container">
@@ -184,7 +218,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             </div>
             <h1 className="school-header-title">Timetable Administration Hub</h1>
             <p className="school-header-subtitle">
-              Matunga Campus • Automated conflict-free timetable scheduling powered by Google OR-Tools CP-SAT.
+              Matunga Campus • Set up classes, faculty, and bell timings, then generate, inspect, and export conflict-free school timetables.
             </p>
           </div>
         </div>
@@ -251,14 +285,14 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               </h2>
               <p className="home-guidance-card__answer">
                 {isReadyToGenerate
-                  ? 'All academic cohorts, faculty assignments, bell schedules, and CP-SAT constraints are verified.'
-                  : `${validationErrors.length} configuration issue(s) must be resolved before running the timetable solver.`}
+                  ? 'All classes, faculty subject allocations, bell timings, and mandatory school rules are verified.'
+                  : `${validationErrors.length} configuration issue(s) need attention before generating the timetable.`}
               </p>
             </div>
 
             <div className="home-guidance-card__footer">
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-tertiary)' }}>
-                {isReadyToGenerate ? 'Axioms: 100% Satisfied' : 'Pre-flight check failed'}
+                {isReadyToGenerate ? 'All checks passed' : 'Needs setup fix'}
               </span>
               <Badge variant={isReadyToGenerate ? 'jade' : 'terracotta'} size="sm">
                 {isReadyToGenerate ? 'PASSED' : 'BLOCKED'}
@@ -311,7 +345,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 </Button>
               ) : (
                 <span style={{ fontSize: '0.75rem', color: 'var(--color-jade)', fontWeight: 600 }}>
-                  ✓ Clear for Solver
+                  ✓ Ready to Generate Timetable
                 </span>
               )}
             </div>
@@ -325,25 +359,25 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               </div>
               <h2 className="home-guidance-card__title">
                 {isSolving ? (
-                  <span>Solver Optimization Active</span>
+                  <span>Generating Timetable...</span>
                 ) : !isReadyToGenerate ? (
                   <span>Review School Data</span>
                 ) : hasTimetable ? (
                   <span>Inspect or Publish</span>
                 ) : (
-                  <span>Run CP-SAT Solver</span>
+                  <span>Generate Timetable</span>
                 )}
               </h2>
               <p className="home-guidance-card__answer">
                 {isSolving
-                  ? `Optimization underway (${solverStatus?.percent ?? 0}%). Elapsed: ${solverStatus?.elapsedSeconds ?? 0}s.`
+                  ? `Building your school timetable (${solverStatus?.percent ?? 0}% complete, ${solverStatus?.elapsedSeconds ?? 0}s elapsed)...`
                   : !isReadyToGenerate
-                  ? 'Open School Setup or Timetable Rules to correct flagged data deficits.'
+                  ? 'Open School Setup or Timetable Rules to fix flagged setup items.'
                   : hasTimetable && isStale
-                  ? 'Curriculum data was recently updated. Re-generate to update the published schedule.'
+                  ? 'School data was updated recently. Re-generate to refresh the timetable.'
                   : hasTimetable
-                  ? 'Timetable is ready. View class and teacher rosters or export to Excel/PDF.'
-                  : 'All constraints ready. Launch the CP-SAT solver to compute the schedule.'}
+                  ? 'Timetable is ready. View class and teacher schedules or download Excel/PDF copies.'
+                  : 'All school information is ready. Click Generate Timetable to build conflict-free schedules.'}
               </p>
             </div>
 
@@ -434,13 +468,13 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
                 <Sliders size={22} />
               </div>
               <Badge variant="gold" size="sm">
-                H1–H10 / S1–S6
+                Rules &amp; Bells
               </Badge>
             </div>
             <div>
               <h4 className="home-shortcut-card__title">Timetable Rules</h4>
               <p className="home-shortcut-card__desc">
-                Set bell timings, day-specific recess placement, mandatory invariants, and soft objective weights.
+                Set school bell timings, day-specific recess breaks, mandatory conflict rules, and scheduling preference priorities.
               </p>
             </div>
             <div className="home-shortcut-card__link">
@@ -467,7 +501,7 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
             <div>
               <h4 className="home-shortcut-card__title">Generate Timetable</h4>
               <p className="home-shortcut-card__desc">
-                Pre-flight readiness audit, blocking issues checklist, and live CP-SAT optimization solver.
+                Check school readiness, resolve any setup blockers, and automatically generate conflict-free timetables.
               </p>
             </div>
             <div className="home-shortcut-card__link">
@@ -513,22 +547,28 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
               <Calendar size={24} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 'var(--text-base)', color: 'var(--color-text-primary)' }}>
                   Active Academic Timetable Published
                 </strong>
-                {isStale ? (
+                {infringementCount !== null && (
+                  <Badge variant={infringementCount === 0 ? 'jade' : 'crimson'} size="sm">
+                    Infringements: {infringementCount}
+                  </Badge>
+                )}
+                {isStale && (
                   <Badge variant="gold" size="sm">
                     Updates Pending
-                  </Badge>
-                ) : (
-                  <Badge variant="jade" size="sm">
-                    100% Conflict-Free
                   </Badge>
                 )}
               </div>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', marginTop: '0.2rem' }}>
-                Coverage: {scheduleSummary?.totalClasses ?? totalClasses} classes • Zero teacher clashes • Full syllabus fulfillment
+                Coverage: {scheduleSummary?.totalClasses ?? totalClasses} classes •{' '}
+                {infringementCount === null
+                  ? 'Validation status loading'
+                  : infringementCount === 0
+                  ? 'All mandatory school rules (H1–H13) passed'
+                  : `${infringementCount} hard constraint violation(s) detected`}
               </div>
             </div>
           </div>
@@ -536,24 +576,26 @@ export const CommandCenterView: React.FC<CommandCenterViewProps> = ({
           <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
             {client && (
               <>
-                <a
-                  href={client.getExportDownloadUrl('excel')}
-                  download="SIES_Master_Timetable.xlsx"
-                  style={{ textDecoration: 'none' }}
+                <Button
+                  variant="secondary"
+                  size="md"
+                  leftIcon={<Download size={14} />}
+                  isLoading={exportingType === 'excel'}
+                  disabled={exportingType !== null}
+                  onClick={() => handleExportDownload('excel')}
                 >
-                  <Button variant="secondary" size="md" leftIcon={<Download size={14} />}>
-                    Excel (.xlsx)
-                  </Button>
-                </a>
-                <a
-                  href={client.getExportDownloadUrl('pdf')}
-                  download="SIES_Timetable.pdf"
-                  style={{ textDecoration: 'none' }}
+                  Excel (.xlsx)
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  leftIcon={<Download size={14} />}
+                  isLoading={exportingType === 'pdf'}
+                  disabled={exportingType !== null}
+                  onClick={() => handleExportDownload('pdf')}
                 >
-                  <Button variant="secondary" size="md" leftIcon={<Download size={14} />}>
-                    PDF Document
-                  </Button>
-                </a>
+                  PDF Document
+                </Button>
               </>
             )}
             {onNavigateToStudio && (
