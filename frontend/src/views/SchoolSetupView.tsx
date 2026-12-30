@@ -3154,15 +3154,15 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       </span>
 
                       {id === 'S7' && (
-                        <div className="constraint-param-row" style={{ marginTop: '0.45rem' }}>
-                          <label>Enforcement Mode:</label>
+                        <div className="constraint-param-row" style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid var(--surface-border-subtle)' }}>
+                          <label>Enforcement Mode</label>
                           <select
                             value={c.mode ?? (isEnabled ? 'SOFT' : 'OFF')}
                             onChange={(e) =>
                               handleSoftExtraChange('S7', { mode: e.target.value as 'OFF' | 'SOFT' | 'HARD' })
                             }
                             className="setup-select"
-                            style={{ width: '150px', padding: '0.25rem 0.45rem', fontSize: 'var(--text-xs)' }}
+                            style={{ width: '155px', padding: '0.3rem 0.5rem', fontSize: 'var(--text-xs)' }}
                           >
                             <option value="OFF">Off (Allow)</option>
                             <option value="SOFT">Preferred (Soft)</option>
@@ -3172,8 +3172,8 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                       )}
 
                       {id === 'S8' && isEnabled && (
-                        <div style={{ marginTop: '0.45rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: 'var(--text-xs)', cursor: 'pointer' }}>
+                        <div style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid var(--surface-border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                          <label className="sync-check-chip" style={{ alignSelf: 'flex-start' }}>
                             <input
                               type="checkbox"
                               checked={c.avoidConsecutiveLanguages !== false}
@@ -3184,7 +3184,7 @@ export const SchoolSetupView: React.FC<SchoolSetupViewProps> = ({
                             <span>Avoid consecutive languages</span>
                           </label>
                           <div className="constraint-param-row">
-                            <label>Languages/day soft limit:</label>
+                            <label>Languages/day soft limit</label>
                             <input
                               type="number"
                               min={1}

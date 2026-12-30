@@ -1338,14 +1338,13 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
               </div>
               <div className="edit-mode-bar__actions">
                 <div
+                  className="view-mode-toggle"
                   role="group"
                   aria-label="Edit Operation Mode"
-                  style={{ display: 'inline-flex', border: '1px solid var(--surface-border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}
                 >
                   <button
                     type="button"
-                    className={`btn btn--sm ${editOperationMode === 'SWAP' ? 'btn--primary' : 'btn--ghost'}`}
-                    style={{ borderRadius: 0 }}
+                    className={`view-mode-btn ${editOperationMode === 'SWAP' ? 'is-active' : ''}`}
                     onClick={() => { setEditOperationMode('SWAP'); setEditValidation(null); setSelectedTargetSlot(null); }}
                     title="Exchange two periods (P2 ↔ P6)"
                   >
@@ -1353,8 +1352,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                   </button>
                   <button
                     type="button"
-                    className={`btn btn--sm ${editOperationMode === 'MOVE' ? 'btn--primary' : 'btn--ghost'}`}
-                    style={{ borderRadius: 0 }}
+                    className={`view-mode-btn ${editOperationMode === 'MOVE' ? 'is-active' : ''}`}
                     onClick={() => { setEditOperationMode('MOVE'); setEditValidation(null); setSelectedTargetSlot(null); }}
                     title="Move a period into an empty slot, leaving the original slot free"
                   >

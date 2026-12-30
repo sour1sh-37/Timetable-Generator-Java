@@ -1602,7 +1602,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                   Mandatory School Rules (H1–H13)
                 </h2>
                 <p className="rules-card__subtitle">
-                  These rules prevent teacher clashes, protect lab capacity, enforce daily theory limits (1–5 weekly → max 1/day, 6+ weekly → max 2/day), synchronize standard-wide activities, split repeated daily lectures across recess, and ensure every class receives all planned weekly periods. Core rules (H3, H4, H9) stay locked on.
+                  These rules prevent teacher clashes, protect lab capacity, separate repeated daily lectures across recess, enforce daily theory limits (H12), and synchronize standard-wide activities (H13). Core rules (H3, H4, H9) stay locked on.
                 </p>
               </div>
               <Badge variant={activeHardCount === 13 ? 'jade' : 'gold'} size="md">
@@ -1913,8 +1913,8 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                       </div>
 
                       {id === 'S7' && (
-                        <div className="rule-card__param-row" style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid var(--surface-border-subtle)' }}>
-                          <span>Enforcement Mode:</span>
+                        <div className="rule-card__param-row" style={{ marginTop: '0.45rem', paddingTop: '0.5rem', borderTop: '1px solid var(--surface-border-subtle)' }}>
+                          <span>Enforcement Mode</span>
                           <select
                             id="s7-enforcement-mode"
                             value={c.mode ?? (isEnabled ? 'SOFT' : 'OFF')}
@@ -1923,8 +1923,8 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                                 mode: e.target.value as 'OFF' | 'SOFT' | 'HARD',
                               })
                             }
-                            className="setup-select"
-                            style={{ width: '165px', padding: '0.3rem 0.5rem', fontSize: '0.78rem' }}
+                            className="timings-select"
+                            style={{ height: '32px', width: '165px', fontSize: '0.78rem' }}
                           >
                             <option value="OFF">Off (Allow)</option>
                             <option value="SOFT">Preferred (Soft)</option>
@@ -1934,8 +1934,8 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                       )}
 
                       {id === 'S8' && isEnabled && (
-                        <div style={{ marginTop: '0.55rem', paddingTop: '0.55rem', borderTop: '1px solid var(--surface-border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.76rem', color: 'var(--color-text-primary)', cursor: 'pointer' }}>
+                        <div style={{ marginTop: '0.45rem', paddingTop: '0.5rem', borderTop: '1px solid var(--surface-border-subtle)', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                          <label className="sync-check-chip" style={{ alignSelf: 'flex-start' }}>
                             <input
                               type="checkbox"
                               checked={c.avoidConsecutiveLanguages !== false}
@@ -1946,7 +1946,7 @@ export const TimetableRulesView: React.FC<TimetableRulesViewProps> = ({
                             <span>Avoid consecutive language periods</span>
                           </label>
                           <div className="rule-card__param-row">
-                            <span>Languages/day before penalty:</span>
+                            <span>Languages/day before penalty</span>
                             <input
                               id="s8-max-languages-per-day"
                               type="number"

@@ -484,23 +484,27 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
           </Badge>
         </div>
 
-        {/* Existing activities table/cards */}
+        {/* Existing activities grid matching v1.4.2 rule-card layout */}
         {activities.length === 0 ? (
-          <div style={{ padding: '1rem', borderRadius: 'var(--radius-sm)', border: '1px dashed var(--surface-border)', color: 'var(--color-text-secondary)', fontSize: '0.84rem' }}>
-            No synchronized activities are currently configured. Use the form below to add a standard-wide activity.
+          <div className="sync-activities-empty">
+            No synchronized activities are currently configured. Select an allocated subject below to add one.
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+          <div className="rules-constraints-grid">
             {activities.map((act, idx) => (
-              <div
-                key={act.id}
-                className="rule-card"
-                style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}
-              >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <span className="rule-card__id-badge">STD {act.standard}</span>
-                    <strong style={{ fontSize: '0.92rem' }}>{act.name}</strong>
+              <div key={act.id} className="rule-card">
+                <div>
+                  <div className="rule-card__top">
+                    <div className="rule-card__title-row">
+                      <span className="rule-card__id-badge">STD {act.standard}</span>
+                      <h3 className="rule-card__name">{act.name}</h3>
+                    </div>
+                    <Badge variant={act.mandatory ? 'jade' : 'neutral'} size="sm">
+                      {act.mandatory ? 'Mandatory' : 'Optional'}
+                    </Badge>
+                  </div>
+
+                  <div className="sync-activity-badges" style={{ marginTop: '0.6rem' }}>
                     {act.linkedSubjectCode ? (
                       <Badge variant="jade" size="sm">
                         <Link2 size={11} style={{ marginRight: '0.2rem' }} /> Linked: {act.linkedSubjectCode}
@@ -508,28 +512,39 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
                     ) : (
                       <Badge variant="gold" size="sm">Legacy Unlinked</Badge>
                     )}
-                    <Badge variant={act.mandatory ? 'jade' : 'neutral'} size="sm">
-                      {act.mandatory ? 'Mandatory' : 'Optional'}
-                    </Badge>
                     <Badge variant="gold" size="sm">
                       {act.weeklyFrequency}×/wk · {act.sessionDurationPeriods} period{act.sessionDurationPeriods > 1 ? 's' : ''}
                     </Badge>
                   </div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
-                    Divisions: <strong>{act.allDivisions ? `All Standard ${act.standard} divisions` : act.participatingDivisions.join(', ')}</strong>
-                    {' · '}Days: <strong>{act.eligibleDays && act.eligibleDays.length > 0 ? act.eligibleDays.map((d) => d.slice(0, 3)).join(', ') : 'Any active day'}</strong>
-                    {act.eligibleStartPeriods && act.eligibleStartPeriods.length > 0 ? (
-                      <> · Start Periods: <strong>{act.eligibleStartPeriods.map((p) => `P${p}`).join(', ')}</strong></>
-                    ) : null}
-                    {act.instructorCode ? (
-                      <> · Instructor: <strong>{act.instructorCode}</strong></>
-                    ) : act.divisionInstructorMap && Object.keys(act.divisionInstructorMap).length > 0 ? (
-                      <> · Instructors: <strong>Per division</strong></>
-                    ) : null}
-                    {act.facilityName ? <> · Facility: <strong>{act.facilityName}</strong></> : null}
+
+                  <div className="rule-card__param-box" style={{ marginTop: '0.75rem' }}>
+                    <div className="sync-activity-meta">
+                      <span>
+                        Divisions: <strong>{act.allDivisions ? `All Standard ${act.standard} divisions` : act.participatingDivisions.join(', ')}</strong>
+                      </span>
+                      <span>
+                        Days: <strong>{act.eligibleDays && act.eligibleDays.length > 0 ? act.eligibleDays.map((d) => d.slice(0, 3)).join(', ') : 'Any active day'}</strong>
+                        {act.eligibleStartPeriods && act.eligibleStartPeriods.length > 0 ? (
+                          <> · Start: <strong>{act.eligibleStartPeriods.map((p) => `P${p}`).join(', ')}</strong></>
+                        ) : null}
+                      </span>
+                      {(act.instructorCode || (act.divisionInstructorMap && Object.keys(act.divisionInstructorMap).length > 0) || act.facilityName) && (
+                        <span>
+                          {act.instructorCode ? (
+                            <>Instructor: <strong>{act.instructorCode}</strong></>
+                          ) : act.divisionInstructorMap && Object.keys(act.divisionInstructorMap).length > 0 ? (
+                            <>Instructors: <strong>Per division</strong></>
+                          ) : null}
+                          {act.facilityName ? (
+                            <>{act.instructorCode || (act.divisionInstructorMap && Object.keys(act.divisionInstructorMap).length > 0) ? ' · ' : ''}Facility: <strong>{act.facilityName}</strong></>
+                          ) : null}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '0.45rem' }}>
+
+                <div className="sync-activity-actions">
                   <Button variant="secondary" size="sm" onClick={() => handleEdit(idx)} disabled={disabled}>
                     <Edit3 size={13} /> Edit
                   </Button>
@@ -569,7 +584,7 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
         )}
 
         {/* Faculty Allocation Subject Picker */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem', marginBottom: '0.85rem' }}>
+        <div className="sync-picker-grid">
           <div className="timings-field">
             <label className="timings-field__label" htmlFor="sync-act-search">
               <Search size={12} style={{ verticalAlign: '-1px', marginRight: '0.25rem' }} />
@@ -618,32 +633,29 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
 
         {/* Live Allocation Reconciliation Preview */}
         {reconciliation.isLinked && (
-          <div
-            className={`validation-alert-banner ${reconciliation.ok ? 'is-pass' : 'is-fail'}`}
-            style={{ marginBottom: '0.85rem', flexDirection: 'column', alignItems: 'flex-start', gap: '0.35rem' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600, fontSize: '0.82rem' }}>
-              {reconciliation.ok ? (
-                <CheckCircle2 size={15} className="text-jade" />
-              ) : (
-                <AlertTriangle size={15} className="text-terracotta" />
-              )}
-              <span>
+          <div className={`validation-alert-banner ${reconciliation.ok ? 'is-pass' : 'is-fail'}`}>
+            {reconciliation.ok ? (
+              <CheckCircle2 size={16} className="text-jade" />
+            ) : (
+              <AlertTriangle size={16} className="text-terracotta" />
+            )}
+            <div className="validation-alert-banner__content">
+              <strong>
                 {reconciliation.ok
                   ? `Reconciled with Faculty Allocation: ${draft.name} (${draft.linkedSubjectCode}) — ${reconciliation.expectedPeriods} weekly period(s) reused with zero double counting.`
                   : 'Allocation Mismatch Detected — Resolve Before Saving'}
-              </span>
-            </div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--color-text-secondary)', display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
-              {reconciliation.divisionRows.map((row) => (
-                <span key={row.cls}>
-                  <strong>{row.cls}:</strong>{' '}
-                  {row.status === 'MISSING'
-                    ? 'Missing allocation'
-                    : `${row.allocated}/wk (${row.teachers.join('/') || 'No teacher'})`}
-                  {row.status === 'OK' ? ' ✓' : ' ⚠'}
-                </span>
-              ))}
+              </strong>
+              <div className="sync-reconcile-rows">
+                {reconciliation.divisionRows.map((row) => (
+                  <span key={row.cls}>
+                    <strong>{row.cls}:</strong>{' '}
+                    {row.status === 'MISSING'
+                      ? 'Missing allocation'
+                      : `${row.allocated}/wk (${row.teachers.join('/') || 'No teacher'})`}
+                    {row.status === 'OK' ? ' ✓' : ' ⚠'}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -722,8 +734,8 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
         </div>
 
         {/* Participation */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.85rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer' }}>
+        <div className="rule-card__param-box">
+          <label className="sync-check-chip" style={{ alignSelf: 'flex-start' }}>
             <input
               type="checkbox"
               checked={draft.allDivisions}
@@ -734,9 +746,9 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
           </label>
 
           {!draft.allDivisions && (
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', paddingLeft: '0.25rem' }}>
+            <div className="sync-check-group">
               {divisionsForStandard.map((cls) => (
-                <label key={cls} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.82rem', cursor: 'pointer' }}>
+                <label key={cls} className="sync-check-chip">
                   <input
                     type="checkbox"
                     checked={draft.participatingDivisions.includes(cls)}
@@ -796,14 +808,12 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
         )}
 
         {/* Eligible days & start periods */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', marginTop: '0.85rem' }}>
-          <div>
-            <div style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '0.35rem', color: 'var(--color-text-secondary)' }}>
-              Eligible Days (leave unchecked for any active day)
-            </div>
-            <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+        <div className="sync-param-grid">
+          <div className="rule-card__param-box">
+            <span className="timings-field__label">Eligible Days (leave unchecked for any active day)</span>
+            <div className="sync-check-group">
               {activeDays.map((d) => (
-                <label key={d} style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                <label key={d} className="sync-check-chip">
                   <input type="checkbox" checked={draft.eligibleDays.includes(d)} onChange={() => handleToggleDay(d)} disabled={disabled} />
                   <span>{d.charAt(0) + d.slice(1, 3).toLowerCase()}</span>
                 </label>
@@ -811,13 +821,11 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
             </div>
           </div>
 
-          <div>
-            <div style={{ fontSize: '0.78rem', fontWeight: 600, marginBottom: '0.35rem', color: 'var(--color-text-secondary)' }}>
-              Eligible Start Periods (leave unchecked for any valid slot)
-            </div>
-            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <div className="rule-card__param-box">
+            <span className="timings-field__label">Eligible Start Periods (leave unchecked for any valid slot)</span>
+            <div className="sync-check-group">
               {Array.from({ length: maxPeriods }, (_, i) => i + 1).map((p) => (
-                <label key={p} style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                <label key={p} className="sync-check-chip">
                   <input type="checkbox" checked={draft.eligibleStartPeriods.includes(p)} onChange={() => handleToggleStartPeriod(p)} disabled={disabled} />
                   <span>P{p}</span>
                 </label>
@@ -826,8 +834,8 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem', cursor: 'pointer' }}>
+        <div className="sync-form-footer">
+          <label className="sync-check-chip">
             <input
               type="checkbox"
               checked={draft.mandatory}
