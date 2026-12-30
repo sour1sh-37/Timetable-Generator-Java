@@ -251,7 +251,7 @@ public class TimetableHttpServer {
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("status", "UP");
                 response.put("service", "SIES APJ School Timetable Generator Engine");
-                response.put("apiVersion", "1.4.4");
+                response.put("apiVersion", "1.4.5");
                 response.put("port", getPort());
                 response.put("timestamp", System.currentTimeMillis());
                 response.put("jvm", jvmStats);
@@ -2848,8 +2848,9 @@ public class TimetableHttpServer {
                 ParsedSlotInput src = parseSlotInput(srcMap, "source");
                 ParsedSlotInput tgt = parseSlotInput(tgtMap, "target");
 
-                ScheduleEditorService.EditValidationOutcome outcome = editorService.validateSwapEdit(
-                        classId, src.day(), src.period(), tgt.day(), tgt.period()
+                String operation = req.get("operation") != null ? req.get("operation").toString() : null;
+                ScheduleEditorService.EditValidationOutcome outcome = editorService.validateEdit(
+                        classId, src.day(), src.period(), tgt.day(), tgt.period(), operation
                 );
 
                 Map<String, Object> resp = new LinkedHashMap<>();
@@ -2899,8 +2900,9 @@ public class TimetableHttpServer {
                     expectedRev = n.longValue();
                 }
 
-                ScheduleEditorService.EditApplyOutcome outcome = editorService.applySwapEdit(
-                        classId, src.day(), src.period(), tgt.day(), tgt.period(), expectedRev
+                String operation = req.get("operation") != null ? req.get("operation").toString() : null;
+                ScheduleEditorService.EditApplyOutcome outcome = editorService.applyEdit(
+                        classId, src.day(), src.period(), tgt.day(), tgt.period(), expectedRev, operation
                 );
 
                 if (!outcome.accepted()) {

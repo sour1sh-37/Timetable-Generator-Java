@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Users, Plus, Trash2, Edit3, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Users, Plus, Trash2, Edit3, AlertTriangle, CheckCircle2, Search, Link2 } from 'lucide-react';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import type { SetupModelDto, SynchronizedActivityDto } from '../api/types';
@@ -17,6 +17,7 @@ type InstructorMode = 'NONE' | 'SHARED' | 'PER_DIVISION';
 interface ActivityDraft {
   id?: string;
   name: string;
+  linkedSubjectCode: string;
   standard: number;
   allDivisions: boolean;
   participatingDivisions: string[];
@@ -31,9 +32,45 @@ interface ActivityDraft {
   mandatory: boolean;
 }
 
+interface DivisionAllocationInfo {
+  classId: string;
+  weeklyPeriods: number;
+  teacherCodes: string[];
+}
+
+interface AllocatedSubjectOption {
+  key: string; // `${subjectCode.toUpperCase()}::${standard}`
+  subjectCode: string;
+  subjectName: string;
+  category: string;
+  standard: number;
+  divisionMap: Record<string, DivisionAllocationInfo>;
+  divisions: string[];
+  teachers: string[];
+  minWeekly: number;
+  maxWeekly: number;
+  searchText: string;
+}
+
+function normalizeClassKey(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+}
+
+function classStandardNumber(raw: string): number | null {
+  const m = raw.trim().match(/^(\d+)[-/]/);
+  if (m) return parseInt(m[1], 10);
+  const romanMatch = raw.trim().toUpperCase().match(/^(XII|XI|IX|VIII|VII|VI|IV|V|III|II|I)[-/]/);
+  if (!romanMatch) return null;
+  const map: Record<string, number> = {
+    I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10, XI: 11, XII: 12,
+  };
+  return map[romanMatch[1]] ?? null;
+}
+
 function makeEmptyDraft(model: SetupModelDto): ActivityDraft {
   return {
     name: '',
+    linkedSubjectCode: '',
     standard: model.startStandard || 6,
     allDivisions: true,
     participatingDivisions: [],
@@ -41,7 +78,7 @@ function makeEmptyDraft(model: SetupModelDto): ActivityDraft {
     sessionDurationPeriods: 1,
     eligibleDays: [],
     eligibleStartPeriods: [],
-    instructorMode: 'NONE',
+    instructorMode: 'PER_DIVISION',
     instructorCode: '',
     divisionInstructorMap: {},
     facilityName: '',
@@ -63,6 +100,7 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
   const [draft, setDraft] = useState<ActivityDraft>(() => makeEmptyDraft(model));
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [allocationSearch, setAllocationSearch] = useState<string>('');
 
   const standardsList = useMemo(() => {
     const out: number[] = [];
@@ -70,12 +108,126 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
     return out.length > 0 ? out : [6];
   }, [model.startStandard, model.endStandard]);
 
+  const subjectByCode = useMemo(() => {
+    const map = new Map<string, { code: string; name: string; category: string }>();
+    for (const s of model.subjects ?? []) {
+      map.set(s.code.trim().toUpperCase(), {
+        code: s.code.trim(),
+        name: s.name.trim() || s.code.trim(),
+        category: s.category || 'ACTIVITY',
+      });
+    }
+    return map;
+  }, [model.subjects]);
+
+  // Build deduplicated list of existing Faculty Allocation subjects grouped by (subjectCode, standard)
+  const allocatedOptions = useMemo<AllocatedSubjectOption[]>(() => {
+    const grouped = new Map<string, {
+      subjectCode: string;
+      subjectName: string;
+      category: string;
+      standard: number;
+      divisionMap: Record<string, DivisionAllocationInfo>;
+      teacherSet: Set<string>;
+    }>();
+
+    const canonicalClassMap = new Map<string, string>();
+    for (const cls of model.classes ?? []) {
+      canonicalClassMap.set(normalizeClassKey(cls), cls);
+    }
+
+    for (const prof of model.professors ?? []) {
+      for (const alloc of prof.allocations ?? []) {
+        const rawCode = (alloc.subjectCode || '').trim();
+        if (!rawCode || alloc.weeklyLectures <= 0) continue;
+        const meta = subjectByCode.get(rawCode.toUpperCase());
+        const subjCode = meta?.code ?? rawCode;
+        const subjName = (alloc.subjectName || '').trim() || meta?.name || subjCode;
+        const category = meta?.category ?? 'CORE_ACADEMIC';
+
+        for (const rawCls of alloc.classes ?? []) {
+          const resolvedCls = canonicalClassMap.get(normalizeClassKey(rawCls)) ?? rawCls.trim();
+          const std = classStandardNumber(resolvedCls);
+          if (std === null) continue;
+          const key = `${subjCode.toUpperCase()}::${std}`;
+          let entry = grouped.get(key);
+          if (!entry) {
+            entry = {
+              subjectCode: subjCode,
+              subjectName: subjName,
+              category,
+              standard: std,
+              divisionMap: {},
+              teacherSet: new Set<string>(),
+            };
+            grouped.set(key, entry);
+          }
+          const existingDiv = entry.divisionMap[resolvedCls] ?? {
+            classId: resolvedCls,
+            weeklyPeriods: 0,
+            teacherCodes: [],
+          };
+          existingDiv.weeklyPeriods += alloc.weeklyLectures;
+          if (!existingDiv.teacherCodes.includes(prof.code)) {
+            existingDiv.teacherCodes.push(prof.code);
+          }
+          entry.divisionMap[resolvedCls] = existingDiv;
+          entry.teacherSet.add(prof.code);
+        }
+      }
+    }
+
+    return Array.from(grouped.entries())
+      .map(([key, e]) => {
+        const divisions = Object.keys(e.divisionMap).sort((a, b) => a.localeCompare(b));
+        const weeklyVals = divisions.map((d) => e.divisionMap[d].weeklyPeriods);
+        const teachers = Array.from(e.teacherSet).sort((a, b) => a.localeCompare(b));
+        const searchText = [
+          e.subjectName,
+          e.subjectCode,
+          `std ${e.standard}`,
+          `standard ${e.standard}`,
+          ...divisions,
+          ...teachers,
+        ].join(' ').toLowerCase();
+        return {
+          key,
+          subjectCode: e.subjectCode,
+          subjectName: e.subjectName,
+          category: e.category,
+          standard: e.standard,
+          divisionMap: e.divisionMap,
+          divisions,
+          teachers,
+          minWeekly: weeklyVals.length > 0 ? Math.min(...weeklyVals) : 0,
+          maxWeekly: weeklyVals.length > 0 ? Math.max(...weeklyVals) : 0,
+          searchText,
+        };
+      })
+      .sort((a, b) => a.standard - b.standard || a.subjectName.localeCompare(b.subjectName));
+  }, [model.classes, model.professors, subjectByCode]);
+
+  const filteredAllocatedOptions = useMemo(() => {
+    const q = allocationSearch.trim().toLowerCase();
+    if (!q) return allocatedOptions;
+    return allocatedOptions.filter((opt) => opt.searchText.includes(q));
+  }, [allocatedOptions, allocationSearch]);
+
   const divisionsForStandard = useMemo(() => {
     const count = model.standardDivisions?.[String(draft.standard)] ?? 0;
-    const matched = model.classes.filter((cls) => cls.startsWith(`${draft.standard}-`) || cls.startsWith(`${draft.standard}/`));
+    const matched = model.classes.filter((cls) => classStandardNumber(cls) === draft.standard);
     if (matched.length > 0) return matched;
     return Array.from({ length: count }, (_, i) => `${draft.standard}-${String.fromCharCode(65 + i)}`);
   }, [draft.standard, model.classes, model.standardDivisions]);
+
+  const selectedOptionKey = draft.linkedSubjectCode
+    ? `${draft.linkedSubjectCode.trim().toUpperCase()}::${draft.standard}`
+    : '';
+
+  const selectedOption = useMemo(
+    () => allocatedOptions.find((o) => o.key === selectedOptionKey) ?? null,
+    [allocatedOptions, selectedOptionKey]
+  );
 
   const activeDays = useMemo(
     () => ALL_DAYS.filter((d) => model.bellSchedule.days.includes(d)),
@@ -89,10 +241,90 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
 
   const effectiveDivisions = draft.allDivisions ? divisionsForStandard : draft.participatingDivisions;
 
+  // Live allocation reconciliation across participating divisions (prevents double-counting / invented allocations)
+  const reconciliation = useMemo(() => {
+    if (!draft.linkedSubjectCode.trim()) {
+      return {
+        isLinked: false,
+        ok: false,
+        expectedPeriods: draft.weeklyFrequency * draft.sessionDurationPeriods,
+        missingDivisions: [] as string[],
+        mismatchedDivisions: [] as string[],
+        divisionRows: [] as Array<{ cls: string; allocated: number; teachers: string[]; status: 'OK' | 'MISSING' | 'MISMATCH' }>,
+      };
+    }
+    const expectedPeriods = draft.weeklyFrequency * draft.sessionDurationPeriods;
+    const missingDivisions: string[] = [];
+    const mismatchedDivisions: string[] = [];
+    const divisionRows: Array<{ cls: string; allocated: number; teachers: string[]; status: 'OK' | 'MISSING' | 'MISMATCH' }> = [];
+
+    for (const cls of effectiveDivisions) {
+      const info = selectedOption?.divisionMap[cls];
+      if (!info || info.weeklyPeriods <= 0) {
+        missingDivisions.push(cls);
+        divisionRows.push({ cls, allocated: 0, teachers: [], status: 'MISSING' });
+      } else if (info.weeklyPeriods !== expectedPeriods) {
+        mismatchedDivisions.push(`${cls} (${info.weeklyPeriods}/wk vs ${expectedPeriods}/wk)`);
+        divisionRows.push({ cls, allocated: info.weeklyPeriods, teachers: info.teacherCodes, status: 'MISMATCH' });
+      } else {
+        divisionRows.push({ cls, allocated: info.weeklyPeriods, teachers: info.teacherCodes, status: 'OK' });
+      }
+    }
+
+    return {
+      isLinked: true,
+      ok: effectiveDivisions.length > 0 && missingDivisions.length === 0 && mismatchedDivisions.length === 0,
+      expectedPeriods,
+      missingDivisions,
+      mismatchedDivisions,
+      divisionRows,
+    };
+  }, [draft.linkedSubjectCode, draft.weeklyFrequency, draft.sessionDurationPeriods, effectiveDivisions, selectedOption]);
+
   const handleResetForm = () => {
     setDraft(makeEmptyDraft(model));
     setEditingIndex(null);
     setFormError(null);
+    setAllocationSearch('');
+  };
+
+  const handleSelectAllocatedSubject = (key: string) => {
+    setFormError(null);
+    if (!key) {
+      setDraft(makeEmptyDraft(model));
+      return;
+    }
+    const opt = allocatedOptions.find((o) => o.key === key);
+    if (!opt) return;
+
+    const stdDivs = model.classes.filter((cls) => classStandardNumber(cls) === opt.standard);
+    const coversAll = stdDivs.length > 0 && stdDivs.every((d) => Boolean(opt.divisionMap[d]));
+
+    const divInstMap: Record<string, string> = {};
+    for (const cls of opt.divisions) {
+      const tc = opt.divisionMap[cls]?.teacherCodes ?? [];
+      if (tc.length > 0) divInstMap[cls] = tc[0];
+    }
+    const uniqueTeachers = new Set(Object.values(divInstMap).filter(Boolean));
+    const singleSharedTeacher = uniqueTeachers.size === 1 && opt.divisions.length > 1
+      ? Array.from(uniqueTeachers)[0]
+      : '';
+
+    const defaultWeekly = opt.minWeekly > 0 ? opt.minWeekly : 1;
+
+    setDraft((prev) => ({
+      ...prev,
+      linkedSubjectCode: opt.subjectCode,
+      name: opt.subjectName,
+      standard: opt.standard,
+      allDivisions: coversAll,
+      participatingDivisions: coversAll ? [] : [...opt.divisions],
+      weeklyFrequency: defaultWeekly,
+      sessionDurationPeriods: 1,
+      instructorMode: singleSharedTeacher ? 'SHARED' : 'PER_DIVISION',
+      instructorCode: singleSharedTeacher,
+      divisionInstructorMap: divInstMap,
+    }));
   };
 
   const handleEdit = (idx: number) => {
@@ -101,6 +333,7 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
     setDraft({
       id: act.id,
       name: act.name,
+      linkedSubjectCode: act.linkedSubjectCode ?? '',
       standard: act.standard,
       allDivisions: act.allDivisions,
       participatingDivisions: [...(act.participatingDivisions ?? [])],
@@ -155,11 +388,15 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const cleanName = draft.name.trim();
-    if (!cleanName) {
-      setFormError('Please enter an activity name (for example, Scouts & Guides).');
+    const linkedCode = draft.linkedSubjectCode.trim();
+    const isLegacyUnlinkedEdit = editingIndex !== null && !linkedCode && !activities[editingIndex]?.linkedSubjectCode;
+
+    if (!linkedCode && !isLegacyUnlinkedEdit) {
+      setFormError('Select an existing allocated subject from the Faculty Allocation dropdown.');
       return;
     }
+
+    const cleanName = draft.name.trim() || linkedCode;
     if (!draft.allDivisions && draft.participatingDivisions.length === 0) {
       setFormError('Select at least one participating division, or choose All divisions of the standard.');
       return;
@@ -172,7 +409,22 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
       setFormError('Session duration must be between 1 and 6 consecutive periods.');
       return;
     }
-    const id = draft.id && draft.id.trim() ? draft.id.trim() : slugifyId(cleanName, draft.standard);
+    if (linkedCode) {
+      if (reconciliation.missingDivisions.length > 0) {
+        setFormError(
+          `Cannot save: '${cleanName}' has no Faculty Allocation for ${reconciliation.missingDivisions.join(', ')}. Update Faculty Allocation first or select only allocated divisions.`
+        );
+        return;
+      }
+      if (reconciliation.mismatchedDivisions.length > 0) {
+        setFormError(
+          `Cannot save: sessions × duration (${reconciliation.expectedPeriods}/wk) does not match existing Faculty Allocation for ${reconciliation.mismatchedDivisions.join(', ')}.`
+        );
+        return;
+      }
+    }
+
+    const id = draft.id && draft.id.trim() ? draft.id.trim() : slugifyId(linkedCode || cleanName, draft.standard);
     const duplicateIdx = activities.findIndex((a, idx) => a.id.toLowerCase() === id.toLowerCase() && idx !== editingIndex);
     const finalId = duplicateIdx >= 0 ? `${id}_${Date.now() % 10000}` : id;
 
@@ -187,6 +439,7 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
     const entry: SynchronizedActivityDto = {
       id: finalId,
       name: cleanName,
+      ...(linkedCode ? { linkedSubjectCode: linkedCode } : {}),
       standard: draft.standard,
       allDivisions: draft.allDivisions,
       participatingDivisions: draft.allDivisions ? [] : [...draft.participatingDivisions],
@@ -248,6 +501,13 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <span className="rule-card__id-badge">STD {act.standard}</span>
                     <strong style={{ fontSize: '0.92rem' }}>{act.name}</strong>
+                    {act.linkedSubjectCode ? (
+                      <Badge variant="jade" size="sm">
+                        <Link2 size={11} style={{ marginRight: '0.2rem' }} /> Linked: {act.linkedSubjectCode}
+                      </Badge>
+                    ) : (
+                      <Badge variant="gold" size="sm">Legacy Unlinked</Badge>
+                    )}
                     <Badge variant={act.mandatory ? 'jade' : 'neutral'} size="sm">
                       {act.mandatory ? 'Mandatory' : 'Optional'}
                     </Badge>
@@ -291,7 +551,7 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
               <Plus size={17} className="text-brand" /> {editingIndex !== null ? 'Edit Synchronized Activity' : 'Add Synchronized Activity'}
             </h3>
             <p className="rules-card__subtitle">
-              Make sure each participating division&apos;s regular subject allocations plus synchronized activity periods add up to the weekly total required periods.
+              Select an existing subject directly from Faculty Allocation so its original identity, teachers, and weekly periods are reused without duplication.
             </p>
           </div>
           {editingIndex !== null && (
@@ -308,28 +568,95 @@ export const SynchronizedActivitiesPanel: React.FC<SynchronizedActivitiesPanelPr
           </div>
         )}
 
-        <div className="timings-control-grid">
+        {/* Faculty Allocation Subject Picker */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem', marginBottom: '0.85rem' }}>
           <div className="timings-field">
-            <label className="timings-field__label" htmlFor="sync-act-name">Activity Name</label>
+            <label className="timings-field__label" htmlFor="sync-act-search">
+              <Search size={12} style={{ verticalAlign: '-1px', marginRight: '0.25rem' }} />
+              Search Faculty Allocation
+            </label>
             <input
-              id="sync-act-name"
+              id="sync-act-search"
               type="text"
               className="timings-input"
-              placeholder="e.g., Scouts & Guides"
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              placeholder="Search subject, code, division, or teacher..."
+              value={allocationSearch}
+              onChange={(e) => setAllocationSearch(e.target.value)}
               disabled={disabled}
             />
           </div>
 
           <div className="timings-field">
-            <label className="timings-field__label" htmlFor="sync-act-std">Standard</label>
+            <label className="timings-field__label" htmlFor="sync-act-subject-select">
+              1. Select Allocated Subject *
+            </label>
+            <select
+              id="sync-act-subject-select"
+              className="timings-select"
+              value={selectedOptionKey}
+              onChange={(e) => handleSelectAllocatedSubject(e.target.value)}
+              disabled={disabled}
+            >
+              <option value="">
+                {filteredAllocatedOptions.length === 0
+                  ? 'No matching allocated subjects found...'
+                  : 'Choose an allocated subject from Faculty Allocation...'}
+              </option>
+              {filteredAllocatedOptions.map((opt) => {
+                const wkLabel = opt.minWeekly === opt.maxWeekly
+                  ? `${opt.minWeekly}/wk`
+                  : `${opt.minWeekly}–${opt.maxWeekly}/wk`;
+                return (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.subjectName} ({opt.subjectCode}) — Std {opt.standard} · {opt.divisions.join(', ')} · {opt.teachers.join('/')} · {wkLabel}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        </div>
+
+        {/* Live Allocation Reconciliation Preview */}
+        {reconciliation.isLinked && (
+          <div
+            className={`validation-alert-banner ${reconciliation.ok ? 'is-pass' : 'is-fail'}`}
+            style={{ marginBottom: '0.85rem', flexDirection: 'column', alignItems: 'flex-start', gap: '0.35rem' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600, fontSize: '0.82rem' }}>
+              {reconciliation.ok ? (
+                <CheckCircle2 size={15} className="text-jade" />
+              ) : (
+                <AlertTriangle size={15} className="text-terracotta" />
+              )}
+              <span>
+                {reconciliation.ok
+                  ? `Reconciled with Faculty Allocation: ${draft.name} (${draft.linkedSubjectCode}) — ${reconciliation.expectedPeriods} weekly period(s) reused with zero double counting.`
+                  : 'Allocation Mismatch Detected — Resolve Before Saving'}
+              </span>
+            </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--color-text-secondary)', display: 'flex', gap: '0.65rem', flexWrap: 'wrap' }}>
+              {reconciliation.divisionRows.map((row) => (
+                <span key={row.cls}>
+                  <strong>{row.cls}:</strong>{' '}
+                  {row.status === 'MISSING'
+                    ? 'Missing allocation'
+                    : `${row.allocated}/wk (${row.teachers.join('/') || 'No teacher'})`}
+                  {row.status === 'OK' ? ' ✓' : ' ⚠'}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="timings-control-grid">
+          <div className="timings-field">
+            <label className="timings-field__label" htmlFor="sync-act-std">2. Standard</label>
             <select
               id="sync-act-std"
               className="timings-select"
               value={draft.standard}
               onChange={(e) => setDraft({ ...draft, standard: Number(e.target.value), participatingDivisions: [], divisionInstructorMap: {} })}
-              disabled={disabled}
+              disabled={disabled || Boolean(draft.linkedSubjectCode)}
             >
               {standardsList.map((s) => (
                 <option key={s} value={s}>Standard {s}</option>

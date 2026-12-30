@@ -86,7 +86,9 @@ public class HardConstraintBuilder {
         Map<String, List<SyncActivityVarEntry>> facilitySlotSyncMap = new HashMap<>();
         // Lookup: teacherCode + d + p -> list of DISTINCT SyncActivityVarEntry involving teacher at (d, p)
         Map<String, List<SyncActivityVarEntry>> teacherSlotSyncMap = new HashMap<>();
-        Map<Integer, Integer> syncPeriodsByClass = new HashMap<>();
+        Map<Integer, Integer> unlinkedSyncPeriodsByClass = new HashMap<>();
+        // Linked H13 allocations (cIdx_aIdx) are scheduled solely by their shared y[act][d][startP] variable
+        Set<String> linkedAllocKeys = new HashSet<>();
 
         List<SynchronizedActivity> mandatorySyncActs = config.getActiveMandatoryActivities();
         for (int actIdx = 0; actIdx < mandatorySyncActs.size(); actIdx++) {
@@ -96,14 +98,34 @@ public class HardConstraintBuilder {
                 continue;
             }
             Set<Integer> partClassIndices = new LinkedHashSet<>();
+            Set<String> refTeacherCodes = new LinkedHashSet<>();
             for (SchoolClass sc : parts) {
                 int cIdx = recResult.classes().indexOf(sc);
                 if (cIdx >= 0) {
                     partClassIndices.add(cIdx);
-                    syncPeriodsByClass.merge(cIdx, act.getTotalPeriodsPerDivision(), Integer::sum);
+                    if (act.isLinkedToAllocation()) {
+                        List<TeachingAllocation> cAllocs = classAllocMap.getOrDefault(cIdx, Collections.emptyList());
+                        for (int aIdx = 0; aIdx < cAllocs.size(); aIdx++) {
+                            TeachingAllocation ta = cAllocs.get(aIdx);
+                            if (act.matchesAllocation(ta)) {
+                                linkedAllocKeys.add(cIdx + "_" + aIdx);
+                                if (ta.getTeacher() != null) {
+                                    refTeacherCodes.add(ta.getTeacher().getCode().toUpperCase());
+                                }
+                            }
+                        }
+                        String overrideCode = act.resolveInstructorCodeForClass(sc);
+                        if (overrideCode != null && !overrideCode.isBlank()) {
+                            refTeacherCodes.add(overrideCode.toUpperCase());
+                        }
+                    } else {
+                        unlinkedSyncPeriodsByClass.merge(cIdx, act.getTotalPeriodsPerDivision(), Integer::sum);
+                    }
                 }
             }
-            Set<String> refTeacherCodes = act.getAllReferencedInstructorCodes(parts);
+            if (!act.isLinkedToAllocation()) {
+                refTeacherCodes.addAll(act.getAllReferencedInstructorCodes(parts));
+            }
             String normFacility = act.getNormalizedFacility();
             int dur = act.getSessionDurationPeriods();
 
@@ -134,6 +156,19 @@ public class HardConstraintBuilder {
             model.addEquality(freqSum.build(), act.getWeeklyFrequency());
         }
 
+        // Prevent regular x variables from double-scheduling any allocation linked to an H13 synchronized activity
+        for (String key : linkedAllocKeys) {
+            String[] cp = key.split("_");
+            int c = Integer.parseInt(cp[0]);
+            int aIdx = Integer.parseInt(cp[1]);
+            for (int d = 0; d < numDays; d++) {
+                int pDay = config.getDailyPeriods(config.getDays().get(d));
+                for (int p = 0; p < pDay; p++) {
+                    model.addEquality(x[c][d][p][aIdx], 0);
+                }
+            }
+        }
+
         // H13 Facility exclusivity (distinct activities sharing same facility cannot overlap)
         for (List<SyncActivityVarEntry> facList : facilitySlotSyncMap.values()) {
             if (facList.size() > 1) {
@@ -149,7 +184,7 @@ public class HardConstraintBuilder {
         for (int c = 0; c < numClasses; c++) {
             List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
             int totalRequiredForClass = allocs.stream().mapToInt(TeachingAllocation::getPeriodCount).sum()
-                    + syncPeriodsByClass.getOrDefault(c, 0);
+                    + unlinkedSyncPeriodsByClass.getOrDefault(c, 0);
             int totalAvailableForClass = config.getTotalWeeklyPeriods();
 
             for (int d = 0; d < numDays; d++) {
@@ -180,6 +215,10 @@ public class HardConstraintBuilder {
         for (int c = 0; c < numClasses; c++) {
             List<TeachingAllocation> allocs = classAllocMap.getOrDefault(c, Collections.emptyList());
             for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
+                if (linkedAllocKeys.contains(c + "_" + aIdx)) {
+                    // Fulfilled directly by the shared H13 synchronized activity decision variable y
+                    continue;
+                }
                 TeachingAllocation a = allocs.get(aIdx);
                 LinearExprBuilder allocSum = LinearExpr.newBuilder();
                 for (int d = 0; d < numDays; d++) {
@@ -551,7 +590,11 @@ public class HardConstraintBuilder {
     static Map<String, List<Integer>> groupRegularTheorySubjectAllocs(List<TeachingAllocation> allocs, SchoolConfig config) {
         Map<String, List<Integer>> grouped = new LinkedHashMap<>();
         for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
-            Subject s = allocs.get(aIdx).getSubject();
+            TeachingAllocation alloc = allocs.get(aIdx);
+            if (config.isAllocationLinkedToSyncActivity(alloc)) {
+                continue;
+            }
+            Subject s = alloc.getSubject();
             if (!config.isRegularTheorySubject(s)) {
                 continue;
             }
@@ -564,7 +607,11 @@ public class HardConstraintBuilder {
     static Map<String, List<Integer>> groupRegularSubjectAllocs(List<TeachingAllocation> allocs, SchoolConfig config) {
         Map<String, List<Integer>> grouped = new LinkedHashMap<>();
         for (int aIdx = 0; aIdx < allocs.size(); aIdx++) {
-            Subject s = allocs.get(aIdx).getSubject();
+            TeachingAllocation alloc = allocs.get(aIdx);
+            if (config.isAllocationLinkedToSyncActivity(alloc)) {
+                continue;
+            }
+            Subject s = alloc.getSubject();
             if (config.isPracticalOrLab(s)) {
                 continue;
             }

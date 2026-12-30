@@ -226,8 +226,9 @@ public class AdaptiveRepairSolverTest {
 
         assertTrue(res.canApply());
         assertTrue(res.independentValidationPassed());
-        assertEquals(AdaptiveRepairSolver.RepairStrategy.PROGRESSIVE_EXPANSION_RING_1, res.strategyUsed(),
-                "Locked Mon/Tue & P2 slices must cause Strategy A INFEASIBLE and escalate cleanly to Strategy B");
+        // In v1.4.5, Strategy A+ (DIRECT_CONFLICT_CLASSES) resolves 2-class conflicts without pulling in unrelated 1-hop teacher classes.
+        assertEquals(AdaptiveRepairSolver.RepairStrategy.DIRECT_CONFLICT_CLASSES, res.strategyUsed(),
+                "Locked Mon/Tue & P2 slices must cause Strategy A INFEASIBLE and escalate cleanly to DIRECT_CONFLICT_CLASSES before Ring 1");
         assertTrue(res.attemptHistory().stream().anyMatch(a ->
                 a.strategy() == AdaptiveRepairSolver.RepairStrategy.LOCAL_REPAIR
                         && a.status() == AdaptiveRepairSolver.RepairStatus.INFEASIBLE));

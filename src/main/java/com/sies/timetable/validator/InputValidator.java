@@ -430,73 +430,81 @@ public class InputValidator {
                 ));
             }
 
-            // H11 & S7 (HARD) weekly capacity per non-lab subject
+            // H11, S7 (HARD), & H12 weekly capacity per non-lab / regular theory subject
+            // Excludes allocations already governed by H13 linked synchronized activities.
             boolean h11Enabled = config.isHardConstraintEnabled("H11");
+            boolean h12Enabled = config.isHardConstraintEnabled("H12");
             boolean s7Hard = config.isSameSubjectConsecutiveHard();
-            if (h11Enabled || s7Hard) {
+            if (h11Enabled || s7Hard || h12Enabled) {
                 Map<String, Integer> regSubjTotals = new LinkedHashMap<>();
+                Map<String, Integer> theoryTotals = new LinkedHashMap<>();
                 for (TeachingAllocation a : cAllocs) {
-                    if (a.getSubject() == null || config.isPracticalOrLab(a.getSubject())) continue;
+                    if (a.getSubject() == null) continue;
+                    if (config.isAllocationLinkedToSyncActivity(a)) continue;
                     String key = a.getSubject().getNormalizedName().toUpperCase().trim();
-                    regSubjTotals.merge(key, a.getPeriodCount(), Integer::sum);
+                    if (!config.isPracticalOrLab(a.getSubject())) {
+                        regSubjTotals.merge(key, a.getPeriodCount(), Integer::sum);
+                    }
+                    if (config.isRegularTheorySubject(a.getSubject())) {
+                        theoryTotals.merge(key, a.getPeriodCount(), Integer::sum);
+                    }
                 }
-                int maxH11 = computeMaxRegularSubjectUnderH11(config);
                 int maxS7 = computeMaxRegularSubjectUnderS7Hard(config);
                 for (Map.Entry<String, Integer> e : regSubjTotals.entrySet()) {
-                    if (h11Enabled && e.getValue() > maxH11) {
+                    int weeklyK = e.getValue();
+                    DailyCapacityBreakdown cap = computeSubjectDistributionCapacity(config, weeklyK);
+                    if (h11Enabled && weeklyK > cap.maxH11()) {
+                        String recessHint = cap.recessDays() == 0
+                                ? String.format("All %d active day(s) currently have recess disabled (or placed at boundary). Enable recess on at least %d active day(s) so repeated daily lectures can be separated across recess.",
+                                        cap.activeDays(), Math.min(cap.activeDays(), weeklyK - cap.maxH11()))
+                                : String.format("Only %d of %d active day(s) have a valid recess break separating pre-recess and post-recess sessions (%s). Enable recess on more active days or adjust weekly periods.",
+                                        cap.recessDays(), cap.activeDays(), cap.summary());
+                        String h12Note = h12Enabled
+                                ? (weeklyK <= 5
+                                    ? " Under H12, subjects with 1–5 weekly theory lectures are also capped at 1/day."
+                                    : " Under H12, 6+ weekly theory lectures are permitted up to 2/day when recess separates the two daily sessions.")
+                                : "";
                         checks.add(new ValidationCheckResult(
                                 "H11_Recess_Separation_Capacity",
                                 sc.getDisplayName() + " • " + e.getKey(),
                                 "Recess Separation (H11)",
                                 "FAIL",
-                                "<= " + maxH11 + " periods/week under H11",
-                                e.getValue() + " periods/week",
-                                String.format("Subject %s in %s has %d weekly periods, exceeding the maximum of %d possible when H11 requires repeated daily lectures to be split across recess (at most 2/recess day, 1/non-recess day). Enable recess on active days, reduce periods, or disable H11.",
-                                        e.getKey(), sc.getDisplayName(), e.getValue(), maxH11)
+                                "<= " + cap.maxH11() + " periods/week under H11 (" + cap.summary() + ")",
+                                weeklyK + " periods/week",
+                                String.format("Subject %s in %s has %d weekly periods, exceeding the mathematical H11 capacity of %d across %d active day(s) [%s]. %s%s",
+                                        e.getKey(), sc.getDisplayName(), weeklyK, cap.maxH11(), cap.activeDays(), cap.summary(), recessHint, h12Note)
                         ));
                     }
-                    if (s7Hard && e.getValue() > maxS7) {
+                    if (s7Hard && weeklyK > maxS7) {
                         checks.add(new ValidationCheckResult(
                                 "S7_Same_Subject_Adjacency_Capacity",
                                 sc.getDisplayName() + " • " + e.getKey(),
                                 "No Consecutive Same Subject (S7 Hard)",
                                 "FAIL",
                                 "<= " + maxS7 + " non-consecutive periods/week under S7 HARD",
-                                e.getValue() + " periods/week",
+                                weeklyK + " periods/week",
                                 String.format("Subject %s in %s has %d weekly periods, exceeding the maximum of %d non-consecutive slots available under S7 HARD mode.",
-                                        e.getKey(), sc.getDisplayName(), e.getValue(), maxS7)
+                                        e.getKey(), sc.getDisplayName(), weeklyK, maxS7)
                         ));
                     }
                 }
-            }
-
-            // H12 weekly capacity per regular theory subject (1-5/wk -> max 1/day, 6+/wk -> max 2/day)
-            if (config.isHardConstraintEnabled("H12")) {
-                int activeDayCount = 0;
-                for (Day d : config.getDays()) {
-                    if (config.getDailyPeriods(d) > 0) activeDayCount++;
-                }
-                Map<String, Integer> theoryTotals = new LinkedHashMap<>();
-                for (TeachingAllocation a : cAllocs) {
-                    if (a.getSubject() == null || !config.isRegularTheorySubject(a.getSubject())) continue;
-                    String key = a.getSubject().getNormalizedName().toUpperCase().trim();
-                    theoryTotals.merge(key, a.getPeriodCount(), Integer::sum);
-                }
-                for (Map.Entry<String, Integer> e : theoryTotals.entrySet()) {
-                    int weeklyK = e.getValue();
-                    int maxPerDay = (weeklyK <= 5) ? 1 : 2;
-                    int maxWeekly = activeDayCount * maxPerDay;
-                    if (weeklyK > maxWeekly) {
-                        checks.add(new ValidationCheckResult(
-                                "H12_Daily_Theory_Distribution_Capacity",
-                                sc.getDisplayName() + " • " + e.getKey(),
-                                "Daily Theory Distribution (H12)",
-                                "FAIL",
-                                "<= " + maxWeekly + " periods/week (max " + maxPerDay + "/day across " + activeDayCount + " days)",
-                                weeklyK + " periods/week",
-                                String.format("Theory subject %s in %s has %d weekly lectures, exceeding maximum %d allowed under H12 (max %d/day across %d active days).",
-                                        e.getKey(), sc.getDisplayName(), weeklyK, maxWeekly, maxPerDay, activeDayCount)
-                        ));
+                if (h12Enabled) {
+                    for (Map.Entry<String, Integer> e : theoryTotals.entrySet()) {
+                        int weeklyK = e.getValue();
+                        DailyCapacityBreakdown cap = computeSubjectDistributionCapacity(config, weeklyK);
+                        int maxPerDay = (weeklyK <= 5) ? 1 : 2;
+                        if (weeklyK > cap.maxH12()) {
+                            checks.add(new ValidationCheckResult(
+                                    "H12_Daily_Theory_Distribution_Capacity",
+                                    sc.getDisplayName() + " • " + e.getKey(),
+                                    "Daily Theory Distribution (H12)",
+                                    "FAIL",
+                                    "<= " + cap.maxH12() + " periods/week (max " + maxPerDay + "/day across " + cap.activeDays() + " active days)",
+                                    weeklyK + " periods/week",
+                                    String.format("Theory subject %s in %s has %d weekly lectures, exceeding maximum %d allowed under H12 (max %d/day across %d active day(s); %s).",
+                                            e.getKey(), sc.getDisplayName(), weeklyK, cap.maxH12(), maxPerDay, cap.activeDays(), cap.summary())
+                            ));
+                        }
                     }
                 }
             }
@@ -533,6 +541,63 @@ public class InputValidator {
                             String.format("Mandatory synchronized activity '%s' requires %d session(s)/week of %d period(s), but only %d valid start slot(s) exist without crossing recess or leaving eligible days/periods.",
                                     act.getName(), act.getWeeklyFrequency(), act.getSessionDurationPeriods(), validStarts.size())
                     ));
+                }
+                if (act.isLinkedToAllocation()) {
+                    int expectedPeriods = act.getTotalPeriodsPerDivision();
+                    for (SchoolClass sc : parts) {
+                        List<TeachingAllocation> matchedAllocs = recResult.allocations().stream()
+                                .filter(a -> sc.equals(a.getSchoolClass()) && act.matchesAllocation(a))
+                                .toList();
+                        if (matchedAllocs.isEmpty()) {
+                            checks.add(new ValidationCheckResult(
+                                    "H13_Activity_Allocation_Mismatch",
+                                    act.getName() + " • " + sc.getDisplayName(),
+                                    "Synchronized Activity (H13)",
+                                    "FAIL",
+                                    "Existing allocation for " + act.getLinkedSubjectCode() + " (" + expectedPeriods + " p/wk)",
+                                    "0 allocated periods",
+                                    String.format("Synchronized activity '%s' is linked to subject '%s', but division %s has no matching Faculty Allocation. Add the allocation or remove %s from participation.",
+                                            act.getName(), act.getLinkedSubjectCode(), sc.getDisplayName(), sc.getDisplayName())
+                            ));
+                        } else {
+                            int allocTotal = matchedAllocs.stream().mapToInt(TeachingAllocation::getPeriodCount).sum();
+                            if (allocTotal != expectedPeriods) {
+                                checks.add(new ValidationCheckResult(
+                                        "H13_Activity_Allocation_Mismatch",
+                                        act.getName() + " • " + sc.getDisplayName(),
+                                        "Synchronized Activity (H13)",
+                                        "FAIL",
+                                        expectedPeriods + " periods/week (" + act.getWeeklyFrequency() + "x" + act.getSessionDurationPeriods() + ")",
+                                        allocTotal + " periods/week in Faculty Allocation",
+                                        String.format("Division %s has %d weekly period(s) of '%s' in Faculty Allocation, which does not match the synchronized configuration of %d (%d session(s) × %d period(s)).",
+                                                sc.getDisplayName(), allocTotal, act.getLinkedSubjectCode(),
+                                                expectedPeriods, act.getWeeklyFrequency(), act.getSessionDurationPeriods())
+                                ));
+                            } else if (matchedAllocs.size() > 1) {
+                                checks.add(new ValidationCheckResult(
+                                        "H13_Activity_Allocation_Mismatch",
+                                        act.getName() + " • " + sc.getDisplayName(),
+                                        "Synchronized Activity (H13)",
+                                        "FAIL",
+                                        "Single faculty allocation per division",
+                                        matchedAllocs.size() + " split allocations",
+                                        String.format("Division %s has %d separate allocations for '%s'; combine into a single allocation before synchronizing.",
+                                                sc.getDisplayName(), matchedAllocs.size(), act.getLinkedSubjectCode())
+                                ));
+                            } else {
+                                // Validate teacher reference (already registered in roster)
+                                Teacher allocTeacher = matchedAllocs.get(0).getTeacher();
+                                if (allocTeacher != null) {
+                                    instructorSyncLoad.merge(allocTeacher.getCode(), 0, Integer::sum); // tracked via regLoad; avoid double-counting
+                                }
+                            }
+                        }
+                    }
+                    String fac = act.getNormalizedFacility();
+                    if (fac != null) {
+                        facilityDemand.merge(fac, act.getTotalPeriodsPerDivision(), Integer::sum);
+                    }
+                    continue;
                 }
                 for (String tCode : act.getAllReferencedInstructorCodes(parts)) {
                     Teacher matched = recResult.teacherMap().get(tCode.toUpperCase());
@@ -659,20 +724,48 @@ public class InputValidator {
         return total;
     }
 
-    public static int computeMaxRegularSubjectUnderH11(SchoolConfig config) {
-        int total = 0;
+    public record DailyCapacityBreakdown(
+            int activeDays,
+            int recessDays,
+            int nonRecessDays,
+            int maxH11,
+            int maxH12,
+            int effectiveMax,
+            String summary
+    ) {}
+
+    public static DailyCapacityBreakdown computeSubjectDistributionCapacity(SchoolConfig config, int weeklyK) {
+        int activeDays = 0;
+        int recessDays = 0;
+        int nonRecessDays = 0;
+        int maxH11 = 0;
+        int h12PerDay = (weeklyK <= 5) ? 1 : 2;
+        int maxH12 = 0;
+        int effective = 0;
         for (Day d : config.getDays()) {
             int pDay = config.getDailyPeriods(d);
             if (pDay <= 0) continue;
+            activeDays++;
             boolean hasRecess = config.isRecessEnabled(d);
             int recessP = hasRecess ? config.getRecessAfterPeriod(d) : 0;
+            int dayH11;
             if (hasRecess && recessP > 0 && recessP < pDay) {
-                total += 2;
+                recessDays++;
+                dayH11 = 2;
             } else {
-                total += 1;
+                nonRecessDays++;
+                dayH11 = 1;
             }
+            maxH11 += dayH11;
+            maxH12 += h12PerDay;
+            effective += Math.min(dayH11, h12PerDay);
         }
-        return total;
+        String summary = String.format("%d recess day(s) × 2/day + %d non-recess day(s) × 1/day", recessDays, nonRecessDays);
+        return new DailyCapacityBreakdown(activeDays, recessDays, nonRecessDays, maxH11, maxH12, effective, summary);
+    }
+
+    public static int computeMaxRegularSubjectUnderH11(SchoolConfig config) {
+        return computeSubjectDistributionCapacity(config, 6).maxH11();
     }
 
     public static int computeMaxRegularSubjectUnderS7Hard(SchoolConfig config) {

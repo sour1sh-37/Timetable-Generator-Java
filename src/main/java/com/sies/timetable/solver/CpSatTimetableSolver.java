@@ -418,21 +418,35 @@ public class CpSatTimetableSolver {
                 if (activeSolver.value(se.var()) == 1) {
                     SynchronizedActivity act = se.activity();
                     Day day = config.getDays().get(se.dayIdx());
-                    Subject syncSubj = act.toSubject();
+                    Subject fallbackSyncSubj = act.toSubject();
                     Teacher fallbackSynthetic = act.createSyntheticTeacher();
                     for (SchoolClass sc : se.participatingClasses()) {
+                        TeachingAllocation linkedAlloc = null;
+                        if (act.isLinkedToAllocation()) {
+                            for (TeachingAllocation ta : recResult.allocations()) {
+                                if (sc.equals(ta.getSchoolClass()) && act.matchesAllocation(ta)) {
+                                    linkedAlloc = ta;
+                                    break;
+                                }
+                            }
+                        }
+                        Subject resolvedSubj = linkedAlloc != null ? linkedAlloc.getSubject() : fallbackSyncSubj;
                         String instCode = act.resolveInstructorCodeForClass(sc);
-                        Teacher resolvedTeacher = (instCode != null && recResult.teacherMap().containsKey(instCode.toUpperCase()))
-                                ? recResult.teacherMap().get(instCode.toUpperCase())
-                                : fallbackSynthetic;
+                        Teacher resolvedTeacher = linkedAlloc != null
+                                ? (instCode != null && recResult.teacherMap().containsKey(instCode.toUpperCase())
+                                    ? recResult.teacherMap().get(instCode.toUpperCase())
+                                    : linkedAlloc.getTeacher())
+                                : ((instCode != null && recResult.teacherMap().containsKey(instCode.toUpperCase()))
+                                    ? recResult.teacherMap().get(instCode.toUpperCase())
+                                    : fallbackSynthetic);
                         for (int off = 0; off < act.getSessionDurationPeriods(); off++) {
                             Period period = config.getPeriods().get(se.startPeriod1Based() + off);
                             assignments.add(new ScheduleAssignment(
                                     sc,
                                     new TimeSlot(day, period),
                                     resolvedTeacher,
-                                    syncSubj,
-                                    null,
+                                    resolvedSubj,
+                                    linkedAlloc,
                                     act.getId()
                             ));
                         }

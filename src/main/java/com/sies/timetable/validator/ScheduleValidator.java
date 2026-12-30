@@ -282,8 +282,8 @@ public class ScheduleValidator {
         Set<TeachingAllocation> expectedAllocs = new HashSet<>(recResult.allocations());
         List<ScheduleAssignment> unlinkedAssignments = new ArrayList<>();
         for (ScheduleAssignment sa : schedule.getAssignments()) {
-            if (sa.isSynchronizedActivity()) {
-                // Validated independently under H13
+            if (sa.isSynchronizedActivity() && sa.allocation() == null) {
+                // Standalone unlinked H13 activity validated independently under H13
                 continue;
             }
             TeachingAllocation saAlloc = sa.allocation();
@@ -867,6 +867,7 @@ public class ScheduleValidator {
                 Map<String, String> subjLabels = new LinkedHashMap<>();
                 for (TeachingAllocation a : recResult.allocations()) {
                     if (!sc.equals(a.getSchoolClass())) continue;
+                    if (config.isAllocationLinkedToSyncActivity(a)) continue;
                     if (!config.isRegularTheorySubject(a.getSubject())) continue;
                     String key = a.getSubject().getNormalizedName().toUpperCase().trim();
                     weeklyTheoryCounts.merge(key, a.getPeriodCount(), Integer::sum);
@@ -999,8 +1000,34 @@ public class ScheduleValidator {
                     Map<Day, List<Integer>> periodsByDay = new LinkedHashMap<>();
                     for (ScheduleAssignment sa : list) {
                         periodsByDay.computeIfAbsent(sa.getDay(), k -> new ArrayList<>()).add(sa.getPeriodIndex());
-                        // Instructor check when configured
+                        // Instructor check when configured (or verify matches linked Faculty Allocation)
                         String reqInst = act.resolveInstructorCodeForClass(sc);
+                        if (act.isLinkedToAllocation()) {
+                            if (sa.allocation() == null || !act.matchesAllocation(sa.allocation())) {
+                                h13Violations++;
+                                violations.add(new ViolationDetail(
+                                        "H13", "Synchronized Activity Allocation Identity Mismatch", "HARD",
+                                        sa.getDay().getDisplayName(), String.valueOf(sa.getPeriodIndex()),
+                                        sc.getDisplayName(), sa.teacher().getCode(), sa.subject().getNormalizedName(), "",
+                                        "Expected linked allocation: " + act.getLinkedSubjectCode(),
+                                        String.format("Synchronized activity '%s' in %s is linked to Faculty Allocation '%s', but assignment does not reference that allocation.",
+                                                act.getName(), sc.getDisplayName(), act.getLinkedSubjectCode()),
+                                        0, null
+                                ));
+                            } else if (reqInst == null && sa.allocation().getTeacher() != null
+                                    && !sa.teacher().equals(sa.allocation().getTeacher())) {
+                                h13Violations++;
+                                violations.add(new ViolationDetail(
+                                        "H13", "Synchronized Activity Instructor Mismatch", "HARD",
+                                        sa.getDay().getDisplayName(), String.valueOf(sa.getPeriodIndex()),
+                                        sc.getDisplayName(), sa.teacher().getCode(), sa.subject().getNormalizedName(), "",
+                                        String.format("Expected allocated instructor: %s | Actual: %s", sa.allocation().getTeacher().getCode(), sa.teacher().getCode()),
+                                        String.format("Linked synchronized activity '%s' in %s must retain allocated faculty %s.",
+                                                act.getName(), sc.getDisplayName(), sa.allocation().getTeacher().getCode()),
+                                        0, null
+                                ));
+                            }
+                        }
                         if (reqInst != null && !sa.teacher().getCode().equalsIgnoreCase(reqInst)) {
                             h13Violations++;
                             violations.add(new ViolationDetail(
@@ -1738,6 +1765,7 @@ public class ScheduleValidator {
                 Map<String, String> displayNameBySubj = new LinkedHashMap<>();
                 for (TeachingAllocation a : recResult.allocations()) {
                     if (!sc.equals(a.getSchoolClass())) continue;
+                    if (config.isAllocationLinkedToSyncActivity(a)) continue;
                     if (config.isPracticalOrLab(a.getSubject())) continue;
                     String key = a.getSubject().getNormalizedName().toUpperCase().trim();
                     weeklyCountsBySubj.merge(key, a.getPeriodCount(), Integer::sum);

@@ -215,6 +215,7 @@ test('buildProtectionKey, getSlotProtectionLevel, and formatRepairStrategyLabel 
   assert.equal(getSlotProtectionLevel(map, 'VA', 'Monday', null), 'FLEXIBLE');
 
   assert.match(formatRepairStrategyLabel('LOCAL_REPAIR'), /Strategy A/i);
+  assert.match(formatRepairStrategyLabel('DIRECT_CONFLICT_CLASSES'), /Strategy A\+/i);
   assert.match(formatRepairStrategyLabel('PROGRESSIVE_EXPANSION_RING_1'), /Strategy B/i);
   assert.match(formatRepairStrategyLabel('GLOBAL_REOPTIMIZATION'), /Strategy C/i);
 });

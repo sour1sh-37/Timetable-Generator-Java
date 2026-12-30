@@ -26,6 +26,7 @@ public class SynchronizedActivity {
     private final Map<String, String> divisionInstructorMap;
     private final String facilityName;
     private final boolean mandatory;
+    private final String linkedSubjectCode;
 
     public SynchronizedActivity(
             String id,
@@ -41,6 +42,27 @@ public class SynchronizedActivity {
             Map<String, String> divisionInstructorMap,
             String facilityName,
             boolean mandatory
+    ) {
+        this(id, name, standard, allDivisions, participatingDivisions, weeklyFrequency,
+                sessionDurationPeriods, eligibleDays, eligibleStartPeriods, instructorCode,
+                divisionInstructorMap, facilityName, mandatory, null);
+    }
+
+    public SynchronizedActivity(
+            String id,
+            String name,
+            int standard,
+            boolean allDivisions,
+            List<String> participatingDivisions,
+            int weeklyFrequency,
+            int sessionDurationPeriods,
+            List<Day> eligibleDays,
+            List<Integer> eligibleStartPeriods,
+            String instructorCode,
+            Map<String, String> divisionInstructorMap,
+            String facilityName,
+            boolean mandatory,
+            String linkedSubjectCode
     ) {
         String cleanName = name != null ? name.trim() : "";
         if (cleanName.isEmpty()) {
@@ -114,6 +136,9 @@ public class SynchronizedActivity {
 
         this.facilityName = (facilityName != null && !facilityName.isBlank()) ? facilityName.trim() : null;
         this.mandatory = mandatory;
+        this.linkedSubjectCode = (linkedSubjectCode != null && !linkedSubjectCode.isBlank())
+                ? linkedSubjectCode.trim().toUpperCase()
+                : null;
     }
 
     public String getId() { return id; }
@@ -129,6 +154,27 @@ public class SynchronizedActivity {
     public Map<String, String> getDivisionInstructorMap() { return divisionInstructorMap; }
     public String getFacilityName() { return facilityName; }
     public boolean isMandatory() { return mandatory; }
+    public String getLinkedSubjectCode() { return linkedSubjectCode; }
+    public boolean isLinkedToAllocation() { return linkedSubjectCode != null && !linkedSubjectCode.isBlank(); }
+
+    public boolean matchesAllocation(TeachingAllocation alloc) {
+        if (alloc == null || !isLinkedToAllocation() || alloc.getSchoolClass() == null || alloc.getSubject() == null) {
+            return false;
+        }
+        if (!involvesClass(alloc.getSchoolClass())) {
+            return false;
+        }
+        String norm = alloc.getSubject().getNormalizedName().toUpperCase().trim();
+        String raw = alloc.getSubject().getName().toUpperCase().trim();
+        return linkedSubjectCode.equals(norm) || linkedSubjectCode.equals(raw);
+    }
+
+    public boolean matchesSubject(Subject subj) {
+        if (subj == null || !isLinkedToAllocation()) return false;
+        String norm = subj.getNormalizedName().toUpperCase().trim();
+        String raw = subj.getName().toUpperCase().trim();
+        return linkedSubjectCode.equals(norm) || linkedSubjectCode.equals(raw);
+    }
 
     public int getTotalPeriodsPerDivision() {
         return weeklyFrequency * sessionDurationPeriods;
@@ -282,6 +328,7 @@ public class SynchronizedActivity {
         if (instructorCode != null) m.put("instructorCode", instructorCode);
         if (!divisionInstructorMap.isEmpty()) m.put("divisionInstructorMap", new LinkedHashMap<>(divisionInstructorMap));
         if (facilityName != null) m.put("facilityName", facilityName);
+        if (linkedSubjectCode != null) m.put("linkedSubjectCode", linkedSubjectCode);
         m.put("mandatory", mandatory);
         return m;
     }
@@ -346,12 +393,13 @@ public class SynchronizedActivity {
         }
 
         String facility = getStr(m, "facilityName", getStr(m, "facility_name", null));
+        String linkedSubj = getStr(m, "linkedSubjectCode", getStr(m, "linked_subject_code", null));
         boolean mandatory = m.containsKey("mandatory")
                 ? Boolean.parseBoolean(String.valueOf(m.get("mandatory")))
                 : true;
 
         return new SynchronizedActivity(id, name, standard, allDivs, divs, freq, dur,
-                days, starts, instructor, divInstMap, facility, mandatory);
+                days, starts, instructor, divInstMap, facility, mandatory, linkedSubj);
     }
 
     private static String getStr(Map<?, ?> m, String key, String fallback) {

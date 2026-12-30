@@ -311,7 +311,8 @@ public class ScheduleEditorService {
             SchoolConfig config,
             long baseRevision,
             boolean hardLockBlocked,
-            String hardLockMessage
+            String hardLockMessage,
+            String operation
     ) {}
 
     private final Object scheduleLock = new Object();
@@ -538,6 +539,11 @@ public class ScheduleEditorService {
 
     public EditValidationOutcome validateSwapEdit(String classId, String sourceDay, int sourcePeriod,
                                                   String targetDay, int targetPeriod) {
+        return validateEdit(classId, sourceDay, sourcePeriod, targetDay, targetPeriod, "SWAP");
+    }
+
+    public EditValidationOutcome validateEdit(String classId, String sourceDay, int sourcePeriod,
+                                              String targetDay, int targetPeriod, String operation) {
         TimetableService.GenerationResult snapshot;
         long rev;
         synchronized (scheduleLock) {
@@ -547,12 +553,17 @@ public class ScheduleEditorService {
             snapshot = latestResult;
             rev = currentRevision;
         }
-        SwapEvaluation eval = evaluateSwapOnSnapshot(snapshot, rev, classId, sourceDay, sourcePeriod, targetDay, targetPeriod);
+        SwapEvaluation eval = evaluateSwapOnSnapshot(snapshot, rev, classId, sourceDay, sourcePeriod, targetDay, targetPeriod, operation);
         return toValidationOutcome(eval);
     }
 
     public EditApplyOutcome applySwapEdit(String classId, String sourceDay, int sourcePeriod,
                                           String targetDay, int targetPeriod, Long expectedRevision) {
+        return applyEdit(classId, sourceDay, sourcePeriod, targetDay, targetPeriod, expectedRevision, "SWAP");
+    }
+
+    public EditApplyOutcome applyEdit(String classId, String sourceDay, int sourcePeriod,
+                                      String targetDay, int targetPeriod, Long expectedRevision, String operation) {
         SwapEvaluation eval;
         long newRevision;
         synchronized (scheduleLock) {
@@ -563,7 +574,7 @@ public class ScheduleEditorService {
                 throw new ConcurrentEditException("The timetable changed since this preview was calculated. Please re-validate before applying.");
             }
 
-            eval = evaluateSwapOnSnapshot(latestResult, currentRevision, classId, sourceDay, sourcePeriod, targetDay, targetPeriod);
+            eval = evaluateSwapOnSnapshot(latestResult, currentRevision, classId, sourceDay, sourcePeriod, targetDay, targetPeriod, operation);
             if (eval.hardLockBlocked()) {
                 EditPreview preview = buildPreview(eval);
                 return new EditApplyOutcome(
@@ -592,10 +603,12 @@ public class ScheduleEditorService {
                 );
             }
 
-            String summaryDesc = String.format("Manual swap in %s: %s P%d <-> %s P%d",
-                    eval.targetClass().getDisplayName(), eval.d1().getDisplayName(), eval.p1().getIndex(),
-                    eval.d2().getDisplayName(), eval.p2().getIndex());
-            pushUndoSnapshotLocked(summaryDesc, "MANUAL_SWAP");
+            String opLabel = "MOVE".equals(eval.operation()) ? "move" : "swap";
+            String arrow = "MOVE".equals(eval.operation()) ? "->" : "<->";
+            String summaryDesc = String.format("Manual %s in %s: %s P%d %s %s P%d",
+                    opLabel, eval.targetClass().getDisplayName(), eval.d1().getDisplayName(), eval.p1().getIndex(),
+                    arrow, eval.d2().getDisplayName(), eval.p2().getIndex());
+            pushUndoSnapshotLocked(summaryDesc, "MOVE".equals(eval.operation()) ? "MANUAL_MOVE" : "MANUAL_SWAP");
 
             SlotKey sk1 = SlotKey.of(eval.targetClass(), eval.d1(), eval.p1().getIndex());
             SlotKey sk2 = SlotKey.of(eval.targetClass(), eval.d2(), eval.p2().getIndex());
@@ -926,7 +939,7 @@ public class ScheduleEditorService {
                 SwapEvaluation eval = new SwapEvaluation(
                         targetClass, d1, p1, d2, p2, sa1, sa2,
                         baseline, baseVal, candidate, candVal, recResult, config, rev,
-                        false, null
+                        false, null, op
                 );
                 EditPreview preview = buildPreview(eval);
 
@@ -1128,7 +1141,8 @@ public class ScheduleEditorService {
             String sourceDay,
             int sourcePeriod,
             String targetDay,
-            int targetPeriod
+            int targetPeriod,
+            String rawOperation
     ) {
         TimetableService.GenerationResult active = requireActiveSnapshot(snapshot);
         SchoolConfig config = active.config();
@@ -1151,6 +1165,22 @@ public class ScheduleEditorService {
         if (sa1 == null && sa2 == null) {
             throw new IllegalArgumentException("Both selected time slots are empty.");
         }
+
+        String requestedOp = (rawOperation != null && !rawOperation.isBlank())
+                ? rawOperation.trim().toUpperCase(Locale.ROOT)
+                : ((sa1 == null || sa2 == null) ? "MOVE" : "SWAP");
+        if (!"MOVE".equals(requestedOp) && !"SWAP".equals(requestedOp)) {
+            throw new IllegalArgumentException("Unsupported edit operation '" + rawOperation + "'. Expected MOVE or SWAP.");
+        }
+        if ("MOVE".equals(requestedOp)) {
+            if (sa1 == null) {
+                throw new IllegalArgumentException("Source slot is empty; nothing to move.");
+            }
+            if (sa2 != null) {
+                throw new IllegalArgumentException("Destination slot is occupied. Select an empty period for MOVE, or switch to SWAP to exchange both periods.");
+            }
+        }
+        String effectiveOp = "MOVE".equals(requestedOp) ? "MOVE" : ((sa1 == null || sa2 == null) ? "MOVE" : "SWAP");
 
         Schedule candidate = buildSwappedSchedule(baseline, sa1, d1, p1, sa2, d2, p2);
         ScheduleValidator.ScheduleValidationResult candVal = ScheduleValidator.validate(
@@ -1180,7 +1210,7 @@ public class ScheduleEditorService {
         return new SwapEvaluation(
                 targetClass, d1, p1, d2, p2, sa1, sa2,
                 baseline, baseVal, candidate, candVal, recResult, config, revision,
-                lockBlocked, lockMsg
+                lockBlocked, lockMsg, effectiveOp
         );
     }
 
@@ -1208,7 +1238,7 @@ public class ScheduleEditorService {
     private EditPreview buildPreview(SwapEvaluation eval) {
         SchoolClass sc = eval.targetClass();
         SchoolConfig config = eval.config();
-        String op = (eval.sa1() == null || eval.sa2() == null) ? "MOVE" : "SWAP";
+        String op = eval.operation();
 
         String srcTiming = formatPeriodTiming(config, eval.d1(), eval.p1().getIndex(), eval.p1());
         String tgtTiming = formatPeriodTiming(config, eval.d2(), eval.p2().getIndex(), eval.p2());
@@ -1425,10 +1455,10 @@ public class ScheduleEditorService {
             newAssignments.add(a);
         }
         if (sa1 != null) {
-            newAssignments.add(new ScheduleAssignment(sa1.schoolClass(), new TimeSlot(d2, p2), sa1.teacher(), sa1.subject(), sa1.allocation()));
+            newAssignments.add(new ScheduleAssignment(sa1.schoolClass(), new TimeSlot(d2, p2), sa1.teacher(), sa1.subject(), sa1.allocation(), sa1.synchronizedActivityId()));
         }
         if (sa2 != null) {
-            newAssignments.add(new ScheduleAssignment(sa2.schoolClass(), new TimeSlot(d1, p1), sa2.teacher(), sa2.subject(), sa2.allocation()));
+            newAssignments.add(new ScheduleAssignment(sa2.schoolClass(), new TimeSlot(d1, p1), sa2.teacher(), sa2.subject(), sa2.allocation(), sa2.synchronizedActivityId()));
         }
         return new Schedule(newAssignments);
     }
@@ -2245,10 +2275,11 @@ public class ScheduleEditorService {
         String norm = raw.trim().toUpperCase().replace('-', '_').replace(' ', '_');
         return switch (norm) {
             case "SWAP" -> AdaptiveRepairSolver.RepairTrigger.SWAP;
+            case "MOVE" -> AdaptiveRepairSolver.RepairTrigger.MOVE;
             case "PLACE", "ASSIGN", "REASSIGN" -> AdaptiveRepairSolver.RepairTrigger.PLACE;
             case "REPAIR_CONFLICTS", "REPAIR_EXISTING", "CONFLICTS" -> AdaptiveRepairSolver.RepairTrigger.REPAIR_CONFLICTS;
             default -> throw new IllegalArgumentException(
-                    "Invalid repair trigger '" + raw + "'. Supported: SWAP, PLACE, REPAIR_CONFLICTS."
+                    "Invalid repair trigger '" + raw + "'. Supported: SWAP, MOVE, PLACE, REPAIR_CONFLICTS."
             );
         };
     }

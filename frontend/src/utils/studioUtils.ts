@@ -525,6 +525,8 @@ export function formatRepairStrategyLabel(strategy: string): string {
   switch (strategy) {
     case 'LOCAL_REPAIR':
       return 'Strategy A — Local Repair';
+    case 'DIRECT_CONFLICT_CLASSES':
+      return 'Strategy A+ — Directly Conflicting Classes';
     case 'PROGRESSIVE_EXPANSION_RING_1':
       return 'Strategy B (Ring 1) — Neighbour Expansion';
     case 'PROGRESSIVE_EXPANSION_RING_2':

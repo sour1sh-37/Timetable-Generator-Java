@@ -291,6 +291,8 @@ export function formatStrategyPlainExplanation(strategy: RepairStrategy | string
   switch (strategy) {
     case 'LOCAL_REPAIR':
       return 'Adjusted only nearby classes and periods directly connected to this edit';
+    case 'DIRECT_CONFLICT_CLASSES':
+      return 'Adjusted the edited class together with the specific conflicting classes involved';
     case 'PROGRESSIVE_EXPANSION_RING_1':
       return 'Expanded the check slightly to immediately related teachers and classes';
     case 'PROGRESSIVE_EXPANSION_RING_2':
@@ -349,7 +351,7 @@ export function formatRepairOutcomeStatus(
         badgeVariant: 'gold',
         headline: 'Automatic Search Timed Out',
         summaryText:
-          'The timetable search ran out of time before finding a complete conflict-free adjustment. Your active timetable remains untouched.',
+          'The timetable search ran out of time before finding a complete conflict-free adjustment. A timeout does not prove no valid adjustment exists. Your active timetable remains untouched.',
       };
     case 'CANCELLED':
       return {
@@ -434,8 +436,13 @@ export function buildRepairAdminViewModel(preview: RepairPreviewResponse): Repai
   let yourRequestedEdit: string;
   if (preview.trigger === 'REPAIR_CONFLICTS') {
     yourRequestedEdit = 'Repair existing scheduling conflicts across the active timetable while keeping unaffected periods unchanged.';
+  } else if (preview.source && preview.target && preview.trigger === 'MOVE') {
+    yourRequestedEdit = `Move Class ${preview.classId ?? ''} from ${formatSlotDisplay(
+      preview.source.day,
+      preview.source.period
+    )} to empty slot ${formatSlotDisplay(preview.target.day, preview.target.period)} (leaving the original slot free).`;
   } else if (preview.source && preview.target) {
-    yourRequestedEdit = `Move or swap Class ${preview.classId ?? ''} between ${formatSlotDisplay(
+    yourRequestedEdit = `Swap Class ${preview.classId ?? ''} between ${formatSlotDisplay(
       preview.source.day,
       preview.source.period
     )} and ${formatSlotDisplay(preview.target.day, preview.target.period)}.`;
@@ -507,12 +514,17 @@ export function buildRepairAdminViewModel(preview: RepairPreviewResponse): Repai
       ? `Resolved ${resolvedCount} scheduling conflict${resolvedCount === 1 ? '' : 's'}.`
       : stillValid
       ? 'Avoided the conflict triggered by this edit.'
+      : !preview.canApply
+      ? 'No changes were applied (active timetable remains untouched).'
       : 'No conflicts were resolved.';
 
-  const remainingConflictsText =
-    remainingCount === 0
-      ? '0 conflicts remain in the timetable.'
-      : `${remainingCount} conflict${remainingCount === 1 ? '' : 's'} remain${remainingCount === 1 ? 's' : ''} after adjustment.`;
+  const remainingConflictsText = !preview.canApply
+    ? remainingCount === 0
+      ? '0 conflicts in your untouched active timetable.'
+      : `${remainingCount} pre-existing conflict${remainingCount === 1 ? '' : 's'} remain in your untouched active timetable.`
+    : remainingCount === 0
+    ? '0 conflicts remain in the timetable.'
+    : `${remainingCount} conflict${remainingCount === 1 ? '' : 's'} remain${remainingCount === 1 ? 's' : ''} after adjustment.`;
 
   const protMoved = preview.metrics?.protectedAssignmentsMovedCount ?? 0;
   const protectedMovedText =

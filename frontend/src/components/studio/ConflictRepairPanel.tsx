@@ -327,7 +327,9 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
               <div className="repair-stat-tile__value text-crimson">{repairPreview.conflicts.introducedByEditCount}</div>
             </div>
             <div className="repair-stat-tile">
-              <div className="repair-stat-tile__label">Resolved / Remaining</div>
+              <div className="repair-stat-tile__label">
+                {repairPreview.canApply ? 'Resolved / Remaining' : 'Resolved / Active Remaining'}
+              </div>
               <div className="repair-stat-tile__value">
                 {repairPreview.conflicts.resolvedCount} / {repairPreview.conflicts.remainingCount}
               </div>
@@ -346,7 +348,7 @@ export const ConflictRepairPanel: React.FC<ConflictRepairPanelProps> = ({
 
           <div style={{ fontSize: '0.73rem', color: 'var(--color-text-tertiary)' }}>
             Strategy: <strong>{formatRepairStrategyLabel(repairPreview.strategyUsed)}</strong> • Elapsed:{' '}
-            {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision} • Independent H1–H10 &amp; S1–S6 check:{' '}
+            {repairPreview.totalElapsedMs} ms • Base Rev {repairPreview.baseRevision} • Independent H1–H13 &amp; S1–S9 check:{' '}
             {repairPreview.independentValidationPassed ? 'PASS' : 'FAIL'}.
           </div>
 

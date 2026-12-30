@@ -129,6 +129,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
   // Manual & Smart Editing States (Phase 1)
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
+  const [editOperationMode, setEditOperationMode] = useState<'SWAP' | 'MOVE'>('SWAP');
   const [selectedSourceSlot, setSelectedSourceSlot] = useState<{
     day: string;
     period: number;
@@ -593,7 +594,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
           classId: selectedClass,
           source: { day: selectedSourceSlot.day, period: selectedSourceSlot.period },
           target: { day: target.day, period: target.period },
-          operation: selectedSourceSlot.cell.isFree || target.cell.isFree ? 'MOVE' : 'SWAP',
+          operation: editOperationMode,
         });
 
         setEditValidation({
@@ -622,6 +623,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
       loadSmartAssistForSource,
       client,
       selectedClass,
+      editOperationMode,
     ]
   );
 
@@ -659,6 +661,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
             category: 'CORE_ACADEMIC',
           };
 
+    setEditOperationMode(sugg.operation === 'MOVE' ? 'MOVE' : 'SWAP');
     setSelectedTargetSlot({
       day: sugg.targetLocation.day.toUpperCase(),
       period: sugg.targetLocation.period,
@@ -824,13 +827,11 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
 
     setIsApplyingEdit(true);
     try {
-      const op: 'SWAP' | 'MOVE' =
-        selectedSourceSlot.cell.isFree || selectedTargetSlot.cell.isFree ? 'MOVE' : 'SWAP';
       const req: ScheduleEditRequest = {
         classId: selectedClass,
         source: { day: selectedSourceSlot.day, period: selectedSourceSlot.period },
         target: { day: selectedTargetSlot.day, period: selectedTargetSlot.period },
-        operation: op,
+        operation: editOperationMode,
         expectedRevision: summary?.revision,
       };
 
@@ -857,8 +858,9 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
         await fetchSummary();
         await fetchValidation();
 
+        const opSym = editOperationMode === 'MOVE' ? '→' : '↔';
         showEditSuccessNotice(
-          `✓ Applied edit (${appliedSrcDay} P${appliedSrcPeriod} ↔ ${appliedTgtDay} P${appliedTgtPeriod}, Rev ${res.revision ?? 'updated'}). Background export refresh queued.`,
+          `✓ Applied ${editOperationMode.toLowerCase()} (${appliedSrcDay} P${appliedSrcPeriod} ${opSym} ${appliedTgtDay} P${appliedTgtPeriod}, Rev ${res.revision ?? 'updated'}). Background export refresh queued.`,
           7000
         );
       } else {
@@ -1335,6 +1337,30 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                 )}
               </div>
               <div className="edit-mode-bar__actions">
+                <div
+                  role="group"
+                  aria-label="Edit Operation Mode"
+                  style={{ display: 'inline-flex', border: '1px solid var(--surface-border)', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}
+                >
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${editOperationMode === 'SWAP' ? 'btn--primary' : 'btn--ghost'}`}
+                    style={{ borderRadius: 0 }}
+                    onClick={() => { setEditOperationMode('SWAP'); setEditValidation(null); setSelectedTargetSlot(null); }}
+                    title="Exchange two periods (P2 ↔ P6)"
+                  >
+                    Swap (A ↔ B)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${editOperationMode === 'MOVE' ? 'btn--primary' : 'btn--ghost'}`}
+                    style={{ borderRadius: 0 }}
+                    onClick={() => { setEditOperationMode('MOVE'); setEditValidation(null); setSelectedTargetSlot(null); }}
+                    title="Move a period into an empty slot, leaving the original slot free"
+                  >
+                    Move (A → Free)
+                  </button>
+                </div>
                 {protectionCounts.totalConfigured > 0 && (
                   <Badge variant="neutral" size="sm">
                     {protectionCounts.hardLockCount} Locked · {protectionCounts.protectedCount} Protected
@@ -1700,7 +1726,11 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700 }}>
                             <AlertTriangle size={16} className="text-crimson" />
-                            <span>Direct Swap Causes a Scheduling Conflict</span>
+                            <span>
+                              {editOperationMode === 'MOVE'
+                                ? 'Direct Move Causes a Scheduling Conflict'
+                                : 'Direct Swap Causes a Scheduling Conflict'}
+                            </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                             {isRunningRepair ? (
@@ -1717,7 +1747,7 @@ export const TimetableStudioView: React.FC<TimetableStudioViewProps> = ({ client
                                 variant="primary"
                                 size="sm"
                                 leftIcon={<Wrench size={13} />}
-                                onClick={() => handlePreviewRepair('SWAP')}
+                                onClick={() => handlePreviewRepair(editOperationMode)}
                                 disabled={isApplyingRepair}
                               >
                                 Fix Automatically

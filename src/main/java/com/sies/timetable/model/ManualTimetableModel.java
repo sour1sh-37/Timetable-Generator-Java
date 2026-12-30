@@ -826,7 +826,8 @@ public class ManualTimetableModel {
             int syncPeriods = 0;
             if (h13On) {
                 for (SynchronizedActivity a : synchronizedActivities) {
-                    if (a.isMandatory() && a.involvesClass(sc)) {
+                    // Only unlinked standalone activities add periods on top of Faculty Allocation
+                    if (a.isMandatory() && !a.isLinkedToAllocation() && a.involvesClass(sc)) {
                         syncPeriods += a.getTotalPeriodsPerDivision();
                     }
                 }
@@ -851,18 +852,41 @@ public class ManualTimetableModel {
                         act.getName(), act.getStandard()));
             }
             if (h13On && act.isMandatory()) {
-                int validStartCount = 0;
                 SchoolConfig tmpCfg = buildSchoolConfig();
-                validStartCount = act.getValidStartSlots(tmpCfg).size();
+                int validStartCount = act.getValidStartSlots(tmpCfg).size();
                 if (validStartCount < act.getWeeklyFrequency()) {
                     errors.add(String.format("Synchronized activity '%s' requires %d session(s)/week of %d period(s), but only %d valid start slot(s) exist under the current bell schedule/eligibility window.",
                             act.getName(), act.getWeeklyFrequency(), act.getSessionDurationPeriods(), validStartCount));
                 }
             }
-            for (String code : act.getAllReferencedInstructorCodes(parts)) {
-                if (findProfessorByCode(code) == null) {
-                    errors.add(String.format("Synchronized activity '%s' references unknown instructor code '%s'.",
-                            act.getName(), code));
+            if (act.isLinkedToAllocation()) {
+                int expectedPeriods = act.getTotalPeriodsPerDivision();
+                for (SchoolClass sc : parts) {
+                    int matchedSum = 0;
+                    int matchedEntries = 0;
+                    for (ProfessorEntry p : professors) {
+                        for (AllocationEntry a : p.getAllocations()) {
+                            if (a.getTargetClasses().contains(sc) && a.getSubject() != null && act.matchesSubject(a.getSubject())) {
+                                matchedSum += a.getWeeklyLectures();
+                                matchedEntries++;
+                            }
+                        }
+                    }
+                    if (matchedEntries == 0) {
+                        errors.add(String.format("Synchronized activity '%s' (linked to %s) has no matching Faculty Allocation for division %s.",
+                                act.getName(), act.getLinkedSubjectCode(), sc.getStandardDivisionName()));
+                    } else if (matchedSum != expectedPeriods) {
+                        errors.add(String.format("Synchronized activity '%s' expects %d weekly period(s) (%d×%d), but division %s has %d period(s) of %s in Faculty Allocation.",
+                                act.getName(), expectedPeriods, act.getWeeklyFrequency(), act.getSessionDurationPeriods(),
+                                sc.getStandardDivisionName(), matchedSum, act.getLinkedSubjectCode()));
+                    }
+                }
+            } else {
+                for (String code : act.getAllReferencedInstructorCodes(parts)) {
+                    if (findProfessorByCode(code) == null) {
+                        errors.add(String.format("Synchronized activity '%s' references unknown instructor code '%s'.",
+                                act.getName(), code));
+                    }
                 }
             }
         }

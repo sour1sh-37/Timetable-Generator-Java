@@ -60,6 +60,7 @@ public class AdaptiveRepairSolver {
     public enum RepairStrategy {
         NONE,
         LOCAL_REPAIR,
+        DIRECT_CONFLICT_CLASSES,
         PROGRESSIVE_EXPANSION_RING_1,
         PROGRESSIVE_EXPANSION_RING_2,
         GLOBAL_REOPTIMIZATION
@@ -78,6 +79,7 @@ public class AdaptiveRepairSolver {
 
     public enum RepairTrigger {
         SWAP,
+        MOVE,
         PLACE,
         REPAIR_CONFLICTS
     }
@@ -351,13 +353,16 @@ public class AdaptiveRepairSolver {
             Map<SchoolClass, List<TeachingAllocation>> classAllocMap = buildClassAllocMap(recResult);
             List<RepairStrategy> ladder = List.of(
                     RepairStrategy.LOCAL_REPAIR,
+                    RepairStrategy.DIRECT_CONFLICT_CLASSES,
                     RepairStrategy.PROGRESSIVE_EXPANSION_RING_1,
                     RepairStrategy.PROGRESSIVE_EXPANSION_RING_2,
                     RepairStrategy.GLOBAL_REOPTIMIZATION
             );
 
             Set<SlotKey> previousUnlocked = null;
+            boolean previousUseLean = false;
             RepairStatus lastFailureStatus = RepairStatus.INFEASIBLE;
+            int previousTimeoutSec = 0;
             String lastFailureDetail = "No repair could satisfy all hard constraints without violating locked assignments.";
             String lastModelError = null;
             int allNonLockedCount = countAllNonLockedSlots(recResult, config, protMap);
@@ -376,19 +381,31 @@ public class AdaptiveRepairSolver {
                         strategy, baseline, recResult, config, protMap, editPlan,
                         introducedHard, preExistingHard
                 );
+                boolean useLeanObjective = shouldUseLeanObjective(strategy, unlocked.size());
 
-                // Avoid re-running an identical scope that already proved infeasible
-                if (previousUnlocked != null && unlocked.equals(previousUnlocked) && lastFailureStatus == RepairStatus.INFEASIBLE) {
-                    attempts.add(new RepairAttemptLog(
-                            strategy, RepairStatus.INFEASIBLE, 0L, 0L, 0L, unlocked.size(),
-                            "Skipped because neighbourhood is identical to prior infeasible stage (all non-locked slots already explored)."
-                    ));
-                    continue;
+                // Avoid re-running an identical scope that already proved infeasible, or already timed out with >= budget under the same objective
+                if (previousUnlocked != null && unlocked.equals(previousUnlocked) && previousUseLean == useLeanObjective) {
+                    if (lastFailureStatus == RepairStatus.INFEASIBLE) {
+                        attempts.add(new RepairAttemptLog(
+                                strategy, RepairStatus.INFEASIBLE, 0L, 0L, 0L, unlocked.size(),
+                                "Skipped because neighbourhood is identical to prior infeasible stage (all non-locked slots already explored)."
+                        ));
+                        continue;
+                    }
+                    if (lastFailureStatus == RepairStatus.TIMEOUT && strategyTimeout <= previousTimeoutSec) {
+                        attempts.add(new RepairAttemptLog(
+                                strategy, RepairStatus.TIMEOUT, 0L, 0L, 0L, unlocked.size(),
+                                "Skipped duplicate timed-out scope (identical unlocked slots and objective with no additional time budget)."
+                        ));
+                        continue;
+                    }
                 }
                 previousUnlocked = unlocked;
+                previousUseLean = useLeanObjective;
+                previousTimeoutSec = strategyTimeout;
 
                 AttemptOutcome attempt = solveSubproblem(
-                        strategy, unlocked, baseline, recResult, config, classAllocMap,
+                        strategy, unlocked, useLeanObjective, baseline, recResult, config, classAllocMap,
                         protMap, editPlan, preExistingHard, strategyTimeout, cancelFlag
                 );
                 attempts.add(attempt.log());
@@ -405,7 +422,7 @@ public class AdaptiveRepairSolver {
                     // Do not hide a model error; stop immediately so caller sees MODEL_INVALID explicitly
                     return failureResult(
                             RepairStatus.MODEL_INVALID, strategy, baseline, baselineVal, recResult, config, protMap,
-                            request, targetClass, config, preExistingHard, introducedHard, proposedHard,
+                            request, targetClass, config, preExistingHard, introducedHard, preExistingHard,
                             attempts, System.currentTimeMillis() - tStart, lastFailureDetail, lastModelError
                     );
                 }
@@ -480,9 +497,20 @@ public class AdaptiveRepairSolver {
                 }
             }
 
+            // Build honest failure detail clearly distinguishing TIMEOUT vs INFEASIBLE vs UNKNOWN
+            if (lastFailureStatus == RepairStatus.TIMEOUT) {
+                lastFailureDetail = String.format(
+                        "Adaptive repair timed out after %ds before finding a valid conflict-free adjustment (timeout does not prove no solution exists). Active timetable remains untouched.",
+                        Math.max(1L, (System.currentTimeMillis() - tStart) / 1000L)
+                );
+            } else if (lastFailureStatus == RepairStatus.INFEASIBLE && unlockedScopeCoversAll(previousUnlocked, allNonLockedCount)) {
+                lastFailureDetail = "No feasible repair exists within all non-locked slots without violating mandatory H1–H13 rules or hard-locked periods. Active timetable remains untouched.";
+            }
+
+            // IMPORTANT: Because the repair was NOT applied, active remaining conflicts equal preExistingHard (NOT proposedHard)!
             return failureResult(
                     lastFailureStatus, RepairStrategy.GLOBAL_REOPTIMIZATION, baseline, baselineVal, recResult, config, protMap,
-                    request, targetClass, config, preExistingHard, introducedHard, proposedHard,
+                    request, targetClass, config, preExistingHard, introducedHard, preExistingHard,
                     attempts, System.currentTimeMillis() - tStart, lastFailureDetail, lastModelError
             );
         } finally {
@@ -566,6 +594,35 @@ public class AdaptiveRepairSolver {
             return new EditPlan(
                     RepairTrigger.PLACE, targetClass, donor.getDay(), donor.timeSlot().period(), donor,
                     req.targetDay(), pTarget, saTarget, desiredAlloc, null, false, false, raw
+            );
+        }
+
+        if (req.trigger() == RepairTrigger.MOVE) {
+            if (req.sourceDay() == null || req.sourcePeriod() == null) {
+                throw new IllegalArgumentException("sourceDay and sourcePeriod are required for MOVE repair.");
+            }
+            Period pSource = resolveActivePeriod(config, req.sourceDay(), req.sourcePeriod());
+            if (req.sourceDay() == req.targetDay() && pSource.getIndex() == pTarget.getIndex()) {
+                throw new IllegalArgumentException("Source and target slots are identical.");
+            }
+            SlotKey sourceKey = SlotKey.of(targetClass, req.sourceDay(), pSource.getIndex());
+            if (protMap.getOrDefault(sourceKey, ProtectionLevel.FLEXIBLE) == ProtectionLevel.HARD_LOCK) {
+                throw new IllegalArgumentException(String.format(
+                        "Source slot (%s %s P%d) is HARD_LOCKED and cannot be moved unless unlocked.",
+                        targetClass.getDisplayName(), req.sourceDay().getDisplayName(), pSource.getIndex()
+                ));
+            }
+            ScheduleAssignment saSource = baseline.getAssignment(targetClass, req.sourceDay(), pSource);
+            if (saSource == null) {
+                throw new IllegalArgumentException("Source slot is empty; nothing to move.");
+            }
+            if (saTarget != null) {
+                throw new IllegalArgumentException("Destination slot is occupied. Select an empty period for MOVE, or switch to SWAP to exchange both periods.");
+            }
+            Schedule raw = buildSwappedSchedule(baseline, saSource, req.sourceDay(), pSource, null, req.targetDay(), pTarget);
+            return new EditPlan(
+                    RepairTrigger.MOVE, targetClass, req.sourceDay(), pSource, saSource,
+                    req.targetDay(), pTarget, null, saSource.allocation(), null, false, true, raw
             );
         }
 
@@ -676,6 +733,14 @@ public class AdaptiveRepairSolver {
             return scope;
         }
 
+        if (strategy == RepairStrategy.DIRECT_CONFLICT_CLASSES) {
+            // Strategy A+: Full non-locked schedules of the primary class and every directly conflicting class
+            for (SchoolClass dc : directClasses) {
+                addAllNonLockedForClass(scope, dc, config, protMap);
+            }
+            return scope;
+        }
+
         // Expand neighbor graph through shared teachers & Computer Lab (H5)
         Set<SchoolClass> ring1Classes = new LinkedHashSet<>(directClasses);
         for (TeachingAllocation a : recResult.allocations()) {
@@ -734,9 +799,20 @@ public class AdaptiveRepairSolver {
             String modelValidationError
     ) {}
 
+    private static boolean shouldUseLeanObjective(RepairStrategy strategy, int unlockedCount) {
+        return unlockedCount > 250
+                || strategy == RepairStrategy.PROGRESSIVE_EXPANSION_RING_2
+                || strategy == RepairStrategy.GLOBAL_REOPTIMIZATION;
+    }
+
+    private static boolean unlockedScopeCoversAll(Set<SlotKey> unlocked, int allNonLockedCount) {
+        return unlocked != null && unlocked.size() >= allNonLockedCount;
+    }
+
     private static AttemptOutcome solveSubproblem(
             RepairStrategy strategy,
             Set<SlotKey> unlocked,
+            boolean useLeanObjective,
             Schedule baseline,
             AllocationReconciler.ReconciliationResult recResult,
             SchoolConfig config,
@@ -836,6 +912,7 @@ public class AdaptiveRepairSolver {
                 frozenTeacherCount[t][d] = new int[pCount];
             }
         }
+        Set<String> seenFrozenSyncSessions = new HashSet<>();
         for (ScheduleAssignment sa : baseline.getAssignments()) {
             SlotKey sk = SlotKey.of(sa.schoolClass(), sa.getDay(), sa.getPeriodIndex());
             if (!unlocked.contains(sk)) {
@@ -844,7 +921,14 @@ public class AdaptiveRepairSolver {
                 if (dIdx >= 0 && pIdx >= 0 && pIdx < frozenLabCount[dIdx].length) {
                     Integer tIdx = teacherIndexMap.get(sa.teacher());
                     if (tIdx != null) {
-                        frozenTeacherCount[tIdx][dIdx][pIdx]++;
+                        if (sa.isSynchronizedActivity()) {
+                            String syncKey = tIdx + "|" + dIdx + "|" + pIdx + "|" + sa.synchronizedActivityId();
+                            if (seenFrozenSyncSessions.add(syncKey)) {
+                                frozenTeacherCount[tIdx][dIdx][pIdx]++;
+                            }
+                        } else {
+                            frozenTeacherCount[tIdx][dIdx][pIdx]++;
+                        }
                     }
                     if (sa.isComputer()) {
                         frozenLabCount[dIdx][pIdx]++;
@@ -1263,7 +1347,8 @@ public class AdaptiveRepairSolver {
                                 SlotKey sk = SlotKey.of(sc, day, pp + 1);
                                 if (!unlocked.contains(sk)) {
                                     ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
-                                    if (sa != null && !config.isPracticalOrLab(sa.subject())
+                                    if (sa != null && !sa.isSynchronizedActivity()
+                                            && !config.isPracticalOrLab(sa.subject())
                                             && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey)) {
                                         frozen++;
                                     }
@@ -1334,7 +1419,7 @@ public class AdaptiveRepairSolver {
         // Build Documented Hierarchical Repair Objective
         // -------------------------------------------------------------
         LinearExpr objective = buildRepairObjective(
-                model, unlockedClasses, unlocked, baseline, recResult, config, classAllocMap,
+                model, useLeanObjective, unlockedClasses, unlocked, baseline, recResult, config, classAllocMap,
                 protMap, baselineSlotMap, vars, frozenCountsByClassAlloc, activeTargetsByClassAlloc,
                 frozenTeacherCount, freeTeachVarMap, affectedTeachersInScope,
                 days, plan
@@ -1439,6 +1524,7 @@ public class AdaptiveRepairSolver {
 
     private static LinearExpr buildRepairObjective(
             CpModel model,
+            boolean useLeanObjective,
             Set<Integer> unlockedClasses,
             Set<SlotKey> unlocked,
             Schedule baseline,
@@ -1564,6 +1650,11 @@ public class AdaptiveRepairSolver {
         }
 
         // Priority 4b & Priority 6 (S4 & S5): Teacher Daily Workload Stability + S4 + S5 Idle Gaps
+        // In wide scopes (useLeanObjective), skip heavy auxiliary S1–S9 objective variables to avoid model explosion
+        // and keep solve times bounded while still preserving minimal disruption and validating all rules independently.
+        if (useLeanObjective) {
+            return obj.build();
+        }
         int wS4 = config.getWeight("S4", 40);
         boolean evalS4 = config.isSoftConstraintEnabled("S4") && wS4 > 0;
         int wS5 = config.getWeight("S5", 30);
@@ -1578,7 +1669,7 @@ public class AdaptiveRepairSolver {
                 Day day = days.get(d);
                 int pCount = config.getDailyPeriods(day);
                 int frozenOnDay = 0;
-                int baselineTotalOnDay = baseline.getAssignmentsForTeacherAndDay(teacher, day).size();
+                int baselineTotalOnDay = countDistinctTeacherSessionsOnDay(baseline, teacher, day);
                 List<IntVar> freeTVarsOnDay = new ArrayList<>();
 
                 for (int p = 0; p < pCount; p++) {
@@ -2265,7 +2356,8 @@ public class AdaptiveRepairSolver {
             SlotKey sk = SlotKey.of(sc, day, p + 1);
             if (!unlocked.contains(sk)) {
                 ScheduleAssignment sa = baselineSlotMap.get(sk.toCompactString());
-                if (sa != null && !config.isPracticalOrLab(sa.subject())
+                if (sa != null && !sa.isSynchronizedActivity()
+                        && !config.isPracticalOrLab(sa.subject())
                         && sa.subject().getNormalizedName().toUpperCase().trim().equals(subjKey)) {
                     frozen++;
                 }
@@ -2288,6 +2380,26 @@ public class AdaptiveRepairSolver {
     // -----------------------------------------------------------------
     // Diff, Conflict Classification & Metrics Builders
     // -----------------------------------------------------------------
+
+    private static ConflictClassification buildUnappliedConflictClassification(
+            List<ScheduleValidator.ViolationDetail> preExistingHard,
+            List<ScheduleValidator.ViolationDetail> introducedByEditHard
+    ) {
+        return new ConflictClassification(
+                preExistingHard.size(),
+                introducedByEditHard.size(),
+                0,
+                0,
+                0,
+                preExistingHard.size(),
+                preExistingHard.size(),
+                0,
+                toConflictEntries(preExistingHard),
+                toConflictEntries(introducedByEditHard),
+                Collections.emptyList(),
+                toConflictEntries(preExistingHard)
+        );
+    }
 
     private static ConflictClassification buildConflictClassification(
             List<ScheduleValidator.ViolationDetail> preExistingHard,
@@ -2619,7 +2731,7 @@ public class AdaptiveRepairSolver {
             Map<SlotKey, ProtectionLevel> protMap,
             List<RepairAttemptLog> attempts
     ) {
-        ConflictClassification cc = buildConflictClassification(preExistingHard, introducedHard, introducedHard);
+        ConflictClassification cc = buildUnappliedConflictClassification(preExistingHard, introducedHard);
         return new RepairResult(
                 RepairStatus.CANCELLED,
                 attempts.isEmpty() ? RepairStrategy.NONE : attempts.get(attempts.size() - 1).strategy(),
@@ -2669,7 +2781,7 @@ public class AdaptiveRepairSolver {
             String detail,
             String modelError
     ) {
-        ConflictClassification cc = buildConflictClassification(preExistingHard, introducedHard, remainingIfDirect);
+        ConflictClassification cc = buildUnappliedConflictClassification(preExistingHard, introducedHard);
         return new RepairResult(
                 status,
                 lastStrategy,
@@ -2717,12 +2829,12 @@ public class AdaptiveRepairSolver {
 
     private static List<ObjectiveHierarchyDoc> documentedHierarchy() {
         return List.of(
-                new ObjectiveHierarchyDoc("H1–H11 & HARD_LOCK", 0, "1 (Strict)",
-                        "All hard scheduling constraints (including H11 recess separation and S7 when HARD) and HARD_LOCK slots enforced as strict feasibility requirements."),
+                new ObjectiveHierarchyDoc("H1–H13 & HARD_LOCK", 0, "1 (Strict)",
+                        "All hard scheduling constraints (including H11 recess separation, H12 daily theory limits, H13 synchronized activities, and S7 when HARD) and HARD_LOCK slots enforced as strict feasibility requirements."),
                 new ObjectiveHierarchyDoc("PROTECTED Slot Displacement", W_MOVE_PROTECTED, "2 (50x Flexible)",
                         "Prevents moving PROTECTED assignments unless no pure-FLEXIBLE repair exists."),
                 new ObjectiveHierarchyDoc("FLEXIBLE Slot Displacement", W_MOVE_FLEXIBLE, "3 (> Max Soft Swing)",
-                        "Strongly prefers minimal slot changes; strictly dominates even w=500 S1–S6 deltas so unaffected slots remain intact."),
+                        "Strongly prefers minimal slot changes; strictly dominates even w=500 S1–S9 deltas so unaffected slots remain intact."),
                 new ObjectiveHierarchyDoc("Distinct Teachers Disrupted", W_TEACHER_DISRUPTED, "4a",
                         "Concentrates adjustments onto as few teachers as possible."),
                 new ObjectiveHierarchyDoc("Teacher Daily Load Shift", W_TEACHER_DAY_LOAD_DELTA, "4b",
@@ -2742,9 +2854,10 @@ public class AdaptiveRepairSolver {
 
     private static int strategyBudgetSeconds(RepairStrategy strategy, int remainingBudget) {
         return switch (strategy) {
-            case LOCAL_REPAIR -> Math.min(3, Math.max(1, remainingBudget));
-            case PROGRESSIVE_EXPANSION_RING_1 -> Math.min(4, Math.max(1, remainingBudget));
-            case PROGRESSIVE_EXPANSION_RING_2 -> Math.min(4, Math.max(1, remainingBudget));
+            case LOCAL_REPAIR -> Math.min(2, Math.max(1, remainingBudget));
+            case DIRECT_CONFLICT_CLASSES -> Math.min(2, Math.max(1, remainingBudget));
+            case PROGRESSIVE_EXPANSION_RING_1 -> Math.min(2, Math.max(1, remainingBudget));
+            case PROGRESSIVE_EXPANSION_RING_2 -> Math.min(2, Math.max(1, remainingBudget));
             default -> Math.max(1, remainingBudget);
         };
     }
@@ -2911,6 +3024,22 @@ public class AdaptiveRepairSolver {
         return p;
     }
 
+    private static int countDistinctTeacherSessionsOnDay(Schedule schedule, Teacher teacher, Day day) {
+        int distinct = 0;
+        Set<String> seenSync = new HashSet<>();
+        for (ScheduleAssignment sa : schedule.getAssignmentsForTeacherAndDay(teacher, day)) {
+            if (sa.isSynchronizedActivity()) {
+                String key = sa.getPeriodIndex() + "|" + sa.synchronizedActivityId();
+                if (seenSync.add(key)) {
+                    distinct++;
+                }
+            } else {
+                distinct++;
+            }
+        }
+        return distinct;
+    }
+
     private static Schedule buildSwappedSchedule(
             Schedule baseline,
             ScheduleAssignment sa1, Day d1, Period p1,
@@ -2922,10 +3051,10 @@ public class AdaptiveRepairSolver {
             list.add(a);
         }
         if (sa1 != null) {
-            list.add(new ScheduleAssignment(sa1.schoolClass(), new TimeSlot(d2, p2), sa1.teacher(), sa1.subject(), sa1.allocation()));
+            list.add(new ScheduleAssignment(sa1.schoolClass(), new TimeSlot(d2, p2), sa1.teacher(), sa1.subject(), sa1.allocation(), sa1.synchronizedActivityId()));
         }
         if (sa2 != null) {
-            list.add(new ScheduleAssignment(sa2.schoolClass(), new TimeSlot(d1, p1), sa2.teacher(), sa2.subject(), sa2.allocation()));
+            list.add(new ScheduleAssignment(sa2.schoolClass(), new TimeSlot(d1, p1), sa2.teacher(), sa2.subject(), sa2.allocation(), sa2.synchronizedActivityId()));
         }
         return new Schedule(list);
     }

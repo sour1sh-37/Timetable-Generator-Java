@@ -533,7 +533,7 @@ public class ApjSchedulingConstraintsTest {
             // Health reports 1.4.4
             var hResp = client.send(HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
-            assertEquals("1.4.4", MAPPER.readTree(hResp.body()).get("apiVersion").asText());
+            assertEquals("1.4.5", MAPPER.readTree(hResp.body()).get("apiVersion").asText());
 
             // Reject invalid S7 mode
             var badModeResp = client.send(HttpRequest.newBuilder(URI.create(base + "/api/constraints"))

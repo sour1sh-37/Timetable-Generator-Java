@@ -1022,11 +1022,37 @@ public class SchoolConfig {
         if (sc == null) return 0;
         int sum = 0;
         for (SynchronizedActivity a : getActiveMandatoryActivities()) {
-            if (a.involvesClass(sc)) {
+            // Only unlinked standalone synchronized activities add periods on top of regular allocations.
+            // Linked activities reuse the existing Faculty Allocation (zero double-counting).
+            if (!a.isLinkedToAllocation() && a.involvesClass(sc)) {
                 sum += a.getTotalPeriodsPerDivision();
             }
         }
         return sum;
+    }
+
+    public SynchronizedActivity findLinkedSyncActivityForAllocation(TeachingAllocation alloc) {
+        if (alloc == null) return null;
+        for (SynchronizedActivity a : getActiveMandatoryActivities()) {
+            if (a.matchesAllocation(alloc)) {
+                return a;
+            }
+        }
+        return null;
+    }
+
+    public boolean isAllocationLinkedToSyncActivity(TeachingAllocation alloc) {
+        return findLinkedSyncActivityForAllocation(alloc) != null;
+    }
+
+    public boolean isSubjectLinkedToSyncActivity(SchoolClass sc, Subject subj) {
+        if (sc == null || subj == null) return false;
+        for (SynchronizedActivity a : getActiveMandatoryActivities()) {
+            if (a.isLinkedToAllocation() && a.involvesClass(sc) && a.matchesSubject(subj)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public List<Map<String, Object>> toSynchronizedActivitiesList() {

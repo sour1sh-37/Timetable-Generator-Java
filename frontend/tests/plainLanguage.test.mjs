@@ -385,3 +385,73 @@ test('buildPlainInsightsFindings computes truthful findings from actual analytic
   assert.ok(findings.some((f) => f.id === 'teacher-balance' && /Priya Sharma/i.test(f.whatItMeans)));
   assert.ok(findings.some((f) => f.id === 'idle-gaps' && f.suggestedAction?.section === 'substitutions'));
 });
+
+test('v1.4.5 repair view model accurately reports TIMEOUT and untouched active conflicts plus MOVE vs SWAP copy', () => {
+  const timeoutBanner = formatRepairOutcomeStatus('TIMEOUT', false, false);
+  assert.equal(timeoutBanner.badgeLabel, 'Timed Out');
+  assert.match(timeoutBanner.summaryText, /does not prove no valid adjustment exists/i);
+  assert.match(timeoutBanner.summaryText, /untouched/i);
+
+  const timeoutPreview = {
+    status: 'SUCCESS',
+    proposalId: null,
+    baseRevision: 4,
+    repairStatus: 'TIMEOUT',
+    strategyUsed: 'GLOBAL_REOPTIMIZATION',
+    canApply: false,
+    independentValidationPassed: false,
+    message: 'Adaptive repair timed out.',
+    trigger: 'MOVE',
+    classId: 'VA',
+    source: { day: 'FRIDAY', period: 2, timing: '08:10-08:45' },
+    target: { day: 'FRIDAY', period: 6, timing: '11:00-11:35' },
+    movedAssignments: [],
+    affectedClasses: [],
+    affectedTeachers: [],
+    affectedDays: [],
+    affectedPeriods: [],
+    conflicts: {
+      preExistingCount: 0,
+      introducedByEditCount: 3,
+      resolvedCount: 0,
+      resolvedPreExistingCount: 0,
+      resolvedIntroducedCount: 0,
+      remainingCount: 0,
+      remainingPreExistingCount: 0,
+      remainingIntroducedCount: 0,
+      preExistingConflicts: [],
+      introducedByEditConflicts: [],
+      resolvedConflicts: [],
+      remainingConflicts: [],
+    },
+    metrics: {
+      changedAssignmentsCount: 0,
+      flexibleAssignmentsMovedCount: 0,
+      protectedAssignmentsMovedCount: 0,
+      hardLockedViolations: 0,
+      softPenaltyBefore: 0,
+      softPenaltyAfter: 0,
+      softPenaltyDelta: 0,
+      disruptedTeachersCount: 0,
+      disruptedClassesCount: 0,
+      teacherDayLoadShiftTotal: 0,
+      subjectDayShifts: 0,
+      subjectPeriodShifts: 0,
+      unrepairedPreExistingCount: 0,
+      introducedRemainingCount: 0,
+      affectedTeachers: [],
+      affectedClasses: [],
+      objectiveHierarchy: [],
+    },
+    attemptHistory: [],
+    totalElapsedMs: 12000,
+  };
+
+  const vmMove = buildRepairAdminViewModel(timeoutPreview);
+  assert.match(vmMove.yourRequestedEdit, /Move Class VA from Friday • Period 2 to empty slot Friday • Period 6/i);
+  assert.match(vmMove.impact.conflictsResolvedText, /active timetable remains untouched/i);
+  assert.match(vmMove.impact.remainingConflictsText, /0 conflicts in your untouched active timetable/i);
+
+  const vmSwap = buildRepairAdminViewModel({ ...timeoutPreview, trigger: 'SWAP' });
+  assert.match(vmSwap.yourRequestedEdit, /Swap Class VA between Friday • Period 2 and Friday • Period 6/i);
+});

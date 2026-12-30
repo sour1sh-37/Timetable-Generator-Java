@@ -457,6 +457,7 @@ export interface ConstraintsResponse {
 export interface SynchronizedActivityDto {
   id: string;
   name: string;
+  linkedSubjectCode?: string;
   standard: number;
   allDivisions: boolean;
   participatingDivisions: string[];
@@ -1025,11 +1026,12 @@ export type RepairStatus =
 export type RepairStrategy =
   | 'NONE'
   | 'LOCAL_REPAIR'
+  | 'DIRECT_CONFLICT_CLASSES'
   | 'PROGRESSIVE_EXPANSION_RING_1'
   | 'PROGRESSIVE_EXPANSION_RING_2'
   | 'GLOBAL_REOPTIMIZATION';
 
-export type RepairTrigger = 'SWAP' | 'PLACE' | 'REPAIR_CONFLICTS';
+export type RepairTrigger = 'SWAP' | 'MOVE' | 'PLACE' | 'REPAIR_CONFLICTS';
 
 export interface RepairAssignmentDelta {
   classId: string;

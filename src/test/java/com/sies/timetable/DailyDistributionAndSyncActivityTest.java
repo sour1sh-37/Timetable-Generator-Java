@@ -854,7 +854,7 @@ public class DailyDistributionAndSyncActivityTest {
             var hResp = client.send(HttpRequest.newBuilder(URI.create(base + "/api/health")).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, hResp.statusCode());
-            assertEquals("1.4.4", MAPPER.readTree(hResp.body()).get("apiVersion").asText());
+            assertEquals("1.4.5", MAPPER.readTree(hResp.body()).get("apiVersion").asText());
 
             // 2. Constraints exposes H12 & H13 enabled by default
             var cResp = client.send(HttpRequest.newBuilder(URI.create(base + "/api/constraints")).GET().build(),
